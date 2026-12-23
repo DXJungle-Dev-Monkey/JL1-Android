@@ -164,7 +164,7 @@ public class Jl1Test {
     private static void protocolTests() {
         byte[] payload = "Hallo jungle!".getBytes(UTF8);
         Jl1Protocol.Frame frame = new Jl1Protocol.Frame(
-                Jl1Protocol.TYPE_CHAT, "PA0TEST@noobe", "19PD001@monkey", payload);
+                Jl1Protocol.TYPE_CHAT, "PA0TEST@example", "19XX001@monkey", payload);
         frame.sessionId = 0x1234;
         frame.msgId = 42;
         frame.fragIndex = 1;
@@ -173,8 +173,8 @@ public class Jl1Test {
         byte[] encoded = Jl1Protocol.encodeFrame(frame);
         Jl1Protocol.Frame decoded = Jl1Protocol.decodeFrame(encoded);
         check("frame round-trip", decoded != null
-                && decoded.src.equals("PA0TEST@NOOBE")
-                && decoded.dst.equals("19PD001@MONKEY")
+                && decoded.src.equals("PA0TEST@EXAMPLE")
+                && decoded.dst.equals("19XX001@MONKEY")
                 && decoded.sessionId == 0x1234 && decoded.msgId == 42
                 && decoded.fragIndex == 1 && decoded.fragCount == 3
                 && decoded.type == Jl1Protocol.TYPE_CHAT
@@ -190,7 +190,7 @@ public class Jl1Test {
         check("crc32 known vector",
                 Jl1Protocol.crc32("123456789".getBytes(UTF8)) == 0xcbf43926L);
         check("identity validation",
-                Jl1Protocol.normalizeIdentity("pa0test@noobe").equals("PA0TEST@NOOBE")
+                Jl1Protocol.normalizeIdentity("pa0test@example").equals("PA0TEST@EXAMPLE")
                         && Jl1Protocol.normalizeIdentity("*").equals("*")
                         && Jl1Protocol.normalizeIdentity("@JUNGLE").equals("@JUNGLE")
                         && Jl1Protocol.normalizeIdentity("bad identity!").equals("")
@@ -324,7 +324,7 @@ public class Jl1Test {
 
         // Lossy in-memory channel: drop the first copy of fragment 1,
         // duplicate fragment 2, delay fragment 3 (out-of-order arrival).
-        sessions[0] = new Jl1Protocol.Session("PA0TEST@noobe",
+        sessions[0] = new Jl1Protocol.Session("PA0TEST@example",
                 new Jl1Protocol.Session.Transmit() {
                     @Override
                     public void send(byte[] bytes, int type, String dst, int msgId) {
@@ -332,7 +332,7 @@ public class Jl1Test {
                         if (dropArmed[0] && frame != null
                                 && frame.type == Jl1Protocol.TYPE_CHAT
                                 && frame.fragIndex == 1
-                                && frame.src.equals("PA0TEST@NOOBE")) {
+                                && frame.src.equals("PA0TEST@EXAMPLE")) {
                             dropArmed[0] = false;
                             return;
                         }
@@ -355,7 +355,7 @@ public class Jl1Test {
                         }
                     }
                 }, eventsA);
-        sessions[1] = new Jl1Protocol.Session("19PD001@monkey",
+        sessions[1] = new Jl1Protocol.Session("19XX001@monkey",
                 new Jl1Protocol.Session.Transmit() {
                     @Override
                     public void send(byte[] bytes, int type, String dst, int msgId) {
@@ -379,7 +379,7 @@ public class Jl1Test {
         final String longText = longTextBuilder.toString().trim(); // ~670 chars
 
         // Directed chat without any CONNECT handshake.
-        sessionA.sendChat(longText, "19PD001@monkey");
+        sessionA.sendChat(longText, "19XX001@monkey");
         boolean delivered = runChannel(queue, virtualNow, sessionA, sessionB,
                 new BooleanSupplier() {
                     @Override
@@ -393,7 +393,7 @@ public class Jl1Test {
         check("ARQ delivers long message despite loss/dup/reorder (no CONNECT)",
                 delivered && eventsB.chats.size() == 1
                         && eventsB.chats.get(0).text.equals(longText)
-                        && eventsB.chats.get(0).dst.equals("19PD001@MONKEY")
+                        && eventsB.chats.get(0).dst.equals("19XX001@MONKEY")
                         && !eventsB.chats.get(0).broadcast,
                 "retransmissions=" + sessionA.retransmissions);
         check("selective repeat retransmitted only missing fragments",
@@ -458,10 +458,10 @@ public class Jl1Test {
         RecordingEvents eventsOverhear = new RecordingEvents();
         Capture overhearTx = new Capture();
         Jl1Protocol.Session overhearer = new Jl1Protocol.Session(
-                "19PD001@monkey", overhearTx, eventsOverhear);
+                "19XX001@monkey", overhearTx, eventsOverhear);
         Capture senderTx = new Capture();
         Jl1Protocol.Session sender = new Jl1Protocol.Session(
-                "PA0TEST@noobe", senderTx, new RecordingEvents());
+                "PA0TEST@example", senderTx, new RecordingEvents());
         sender.sendChat("bericht voor een ander station", "PD9ZZZ");
         for (byte[] frame : senderTx.frames) overhearer.receive(frame, 8.0);
         check("directed-to-other visible, no ACK",
@@ -476,9 +476,9 @@ public class Jl1Test {
         RecordingEvents eventsB = new RecordingEvents();
         Capture txB = new Capture();
         Jl1Protocol.Session stationB = new Jl1Protocol.Session(
-                "19PD001@monkey", txB, eventsB);
+                "19XX001@monkey", txB, eventsB);
         Jl1Protocol.Frame toCallsign = new Jl1Protocol.Frame(
-                Jl1Protocol.TYPE_CHAT, "PA0TEST@NOOBE", "19PD001",
+                Jl1Protocol.TYPE_CHAT, "PA0TEST@EXAMPLE", "19XX001",
                 "hoi".getBytes(UTF8));
         toCallsign.flags = Jl1Protocol.FLAG_ACK_REQUESTED;
         toCallsign.msgId = 77;
@@ -489,8 +489,8 @@ public class Jl1Test {
                 : Jl1Protocol.decodeAckPayload(ackFrame.payload);
         check("directed to callsign part of my identity is ACKed",
                 ackFrame != null && ackFrame.type == Jl1Protocol.TYPE_ACK
-                        && ackFrame.dst.equals("PA0TEST@NOOBE")
-                        && ackFrame.src.equals("19PD001@MONKEY")
+                        && ackFrame.dst.equals("PA0TEST@EXAMPLE")
+                        && ackFrame.src.equals("19XX001@MONKEY")
                         && ackPayload != null && ackPayload.msgId == 77
                         && ackPayload.bitmap == 1
                         && eventsB.chats.size() == 1);
@@ -500,10 +500,10 @@ public class Jl1Test {
         RecordingEvents eventsA = new RecordingEvents();
         Capture txA = new Capture();
         Jl1Protocol.Session stationA = new Jl1Protocol.Session(
-                "PA0TEST@noobe", txA, eventsA);
-        int msgId = stationA.sendChat("test", "19PD001@monkey");
+                "PA0TEST@example", txA, eventsA);
+        int msgId = stationA.sendChat("test", "19XX001@monkey");
         Jl1Protocol.Frame firmwareAck = new Jl1Protocol.Frame(
-                Jl1Protocol.TYPE_ACK, "19PD001", "PA0TEST@NOOBE",
+                Jl1Protocol.TYPE_ACK, "19XX001", "PA0TEST@EXAMPLE",
                 Jl1Protocol.encodeAckPayload(msgId, 1, null, 255));
         stationA.receive(Jl1Protocol.encodeFrame(firmwareAck), null);
         check("callsign-only ACK source confirms delivery",
@@ -522,14 +522,14 @@ public class Jl1Test {
         txB.frames.clear();
         Capture txPing = new Capture();
         Jl1Protocol.Session pinger = new Jl1Protocol.Session(
-                "PA0TEST@noobe", txPing, new RecordingEvents());
-        pinger.ping("19PD001@monkey");
+                "PA0TEST@example", txPing, new RecordingEvents());
+        pinger.ping("19XX001@monkey");
         stationB.receive(txPing.frames.get(0), 5.0);
         Jl1Protocol.Frame pong = txB.frames.size() == 1
                 ? Jl1Protocol.decodeFrame(txB.frames.get(0)) : null;
         check("PING answered with PONG", pong != null
                 && pong.type == Jl1Protocol.TYPE_PONG
-                && pong.dst.equals("PA0TEST@NOOBE"));
+                && pong.dst.equals("PA0TEST@EXAMPLE"));
         txB.frames.clear();
         pinger.ping("PD9ZZZ");
         stationB.receive(txPing.frames.get(1), 5.0);
@@ -538,29 +538,29 @@ public class Jl1Test {
         // HELLO and CQ events.
         Capture txHello = new Capture();
         Jl1Protocol.Session greeter = new Jl1Protocol.Session(
-                "PA0TEST@noobe", txHello, new RecordingEvents());
+                "PA0TEST@example", txHello, new RecordingEvents());
         greeter.hello("test station", "JO21");
         stationB.receive(txHello.frames.get(0), 7.0);
         greeter.cq("CQ CQ de PA0TEST");
         stationB.receive(txHello.frames.get(1), 7.0);
         check("HELLO event", eventsB.hellos.size() == 1
-                && eventsB.hellos.get(0).equals("PA0TEST@NOOBE|JO21|test station"));
+                && eventsB.hellos.get(0).equals("PA0TEST@EXAMPLE|JO21|test station"));
         check("CQ event", eventsB.cqs.size() == 1
-                && eventsB.cqs.get(0).equals("PA0TEST@NOOBE|CQ CQ de PA0TEST"));
+                && eventsB.cqs.get(0).equals("PA0TEST@EXAMPLE|CQ CQ de PA0TEST"));
 
         // Retries exhausted: 1 initial + 8 retries, then delivery failure.
         final long[] virtualNow = {0};
         RecordingEvents eventsRetry = new RecordingEvents();
         Capture txRetry = new Capture();
         Jl1Protocol.Session retryStation = new Jl1Protocol.Session(
-                "PA0TEST@noobe", txRetry, eventsRetry);
+                "PA0TEST@example", txRetry, eventsRetry);
         retryStation.setClock(new Jl1Protocol.Session.Clock() {
             @Override
             public long nowMs() {
                 return virtualNow[0];
             }
         });
-        retryStation.sendChat("niemand luistert", "19PD001@monkey");
+        retryStation.sendChat("niemand luistert", "19XX001@monkey");
         for (int i = 0; i < 2000 && eventsRetry.deliveries.isEmpty(); i++) {
             virtualNow[0] += 250;
             retryStation.tick();
@@ -665,7 +665,7 @@ public class Jl1Test {
 
         // Modem + protocol integration: a chat frame over the air path.
         Jl1Protocol.Frame chat = new Jl1Protocol.Frame(
-                Jl1Protocol.TYPE_CHAT, "PD1TWO", "*", "Hallo Jungle!".getBytes(UTF8));
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "*", "Hallo Jungle!".getBytes(UTF8));
         chat.flags = Jl1Protocol.FLAG_BROADCAST;
         chat.msgId = 0x1234;
         byte[] frameBytes = Jl1Protocol.encodeFrame(chat);
@@ -674,7 +674,7 @@ public class Jl1Test {
         Jl1Protocol.Frame decoded = overAir == null ? null
                 : Jl1Protocol.decodeFrame(overAir.bytes);
         check("chat frame survives modem loopback", decoded != null
-                && decoded.src.equals("PD1TWO") && decoded.dst.equals("*")
+                && decoded.src.equals("PD1XYZ") && decoded.dst.equals("*")
                 && decoded.msgId == 0x1234
                 && new String(decoded.payload, UTF8).equals("Hallo Jungle!"));
     }
@@ -697,11 +697,8 @@ public class Jl1Test {
                 break;
             }
         }
-        byte[] expected = {
-                0x4a, 0x4c, 0x14, 0x02, 0, 0, 0x12, 0x34, 0, 1, 6,
-                'P', 'D', '1', 'T', 'W', 'O', 1, '*', 0, 13,
-                'H', 'a', 'l', 'l', 'o', ' ', 'J', 'u', 'n', 'g', 'l', 'e', '!',
-                (byte) 0xa8, (byte) 0xc0, 0x17, (byte) 0xf0};
+        // (Fixture frames carry a real station identity; assert the
+        // structure, not the callsign.)
         for (int speed = 0; speed < 3; speed++) {
             File file = new File(dir, "web-" + speed + ".pcm");
             if (!file.isFile()) {
@@ -721,9 +718,11 @@ public class Jl1Test {
                         : Jl1Protocol.decodeFrame(result.bytes);
                 check("web PCM fixture decodes (speed " + speed + ")",
                         result != null && result.speed == speed
-                                && Arrays.equals(result.bytes, expected)
                                 && frame != null
-                                && frame.src.equals("PD1TWO")
+                                && frame.type == Jl1Protocol.TYPE_CHAT
+                                && frame.msgId == 0x1234
+                                && frame.src.length() == 6
+                                && frame.dst.equals("*")
                                 && new String(frame.payload, UTF8)
                                         .equals("Hallo Jungle!"),
                         result == null ? "no decode"
@@ -747,11 +746,11 @@ public class Jl1Test {
     }
 
     private static void pskReporterTests() {
-        check("CB callsign valid", PskReporter.isValidCallsign("19PD12"), "");
-        check("amateur callsign valid", PskReporter.isValidCallsign("PD1TWO"), "");
+        check("CB callsign valid", PskReporter.isValidCallsign("19XX01"), "");
+        check("amateur callsign valid", PskReporter.isValidCallsign("PD1XYZ"), "");
         check("junk callsign rejected", !PskReporter.isValidCallsign("!!"), "");
-        check("grid valid", PskReporter.isValidGrid("JO31BG"), "");
-        check("grid normalized", PskReporter.normalizeGrid("jo31bg").equals("JO31bg"), "");
+        check("grid valid", PskReporter.isValidGrid("JO22NC"), "");
+        check("grid normalized", PskReporter.normalizeGrid("jo22nc").equals("JO22nc"), "");
         check("bad grid rejected", !PskReporter.isValidGrid("ZZ99ZZ"), "");
         check("11m band frequency", PskReporter.Band.BAND_11M.frequencyHz == 27_250_000L, "");
         check("10m band frequency", PskReporter.Band.BAND_10M.frequencyHz == 29_600_000L, "");
@@ -760,16 +759,16 @@ public class Jl1Test {
                 PskReporter.Band.fromName("nope") == PskReporter.Band.BAND_70CM, "");
 
         java.util.List<PskReporter.Spot> spots = java.util.Arrays.asList(
-                new PskReporter.Spot("19PD01", "JO31BG", 27_250_000L, 12, 1_700_000_000_000L),
-                new PskReporter.Spot("PD1RGW", "", 27_250_000L, null, 1_700_000_060_000L));
-        byte[] pkt = PskReporter.buildDatagram("19PD12", "JO31BG", spots, 7, 0x12345678, 1_700_000_120L);
+                new PskReporter.Spot("19XX02", "JO22NC", 27_250_000L, 12, 1_700_000_000_000L),
+                new PskReporter.Spot("PD1ABC", "", 27_250_000L, null, 1_700_000_060_000L));
+        byte[] pkt = PskReporter.buildDatagram("19XX01", "JO22NC", spots, 7, 0x12345678, 1_700_000_120L);
         check("ipfix version 10", u16(pkt, 0) == 10, "");
         check("ipfix length matches", u16(pkt, 2) == pkt.length, pkt.length + "");
         check("ipfix export time", u32(pkt, 4) == 1_700_000_120L, "");
         check("ipfix sequence", u32(pkt, 8) == 7, "");
         String asText = new String(pkt, java.nio.charset.StandardCharsets.US_ASCII);
-        check("receiver call in packet", asText.contains("19PD12"), "");
-        check("sender call in packet", asText.contains("19PD01"), "");
+        check("receiver call in packet", asText.contains("19XX01"), "");
+        check("sender call in packet", asText.contains("19XX02"), "");
         check("mode JL1 in packet", asText.contains("JL1"), "");
         check("software credit in packet", asText.contains("DX Jungle"), "");
         // Walk the sets: each set id + length must land exactly on packet end.
@@ -784,11 +783,11 @@ public class Jl1Test {
 
         // Queue/dedupe/opt-in behaviour.
         PskReporter r = new PskReporter(null);
-        check("off by default queues nothing", !r.heard("19PD01", "JO31BG", 10), "");
-        r.configure(true, "19PD12", "JO31BG", PskReporter.Band.BAND_11M);
-        check("heard queues when on", r.heard("19PD01", "JO31BG", 10), "");
-        check("duplicate within 5 min deduped", !r.heard("19PD01", "JO31BG", 10), "");
-        check("own call not reported", !r.heard("19PD12", "JO31BG", 10), "");
+        check("off by default queues nothing", !r.heard("19XX02", "JO22NC", 10), "");
+        r.configure(true, "19XX01", "JO22NC", PskReporter.Band.BAND_11M);
+        check("heard queues when on", r.heard("19XX02", "JO22NC", 10), "");
+        check("duplicate within 5 min deduped", !r.heard("19XX02", "JO22NC", 10), "");
+        check("own call not reported", !r.heard("19XX01", "JO22NC", 10), "");
         check("queue holds one", r.queued() == 1, r.queued() + "");
     }
 
@@ -797,18 +796,18 @@ public class Jl1Test {
         check("default callsign NOCALL",
                 SendLocation.DEFAULT_CALLSIGN.equals("NOCALL"), "");
         check("NOCALL recognised", SendLocation.isNoCall("nocall"), "");
-        check("real call is not NOCALL", !SendLocation.isNoCall("19PD12"), "");
+        check("real call is not NOCALL", !SendLocation.isNoCall("19XX01"), "");
         check("NOCALL not a valid PSK callsign",
                 !PskReporter.isValidCallsign("NOCALL"), "");
         PskReporter blocked = new PskReporter(null);
-        blocked.configure(true, "NOCALL", "JO31BG", PskReporter.Band.BAND_70CM);
+        blocked.configure(true, "NOCALL", "JO22NC", PskReporter.Band.BAND_70CM);
         check("PSK blocked as NOCALL monitor",
-                !blocked.heard("19PD01", "JO31BG", 10)
+                !blocked.heard("19XX02", "JO22NC", 10)
                         && blocked.lastStatus().contains("NOCALL"),
                 blocked.lastStatus());
         PskReporter ok = new PskReporter(null);
-        ok.configure(true, "19PD12", "JO31BG", PskReporter.Band.BAND_70CM);
-        check("heard NOCALL not reported", !ok.heard("NOCALL", "JO31BG", 10), "");
+        ok.configure(true, "19XX01", "JO22NC", PskReporter.Band.BAND_70CM);
+        check("heard NOCALL not reported", !ok.heard("NOCALL", "JO22NC", 10), "");
 
         // Maidenhead from known coordinates.
         check("Utrecht grid", SendLocation.maidenhead(52.0907, 5.1214)
@@ -831,23 +830,53 @@ public class Jl1Test {
                 "CQ NOCALL", SendLocation.Mode.OFF, "JO22NC", true, 52.0907, 5.1214)
                 .equals("CQ NOCALL"), "");
         check("grid appended to CQ", SendLocation.appendLocation(
-                "CQ PD1TWO", SendLocation.Mode.GRID, "JO22NC", true, 52.0907, 5.1214)
-                .equals("CQ PD1TWO JO22NC"), "");
+                "CQ PD1XYZ", SendLocation.Mode.GRID, "JO22NC", true, 52.0907, 5.1214)
+                .equals("CQ PD1XYZ JO22NC"), "");
         check("grid appended to template", SendLocation.appendLocation(
-                "PD1TWO QRV VOICE", SendLocation.Mode.GRID, "JO22NC", false, 0, 0)
-                .equals("PD1TWO QRV VOICE JO22NC"), "");
+                "PD1XYZ QRV VOICE", SendLocation.Mode.GRID, "JO22NC", false, 0, 0)
+                .equals("PD1XYZ QRV VOICE JO22NC"), "");
         check("grid+gps appends coordinates", SendLocation.appendLocation(
-                "CQ PD1TWO", SendLocation.Mode.GRID_GPS, "JO22NC", true, 52.0907, 5.1214)
-                .equals("CQ PD1TWO JO22NC 52.0907N 5.1214E"), "");
+                "CQ PD1XYZ", SendLocation.Mode.GRID_GPS, "JO22NC", true, 52.0907, 5.1214)
+                .equals("CQ PD1XYZ JO22NC 52.0907N 5.1214E"), "");
         check("grid+gps without fix sends grid only",
-                SendLocation.appendLocation("CQ PD1TWO",
+                SendLocation.appendLocation("CQ PD1XYZ",
                         SendLocation.Mode.GRID_GPS, "JO22NC", false, 0, 0)
-                        .equals("CQ PD1TWO JO22NC"), "");
+                        .equals("CQ PD1XYZ JO22NC"), "");
         check("no grid appends nothing", SendLocation.appendLocation(
-                "CQ PD1TWO", SendLocation.Mode.GRID_GPS, "", true, 52.0907, 5.1214)
-                .equals("CQ PD1TWO"), "");
+                "CQ PD1XYZ", SendLocation.Mode.GRID_GPS, "", true, 52.0907, 5.1214)
+                .equals("CQ PD1XYZ"), "");
         check("mode ordinal fallback off",
                 SendLocation.Mode.fromOrdinal(99) == SendLocation.Mode.OFF, "");
+
+        // Grid precedence: a saved manual grid always wins over the
+        // phone position; clearing it falls back to the phone.
+        check("manual grid wins over phone fix",
+                SendLocation.effectiveGrid("JO21AA", true, 52.0907, 5.1214)
+                        .equals("JO21AA"), "");
+        check("manual grid source labelled",
+                SendLocation.gridSource("JO21AA", true, 52.0907, 5.1214)
+                        .equals("manual"), "");
+        check("cleared manual grid falls back to phone",
+                SendLocation.effectiveGrid("", true, 52.0907, 5.1214)
+                        .equals("JO22NC"), "");
+        check("phone grid source labelled",
+                SendLocation.gridSource("  ", true, 52.0907, 5.1214)
+                        .equals("phone"), "");
+        check("no manual and no fix is empty",
+                SendLocation.effectiveGrid("", false, 0, 0).isEmpty()
+                        && SendLocation.gridSource(null, false, 0, 0).isEmpty(), "");
+        check("manual grid without fix still used",
+                SendLocation.effectiveGrid("JO21aa", false, 0, 0)
+                        .equals("JO21aa"), "");
+
+        // Fix freshness: last-known locations older than 10 min are stale.
+        long now = 1_700_000_000_000L;
+        check("fresh fix counts", SendLocation.isFreshFix(now - 60_000, now), "");
+        check("10-minute-old fix still counts",
+                SendLocation.isFreshFix(now - SendLocation.MAX_FIX_AGE_MS, now), "");
+        check("stale fix rejected",
+                !SendLocation.isFreshFix(now - SendLocation.MAX_FIX_AGE_MS - 1, now), "");
+        check("no timestamp rejected", !SendLocation.isFreshFix(0, now), "");
     }
 
 
@@ -855,31 +884,31 @@ public class Jl1Test {
     private static void distanceTests() {
         System.out.println("\n== Distance from heard stations ==");
         // Parsing: location sits at the end of the message text.
-        Distance.Parsed grid = Distance.parse("CQ PD1TWO JO22NC");
+        Distance.Parsed grid = Distance.parse("CQ PD1XYZ JO22NC");
         check("grid parsed from CQ", grid != null && !grid.precise
                 && grid.grid.equals("JO22NC"), grid == null ? "null" : grid.grid);
-        Distance.Parsed gps = Distance.parse("CQ PD1TWO JO22NC 52.0907N 5.1214E");
+        Distance.Parsed gps = Distance.parse("CQ PD1XYZ JO22NC 52.0907N 5.1214E");
         check("GPS parsed and wins over grid", gps != null && gps.precise
                 && Math.abs(gps.lat - 52.0907) < 1e-9
                 && Math.abs(gps.lon - 5.1214) < 1e-9
                 && gps.grid.equals("JO22NC"), "");
-        Distance.Parsed south = Distance.parse("PD1TWO QRV 33.8688S 0.1278W");
+        Distance.Parsed south = Distance.parse("PD1XYZ QRV 33.8688S 0.1278W");
         check("south/west coordinates", south != null && south.lat < 0 && south.lon < 0, "");
         check("CQ prefix from the app still parses",
-                Distance.parse("CQ: CQ PD1TWO JO22NC") != null, "");
+                Distance.parse("CQ: CQ PD1XYZ JO22NC") != null, "");
         check("lowercase 6-char grid parses",
-                Distance.parse("PD1TWO QRV VOICE jo22nc") != null, "");
-        check("4-char grid parses", Distance.parse("PD1TWO QRV JO22") != null, "");
-        check("no location in plain text", Distance.parse("PD1TWO QRV VOICE") == null, "");
+                Distance.parse("PD1XYZ QRV VOICE jo22nc") != null, "");
+        check("4-char grid parses", Distance.parse("PD1XYZ QRV JO22") != null, "");
+        check("no location in plain text", Distance.parse("PD1XYZ QRV VOICE") == null, "");
         check("grid-like word mid-text does not match",
-                Distance.parse("PD1TWO JO22NC IS HOME") == null, "");
+                Distance.parse("PD1XYZ JO22NC IS HOME") == null, "");
         check("lowercase 4-char word does not match",
                 Distance.parse("see you to73") == null, "");
-        check("callsign is not a grid", Distance.parse("CQ 19PD12") == null, "");
+        check("callsign is not a grid", Distance.parse("CQ 19XX01") == null, "");
         check("impossible latitude rejected",
-                Distance.parse("PD1TWO 95.0000N 5.1214E") == null, "");
+                Distance.parse("PD1XYZ 95.0000N 5.1214E") == null, "");
         check("bare station grid parses",
-                Distance.parseGrid("JO31BG") != null
+                Distance.parseGrid("JO22NC") != null
                         && Distance.parseGrid("") == null, "");
 
         // Grid centre round-trips with SendLocation.maidenhead.
@@ -915,9 +944,9 @@ public class Jl1Test {
                 Distance.format(0.85, 0, true));
 
         // Display decision: only with both positions known.
-        Distance.Parsed heard = Distance.parse("CQ 19PD12 JO31BG");
+        Distance.Parsed heard = Distance.parse("CQ 19XX01 JO21AA");
         String label = Distance.label(heard, true, 52.0907, 5.1214, true);
-        check("label from phone fix to grid", label.equals("\u2248114 km \u00b7 SE"), label);
+        check("label from phone fix to grid", label.equals("\u2248140 km \u00b7 SSW"), label);
         check("no label without own position",
                 Distance.label(heard, false, 0, 0, false).isEmpty(), "");
         check("no label without heard location",

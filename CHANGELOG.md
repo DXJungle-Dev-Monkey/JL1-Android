@@ -3,9 +3,24 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.5 — 2026-12-23
+
+- **Manual grid fixed** — saving a manual grid appeared to do nothing:
+  the phone position (including a stale last-known location) always
+  overrode it. Now a saved manual grid always wins for messages, PSK
+  Reporter and distance, until you clear it (save an empty grid) to
+  fall back to the phone position. Settings always shows the source
+  ("Grid: JO22NC (manual)" / "(phone)"), the input and status refresh
+  immediately on save, and phone fixes older than 10 minutes no
+  longer count as a fix.
+- **Fictional example callsigns** — documentation, UI examples and
+  tests now use clearly fictional calls (PD1XYZ, 19XX01, 19XX02) and
+  an example grid instead of real station identities.
+- 156 JVM tests green.
+
 ## v0.2.4 — 2026-12-23
 
-Field test (2026-12-23): a tablet station was heard fine by PD1TWO
+Field test (2026-12-23): a tablet station was heard fine by PD1XYZ
 (PSK Reporter, 434.750 MHz, -7 dB) but the tablet could not decode the
 audio back. Suspects: Android AGC / noise suppression / echo
 cancellation, and an overloaded tablet microphone. This build makes
@@ -66,7 +81,7 @@ the audio path raw and visible:
   while the callsign is NOCALL.
 - **Send location** — Off (default) / Grid / Grid+GPS, like the Monkey
   Talkie (MENU 0 4 7 7): the phone position's Maidenhead grid is appended
-  to CQ, Quick Send and messages (`CQ PD1TWO JO22NC`), with coordinates
+  to CQ, Quick Send and messages (`CQ PD1XYZ JO22NC`), with coordinates
   after it in Grid+GPS mode. Location permission is only asked when Grid
   or Grid+GPS is chosen; the manual grid is the fallback.
 - 92 JVM tests green.

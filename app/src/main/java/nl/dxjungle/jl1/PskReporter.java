@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * is reported at most once per five minutes.
  *
  * Reporting is opt-in (default off) and needs the user's own callsign
- * (amateur or CB, e.g. 19PD12) and Maidenhead grid from Settings.
+ * (amateur or CB, e.g. 19XX01) and Maidenhead grid from Settings.
  */
 public class PskReporter {
     public static final String HOST = "report.pskreporter.info";
@@ -79,7 +79,7 @@ public class PskReporter {
 
     public interface StatusListener { void onStatus(String status); }
 
-    // Amateur calls (PD1TWO, PA0XYZ, DL1ABC/P) and CB calls (19PD12).
+    // Amateur calls (PD1XYZ, PA0XYZ, DL1ABC/P) and CB calls (19XX01).
     private static final Pattern CALLSIGN =
             Pattern.compile("^[A-Z0-9]{1,3}[A-Z]{1,3}[0-9]{0,3}(/[A-Z0-9]{1,4})?$");
     private static final Pattern GRID =

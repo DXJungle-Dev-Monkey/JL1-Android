@@ -7,9 +7,9 @@ import java.util.Locale;
  * (MENU 0 4 7 7) and the JL1 protocol: Off (the default — a location is
  * never sent without this choice), Grid, or Grid+GPS. The Maidenhead
  * grid is what we send, appended to the message text
- * ({@code CQ PD1TWO JO22NC}, {@code PD1TWO QRV VOICE JO22NC});
+ * ({@code CQ PD1XYZ JO22NC}, {@code PD1XYZ QRV VOICE JO22NC});
  * GPS coordinates are an optional extra after the square, 4 decimals
- * ({@code CQ PD1TWO JO22NC 52.0907N 5.1214E}), only with a fix.
+ * ({@code CQ PD1XYZ JO22NC 52.0907N 5.1214E}), only with a fix.
  * Pure functions, unit-tested; the phone position itself comes from
  * Android's LocationManager in MainActivity.
  */
@@ -26,6 +26,37 @@ public final class SendLocation {
 
     /** Fresh-install callsign until the user sets their own. */
     public static final String DEFAULT_CALLSIGN = "NOCALL";
+
+    /** A phone fix older than this no longer counts as a fix. */
+    public static final long MAX_FIX_AGE_MS = 10 * 60 * 1000L;
+
+    /**
+     * The grid we send/report, and where it came from. An explicitly
+     * saved manual grid always wins — the user typed it, so it is the
+     * truth until they clear it. The phone position is the fallback
+     * when no manual grid is saved. (Before v0.2.5 the phone fix won,
+     * so saving a manual grid appeared to do nothing.)
+     */
+    public static String effectiveGrid(String manualGrid, boolean hasPhoneFix,
+                                       double phoneLat, double phoneLon) {
+        String manual = manualGrid == null ? "" : manualGrid.trim();
+        if (!manual.isEmpty()) return manual;
+        return hasPhoneFix ? maidenhead(phoneLat, phoneLon) : "";
+    }
+
+    /** "manual", "phone" or "" — shown next to the grid in Settings. */
+    public static String gridSource(String manualGrid, boolean hasPhoneFix,
+                                    double phoneLat, double phoneLon) {
+        if (manualGrid != null && !manualGrid.trim().isEmpty()) return "manual";
+        return hasPhoneFix && !maidenhead(phoneLat, phoneLon).isEmpty()
+                ? "phone" : "";
+    }
+
+    /** Last-known locations can be hours old; only fresh fixes count. */
+    public static boolean isFreshFix(long fixTimeMs, long nowMs) {
+        return fixTimeMs > 0 && nowMs - fixTimeMs <= MAX_FIX_AGE_MS
+                && fixTimeMs - nowMs <= MAX_FIX_AGE_MS;
+    }
 
     private SendLocation() { }
 

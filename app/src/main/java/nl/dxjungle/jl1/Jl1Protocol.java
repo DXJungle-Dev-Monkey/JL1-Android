@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
  *       or for other stations' traffic.</li>
  *   <li>"Addressed to me" also matches when the destination is just the
  *       callsign part of my identity (e.g. my identity is
- *       {@code PD1TWO@19PD12} and a frame is addressed to {@code PD1TWO}),
+ *       {@code PD1XYZ@19XX01} and a frame is addressed to {@code PD1XYZ}),
  *       because the firmware addresses/ACKs by callsign only. The JS
  *       matches the exact identity only. The same relaxation applies to
  *       matching an incoming ACK's source against the destination we sent

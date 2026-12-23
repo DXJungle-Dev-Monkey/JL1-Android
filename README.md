@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk"><strong>⬇ Download JL1 Chat v0.2.4 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk"><strong>⬇ Download JL1 Chat v0.2.5 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)
+- **Direct APK:** [JL1Chat-v0.2.5.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.4 release APK:
+SHA-256 of the v0.2.5 release APK:
 
 ```
-df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8
+517ed799dedb65e8c021b595032267a6a403640c8ff91c261f3943a5558d0ca1
 ```
 
 ## Screenshots
@@ -70,9 +70,9 @@ df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8
 </p>
 
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
-audio scope decoding `CQ 19PD01 JO31BG`.
+audio scope receiving a CQ.
 
-## Features (v0.2.4)
+## Features (v0.2.5)
 
 - **Chats** — broadcast channel plus directed chats per callsign, chat
   bubbles with sender, time, SNR and ACK status (sent / ACK received /
@@ -97,18 +97,19 @@ audio scope decoding `CQ 19PD01 JO31BG`.
   testers.
 - **Distance & bearing** — a received message that carries a grid (or GPS
   coordinates) shows how far that station is from you, with bearing
-  (📍 ≈114 km · SE), in the chat and in Stations. Measured from your phone
-  position when Send location has a fix, else from your manual grid; grid
-  distances are rounded and honestly marked ≈.
+  (📍 ≈114 km · SE), in the chat and in Stations. Measured from your
+  saved manual grid when you set one, else from a fresh phone position;
+  grid distances are rounded and honestly marked ≈.
 - **Send location** — Off (default) / Grid / Grid+GPS, like the Monkey
   Talkie (MENU 0 4 7 7): your Maidenhead grid is appended to CQ, Quick Send
-  and messages (`CQ PD1TWO JO22NC`), with coordinates after it in Grid+GPS
-  mode. Location permission is only asked when you choose Grid or Grid+GPS;
-  a manual grid is the fallback without a phone position.
+  and messages (`CQ PD1XYZ JO22NC`), with coordinates after it in Grid+GPS
+  mode. Location permission is only asked when you choose Grid or Grid+GPS.
+  A saved manual grid always wins (clear it to use the phone position
+  again); Settings always shows which source is in use.
 - **PSK Reporter** — opt-in (default off) reporting of heard JL1 stations
   to [pskreporter.info](https://pskreporter.info), mode JL1, like
   JungleLink Studio. Pick a preferred band in Settings (11 m 27.250 /
-  10 m 29.600 / 70 cm 434.750); amateur and CB callsigns (19PD12) both
+  10 m 29.600 / 70 cm 434.750); amateur and CB callsigns (19XX01) both
   work, with your grid. Batched at most once per five minutes, as PSK
   Reporter asks.
 - **Pure audio tool** — no frequency in the main UI: the radio decides the
@@ -192,7 +193,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.4 (versionCode 7).
+target SDK 34, version 0.2.5 (versionCode 8).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

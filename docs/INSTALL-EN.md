@@ -21,7 +21,7 @@ the Monkey Talkie 950 Pro.
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)**
+**[JL1Chat-v0.2.5.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.4 is
-`df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.5 is
+`517ed799dedb65e8c021b595032267a6a403640c8ff91c261f3943a5558d0ca1`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.4.apk`.
+  `JL1Chat-v0.2.5.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -84,8 +84,8 @@ with Play Protect", install JL1 Chat, then turn it back on.
 2. Allow the **microphone** when the app asks — that is your receiver.
    Without the microphone the app cannot receive anything.
 3. Go to **Settings** and replace the callsign **`NOCALL`** with your own
-   call (e.g. `PD1TWO` or `19PD12`). Enter your grid locator too
-   (e.g. `JO31BG`).
+   call (e.g. `PD1XYZ` or `19XX01`). Enter your grid locator too
+   (e.g. `JO22NC`).
 4. Optional permissions, only if you use them:
    - **Location** — only if you set *Send location* to Grid or Grid+GPS
      (off by default). Your grid (and with Grid+GPS your coordinates) then
@@ -143,7 +143,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.4.apk` and downloaded completely (606 KB) —
+really called `JL1Chat-v0.2.5.apk` and downloaded completely (606 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

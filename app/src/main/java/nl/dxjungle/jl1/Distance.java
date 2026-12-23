@@ -7,8 +7,8 @@ import java.util.regex.Pattern;
  * Distance from the user to a heard station, from the location the
  * station sent with its message. Same convention as the Monkey Talkie
  * and this app's own Send location: a Maidenhead grid appended to the
- * message text ({@code CQ PD1TWO JO22NC}), optionally followed by GPS
- * coordinates ({@code CQ PD1TWO JO22NC 52.0907N 5.1214E}).
+ * message text ({@code CQ PD1XYZ JO22NC}), optionally followed by GPS
+ * coordinates ({@code CQ PD1XYZ JO22NC 52.0907N 5.1214E}).
  *
  * Pure functions, unit-tested. A grid is only precise to a few
  * kilometres (a 6-character square is roughly 5 x 6 km), so grid-based

@@ -21,7 +21,7 @@ Talkie 950 Pro.
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)**
+**[JL1Chat-v0.2.5.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.4 is
-`df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.5 is
+`517ed799dedb65e8c021b595032267a6a403640c8ff91c261f3943a5558d0ca1`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.4.apk`.
+  `JL1Chat-v0.2.5.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -86,7 +86,7 @@ Protect" tijdelijk uit, installeer JL1 Chat, en zet het daarna weer aan.
 2. Sta de **microfoon** toe als de app daarom vraagt — dat is je ontvanger.
    Zonder microfoon kan de app niets ontvangen.
 3. Ga naar **Settings** en vervang de callsign **`NOCALL`** door je eigen
-   call (bijv. `PD1TWO` of `19PD12`). Vul ook je grid in (bijv. `JO31BG`).
+   call (bijv. `PD1XYZ` of `19XX01`). Vul ook je grid in (bijv. `JO22NC`).
 4. Optionele permissies, alleen als je ze gebruikt:
    - **Locatie** — alleen als je *Send location* op Grid of Grid+GPS zet
      (standaard uit). Dan gaat je grid (en bij Grid+GPS je coördinaten)
@@ -145,7 +145,7 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.4.apk` heet en volledig is gedownload
+het bestand echt `JL1Chat-v0.2.5.apk` heet en volledig is gedownload
 (606 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**

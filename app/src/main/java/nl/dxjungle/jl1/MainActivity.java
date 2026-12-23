@@ -107,6 +107,7 @@ public class MainActivity extends Activity {
     private SendLocation.Mode sendLocation = SendLocation.Mode.OFF;
     private boolean hasPhoneFix;
     private double phoneLat, phoneLon;
+    private long phoneFixAtMs;
     private LocationManager locationManager;
     private TextView locationStatusView;
     private static final int LOCATION_PERMISSION_REQUEST = 2;
@@ -258,26 +259,39 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------- send location
-    /** Grid we send/report: phone position first, manual grid as fallback. */
+    /** A phone fix only counts while it is fresh (see SendLocation). */
+    private boolean hasFreshPhoneFix() {
+        return hasPhoneFix && SendLocation.isFreshFix(
+                phoneFixAtMs, System.currentTimeMillis());
+    }
+
+    /**
+     * Grid we send/report: a saved manual grid always wins, the fresh
+     * phone position is the fallback when the manual grid is cleared.
+     */
     private String effectiveGrid() {
-        if (hasPhoneFix) {
-            String g = SendLocation.maidenhead(phoneLat, phoneLon);
-            if (!g.isEmpty()) return g;
-        }
-        return grid;
+        return SendLocation.effectiveGrid(grid, hasFreshPhoneFix(),
+                phoneLat, phoneLon);
     }
 
     private String locationStatus() {
+        String source = SendLocation.gridSource(grid, hasFreshPhoneFix(),
+                phoneLat, phoneLon);
+        StringBuilder sb = new StringBuilder();
+        if (!source.isEmpty()) {
+            sb.append("Grid: ").append(effectiveGrid())
+                    .append(" (").append(source).append(")");
+            if (sendLocation == SendLocation.Mode.GRID_GPS
+                    && hasFreshPhoneFix())
+                sb.append(" · ").append(
+                        SendLocation.formatCoordinates(phoneLat, phoneLon));
+        } else {
+            sb.append("No grid yet — set a manual grid above, or turn on "
+                    + "Send location and allow location for the phone grid.");
+        }
         if (sendLocation == SendLocation.Mode.OFF)
-            return "Off — no location is sent with your messages.";
-        if (hasPhoneFix)
-            return "Grid: " + effectiveGrid() + " (phone)"
-                    + (sendLocation == SendLocation.Mode.GRID_GPS
-                            ? " · " + SendLocation.formatCoordinates(phoneLat, phoneLon) : "");
-        if (!grid.isEmpty())
-            return "Grid: " + grid + " (manual, no phone location yet)";
-        return "No location yet — waiting for the phone position, "
-                + "or set a manual grid above.";
+            sb.append(" Send location is Off, so nothing is sent.");
+        return sb.toString();
     }
 
     private boolean hasLocationPermission() {
@@ -289,8 +303,13 @@ public class MainActivity extends Activity {
 
     private final LocationListener locationListener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
+            // Ignore stale last-known locations: an hours-old fix must
+            // not pose as the current position/grid.
+            if (!SendLocation.isFreshFix(location.getTime(),
+                    System.currentTimeMillis())) return;
             phoneLat = location.getLatitude();
             phoneLon = location.getLongitude();
+            phoneFixAtMs = location.getTime();
             hasPhoneFix = true;
             if (psk != null) psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
             if (locationStatusView != null) locationStatusView.setText(locationStatus());
@@ -354,23 +373,25 @@ public class MainActivity extends Activity {
     /** Outgoing text with the chosen location appended, radio-style. */
     private String withLocation(String text) {
         return SendLocation.appendLocation(text, sendLocation, effectiveGrid(),
-                hasPhoneFix, phoneLat, phoneLon);
+                hasFreshPhoneFix(), phoneLat, phoneLon);
     }
 
     // ------------------------------------------------------------ distance
     /**
      * Distance/bearing label for a heard location, from the user's own
-     * position: the phone fix when Send location has one, else the
-     * manual grid. "" when either side is unknown — then the message
+     * position: the saved manual grid when there is one, else a
+     * fresh phone fix. "" when either side is unknown — then the message
      * simply shows no distance.
      */
     private String distanceLabel(Distance.Parsed heard) {
-        if (hasPhoneFix) {
-            return Distance.label(heard, true, phoneLat, phoneLon, true);
-        }
+        // Same precedence as effectiveGrid(): manual grid first
+        // (approximate, grid centre), fresh phone fix as fallback.
         Distance.Parsed own = Distance.parseGrid(grid);
         if (own != null) {
             return Distance.label(heard, true, own.lat, own.lon, false);
+        }
+        if (hasFreshPhoneFix()) {
+            return Distance.label(heard, true, phoneLat, phoneLon, true);
         }
         return Distance.label(heard, false, 0, 0, false);
     }
@@ -654,7 +675,7 @@ public class MainActivity extends Activity {
 
     private void promptNewChat() {
         EditText input = new EditText(this);
-        input.setHint("Callsign, e.g. PD1RGW");
+        input.setHint("Callsign, e.g. PD1ABC");
         input.setInputType(InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         new AlertDialog.Builder(this)
                 .setTitle("Directed chat")
@@ -810,7 +831,7 @@ public class MainActivity extends Activity {
             toast("Callsign " + callsign);
         });
         page.addView(saveCall);
-        page.addView(text("Grid (Maidenhead, e.g. JO31BG) — for PSK Reporter", 13, MUTED));
+        page.addView(text("Grid (Maidenhead, e.g. JO22NC) — for PSK Reporter", 13, MUTED));
         EditText gridInput = new EditText(this);
         gridInput.setText(grid);
         gridInput.setTextColor(TEXT);
@@ -826,25 +847,32 @@ public class MainActivity extends Activity {
             }
             grid = g;
             prefs.edit().putString("grid", grid).apply();
+            // Refresh input + status right here so the saved value and
+            // its source are visible immediately (no tab rebuild).
+            gridInput.setText(grid);
+            gridInput.setSelection(grid.length());
+            if (locationStatusView != null)
+                locationStatusView.setText(locationStatus());
             psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
-            toast(grid.isEmpty() ? "Grid cleared" : "Grid " + grid);
-            showTab(3);
+            toast(grid.isEmpty()
+                    ? "Manual grid cleared — phone grid is used again"
+                    : "Grid " + grid + " saved (manual)");
         });
         page.addView(saveGrid);
-        page.addView(text("Amateur and CB callsigns both work (PD1TWO, 19PD12…). "
+        page.addView(text("Amateur and CB callsigns both work (PD1XYZ, 19XX01…). "
                 + "A fresh install starts as NOCALL until you set your own. "
                 + "Your callsign and grid are only sent to PSK Reporter when "
                 + "reporting is on, below.", 13, MUTED));
 
         page.addView(sectionTitle("Send location"));
         page.addView(text("Like the Monkey Talkie (MENU 0 4 7 7): append your "
-                + "Maidenhead grid to CQ, Quick Send and messages, from the "
-                + "phone position. Grid+GPS adds the coordinates after the "
-                + "grid. Off is the default; nothing is sent without your "
-                + "choice. The manual grid above is the fallback when the "
-                + "phone has no position yet. Your position (phone fix, else "
-                + "manual grid) is also what the distance on received "
-                + "messages is measured from.", 14, MUTED));
+                + "Maidenhead grid to CQ, Quick Send and messages. "
+                + "Grid+GPS adds the phone coordinates after the grid. "
+                + "Off is the default; nothing is sent without your "
+                + "choice. A saved manual grid always wins; clear it "
+                + "(save an empty grid) to use the phone position again. "
+                + "The same grid is what PSK Reporter reports and what "
+                + "the distance on received messages is measured from.", 14, MUTED));
         LinearLayout locationRow = new LinearLayout(this);
         for (SendLocation.Mode mode : SendLocation.Mode.values()) {
             Button b = chip(mode.label, mode == sendLocation);
@@ -974,7 +1002,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.4 — a pure audio tool: phone "
+        page.addView(text("DX Jungle JL1 Chat v0.2.5 — a pure audio tool: phone "
                 + "microphone and speaker next to any radio. Audio scope for RX "
                 + "and TX, PSK Reporter reporting, Quick Send templates and "
                 + "directed chats with ACK, raw-audio capture and an audio "
@@ -1118,7 +1146,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.4 (test build)\n"
+                + "App: v0.2.5\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
