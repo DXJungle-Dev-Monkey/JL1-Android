@@ -1,0 +1,186 @@
+# Installing JL1 Chat on Android
+
+🌍 **English** · [Nederlands](INSTALL.md)
+
+**JL1 Chat** is the Android app for JungleLink JL1, the radio data protocol
+by **[DX Jungle](https://dxjungle.nl)** (Dev-Monkey). Your phone talks to
+your handheld radio acoustically — microphone and speaker next to it, no
+cables needed — and is compatible with JungleLink Studio on dxjungle.nl and
+the Monkey Talkie 950 Pro.
+
+> **You do NOT need developer mode.** No USB debugging, no computer, no
+> account. Just download the APK file and open it.
+
+## What you need
+
+- An Android phone with **Android 7.0 or newer**
+- About 1 MB of free space (the app is 594 KB)
+- For your first test: a second phone with JL1 Chat, JungleLink Studio on
+  dxjungle.nl, or a handheld radio on 434.750 FM
+
+## Step 1 — Download
+
+Download the latest version:
+**[JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)**
+
+All versions are on the
+[releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
+The download page to share with testers, in English and Dutch:
+[dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
+([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
+
+Check (optional, for peace of mind): the SHA-256 of v0.2.2 is
+`992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb`.
+
+## Step 2 — Open the file
+
+- Tap the download notification in your browser, **or**
+- open the **Files** app (or "My Files") → **Downloads** and tap
+  `JL1Chat-v0.2.2.apk`.
+
+No install prompt? See [Troubleshooting](#troubleshooting).
+
+## Step 3 — Allow "install unknown apps"
+
+JL1 Chat is not in the Play Store (yet), so Android asks for permission
+once. That is normal for apps outside the Play Store:
+
+1. A prompt appears saying your browser (or Files) is not allowed to
+   install apps. Tap **Settings**.
+2. Turn on **"Allow from this source"** / **"Install unknown apps"** for
+   that app (your browser or Files).
+3. Go back and tap the APK file again.
+
+Where exactly this lives depends on the brand:
+
+- **Samsung:** Settings → Apps → ⋮ (top-right menu) → Special access →
+  Install unknown apps → pick your browser/Files → on.
+- **Pixel / stock Android:** Settings → Apps → Special app access →
+  Install unknown apps → pick your browser/Files → on.
+- **Xiaomi / Redmi / POCO:** Settings → Apps → Permissions → Install via
+  unknown sources → pick your browser/Files → on.
+- **Other brands:** search Settings for "unknown apps".
+
+You grant this permission per app (browser or Files), not for your whole
+phone, and you can turn it off again any time.
+
+## Step 4 — Play Protect (if it appears)
+
+Sometimes Google Play Protect says the app has not been checked, or is
+"blocked to protect you". JL1 Chat is a small test app from DX Jungle and
+is not in the Play Store, so Play Protect does not know it. To install
+anyway:
+
+1. Tap **More details** (or "View details").
+2. Tap **Install anyway**.
+
+Only an **OK** button and no "Install anyway"? Open the Play Store →
+profile icon → Play Protect → gear icon → temporarily turn off "Scan apps
+with Play Protect", install JL1 Chat, then turn it back on.
+
+## Step 5 — First launch and setup
+
+1. Open **JL1 Chat** (the ape with sunglasses and a DX JUNGLE cap). 🦍
+2. Allow the **microphone** when the app asks — that is your receiver.
+   Without the microphone the app cannot receive anything.
+3. Go to **Settings** and replace the callsign **`NOCALL`** with your own
+   call (e.g. `PD1TWO` or `19PD12`). Enter your grid locator too
+   (e.g. `JO31BG`).
+4. Optional permissions, only if you use them:
+   - **Location** — only if you set *Send location* to Grid or Grid+GPS
+     (off by default). Your grid (and with Grid+GPS your coordinates) then
+     goes out with your messages, visible to everyone who hears you.
+   - **Bluetooth** — only for the experimental BLE explorer in Settings.
+     Not needed for normal use.
+   - **Internet** — only if you turn on PSK Reporter (off by default).
+
+## Step 6 — First test
+
+### Phone to phone (easiest start)
+
+1. Install JL1 Chat on two phones and set your own callsign on both.
+2. Both on speed **Robust** (Settings), volume well up, phones close
+   together.
+3. Send **Quick Send → 03 QRV JL1** on one phone and watch it appear on
+   the other. You will see the audio scope move.
+4. Then exchange a directed message to see the ACK.
+
+No second phone? Open JungleLink Studio at
+[dxjungle.nl](https://dxjungle.nl) on a computer and hold the phone near
+the speaker/microphone.
+
+### Via your handheld radio (434.750 FM)
+
+1. Radio on **434.750 FM**, squelch open if possible, volume moderate.
+2. Phone next to the radio speaker: the app listens continuously and
+   decodes what comes in.
+3. To transmit: type your message, the app asks you to **hold the PTT**,
+   then plays the JL1 audio through the phone speaker into the radio
+   microphone.
+4. Start with **Robust** and a modest TX level (Settings). Audio that is
+   too loud gets distorted by the FM limiter and decodes poorly. Watch
+   the audio scope: clean peaks, no clipping.
+5. A Monkey Talkie with the JL1 decoder on (MENU 0 4 7) will hear your
+   CQ, and its Quick Send will appear in the app.
+
+Listen first, and only transmit where your licence and local rules allow
+it.
+
+## Updating
+
+Download the new APK from the releases page and open it as above. Because
+all official versions are signed with the same key, a new version installs
+right over the old one — your settings stay put. Do **not** uninstall the
+old version first; there is no need.
+
+> Building from source yourself, or using a CI artifact from GitHub? Those
+> are signed with a different (debug) key and will **not** install as an
+> update over the official version. Android refuses that, rightly so. For
+> updates, always use the APK from the releases page.
+
+## Troubleshooting
+
+**No install prompt appears when I tap the file**
+Open the file via **Files → Downloads** instead of via a chat app or
+e-mail; some apps do not open APKs properly. Also check that the file is
+really called `JL1Chat-v0.2.2.apk` and downloaded completely (594 KB) —
+download it again if it is smaller.
+
+**"App not installed"**
+Usually one of these: too little free space, a damaged download (download
+it again), or a version with a different signature is already on your
+phone (e.g. a self-built or CI version). In that last case, uninstall
+that version first, then install the official APK. Note: your settings
+will be lost.
+
+**Update refused / "conflicting package"**
+The new APK has a different signature than the installed version. Use the
+official APK from the
+[releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases)
+— that always updates over an earlier official version.
+
+**The app hears nothing**
+Microphone permission granted? Radio squelch open? Move the phone closer
+to the speaker, turn the volume up, and watch the audio scope: do you see
+peaks when JL1 audio comes in? The phone's echo/noise suppression is
+already switched off in the app; a case over the microphone does not
+help. 😉
+
+**Messages arrive distorted, or not at all, when transmitting**
+Lower the TX level (Settings), set the speed to Robust, and hold the
+phone a bit further from the radio microphone. FM limiters do not like
+loud data audio.
+
+**Does the app have to stay open?**
+Yes, for now: messages live in memory only and there is no background
+service. Your settings are saved.
+
+## More information
+
+- Website and JungleLink Studio: [dxjungle.nl](https://dxjungle.nl)
+- Source code and releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
+- The JL1 protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
+- Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
+
+JL1 Chat is developed by **DX Jungle (Dev-Monkey)** —
+[dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌

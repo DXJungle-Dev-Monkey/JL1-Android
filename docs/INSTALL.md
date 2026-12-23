@@ -1,5 +1,7 @@
 # JL1 Chat installeren op Android
 
+🌍 [English](INSTALL-EN.md) · **Nederlands**
+
 **JL1 Chat** is de Android-app voor JungleLink JL1, het radio-dataprotocol
 van **[DX Jungle](https://dxjungle.nl)** (Dev-Monkey). Je telefoon praat
 akoestisch met je portofoon — microfoon en luidspreker ernaast, geen kabels
@@ -23,8 +25,10 @@ Download de nieuwste versie:
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
-De mooie downloadpagina om te delen met testvrienden:
-[dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/)
+De mooie downloadpagina om te delen met testvrienden, in het Nederlands en
+Engels:
+[dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
+([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
 Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.2 is
 `992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb`.

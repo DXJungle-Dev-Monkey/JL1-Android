@@ -1,14 +1,34 @@
 <!DOCTYPE html>
-<html lang="nl">
+<html lang="en" data-lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>JL1 Chat — download voor Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.2 voor Android: JungleLink JL1 radiochat via je telefoon en portofoon. Door DX Jungle (dxjungle.nl). Installatie-uitleg in het Nederlands, geen ontwikkelaarsmodus nodig.">
-<meta property="og:title" content="JL1 Chat — download voor Android · DX Jungle">
-<meta property="og:description" content="JungleLink JL1 radiochat vanaf je telefoon. Compatibel met JungleLink Studio en de Monkey Talkie 950 Pro. Door DX Jungle — dxjungle.nl">
+<title>JL1 Chat — download for Android · DX Jungle</title>
+<meta name="description" content="Download JL1 Chat v0.2.2 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
+<link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
+<link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
+<meta property="og:title" content="JL1 Chat — download for Android · DX Jungle">
+<meta property="og:description" content="JungleLink JL1 radio chat from your phone. Compatible with JungleLink Studio and the Monkey Talkie 950 Pro. By DX Jungle — dxjungle.nl">
 <meta property="og:image" content="assets/aap.jpg">
 <meta name="theme-color" content="#071f15">
+<script>
+  // Language: ?lang= wins, then saved choice, then browser language (nl -> Dutch), else English.
+  (function(){
+    var lang = 'en';
+    try {
+      var q = new URLSearchParams(location.search).get('lang');
+      if (q === 'en' || q === 'nl') lang = q;
+      else {
+        var saved = localStorage.getItem('jl1-lang');
+        if (saved === 'en' || saved === 'nl') lang = saved;
+        else if ((navigator.language || '').toLowerCase().indexOf('nl') === 0) lang = 'nl';
+      }
+    } catch (e) {}
+    document.documentElement.dataset.lang = lang;
+    document.documentElement.lang = lang;
+  })();
+</script>
 <style>
   :root{
     --bg:#071f15; --surface:#0b2e1f; --surface2:#0e3a27; --line:#1d5c3d;
@@ -105,10 +125,272 @@
   footer{margin-top:52px;border-top:1px solid var(--line);padding-top:22px;text-align:center;color:var(--muted)}
   footer .big{font-size:1.15rem;color:var(--text)}
   footer a{font-weight:800}
+
+  /* Language switcher */
+  .langbar{
+    position:sticky;top:0;z-index:10;display:flex;justify-content:center;gap:0;
+    padding:10px 18px;background:rgba(7,31,21,.92);backdrop-filter:blur(6px);
+    border-bottom:1px solid var(--line);
+  }
+  .langbar a{
+    color:var(--muted);text-decoration:none;font-weight:800;padding:7px 20px;
+    border:1px solid var(--line);font-size:1rem;
+  }
+  .langbar a:first-child{border-radius:999px 0 0 999px}
+  .langbar a:last-child{border-radius:0 999px 999px 0;border-left:none}
+  .langbar a[aria-current="true"]{background:var(--banana);color:#1d1600;border-color:var(--banana)}
+  html[data-lang="en"] .lang-nl{display:none}
+  html[data-lang="nl"] .lang-en{display:none}
 </style>
 </head>
 <body>
+<nav class="langbar" aria-label="Language / Taal">
+  <a href="?lang=en" data-set-lang="en" hreflang="en">EN · English</a>
+  <a href="?lang=nl" data-set-lang="nl" hreflang="nl">NL · Nederlands</a>
+</nav>
 <div class="wrap">
+<div class="lang-en" lang="en">
+  <header class="hero">
+    <img class="ape" src="assets/aap.jpg" alt="The DX Jungle ape wearing sunglasses and a DX JUNGLE cap, giving a thumbs up">
+    <p class="wordmark"><span class="dx">DX</span> <span class="jungle">JUNGLE</span></p>
+    <p class="appname">JL1 Chat</p>
+    <p class="tagline">JungleLink JL1 radio chat from your phone. Your phone talks
+      to your handheld radio acoustically — microphone and speaker next to it,
+      no cables — and is compatible with JungleLink Studio and the
+      Monkey Talkie 950 Pro.</p>
+    <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
+
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
+      ⬇ Download JL1 Chat v0.2.2
+      <small>Android APK · install directly · free</small>
+    </a>
+
+    <ul class="meta">
+      <li>Version <strong>0.2.2</strong></li>
+      <li><strong>Android 7.0+</strong></li>
+      <li>Size <strong>594 KB</strong></li>
+      <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
+    </ul>
+    <p class="sha">SHA-256 of the APK:<br><code>992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb</code></p>
+
+    <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
+      No USB debugging, no computer, no account. Download, open, done —
+      step by step below.</p>
+  </header>
+
+  <section>
+    <h2>What it <span class="accent">looks like</span></h2>
+    <div class="shots">
+      <figure>
+        <img src="assets/splash.jpg" alt="JL1 Chat startup screen with the DX Jungle ape">
+        <figcaption>Startup screen: the ape, DX in bright green, JUNGLE in white.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/scope.jpg" alt="JL1 Chat audio scope receiving a CQ">
+        <figcaption>Live audio scope: watch the JL1 signal come in.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>What can the app <span class="accent">do?</span></h2>
+    <ul class="features">
+      <li><strong>💬 Chats &amp; Stations</strong>
+        A broadcast channel plus directed chats per callsign, with ACK status.
+        Heard stations with time and signal strength.</li>
+      <li><strong>⚡ Quick Send</strong>
+        The 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME) with your callsign
+        in front — the same ones as on the Monkey Talkie.</li>
+      <li><strong>📈 Audio scope</strong>
+        A professional FFT spectrum with waveform and level meter, for RX and TX.
+        See exactly what goes into and out of your phone.</li>
+      <li><strong>📍 Distance &amp; bearing</strong>
+        Messages carrying a grid or GPS position show how far away that
+        station is, with compass bearing.</li>
+      <li><strong>🛰️ Send location</strong>
+        Off (default), Grid, or Grid+GPS — just like the Monkey Talkie.
+        You decide what goes out with your messages.</li>
+      <li><strong>🌍 PSK Reporter</strong>
+        Optional (off by default): report heard JL1 stations to
+        pskreporter.info, mode JL1, on a band you choose.</li>
+      <li><strong>📻 Any handheld radio</strong>
+        Acoustic coupling via microphone/speaker, usually on 434.750 FM.
+        Phone-to-phone works too — handy for testing.</li>
+      <li><strong>🔒 No account, no tracking</strong>
+        No server of ours, no analytics. Messages stay on your phone;
+        only opt-in PSK Reporter uses the internet.</li>
+    </ul>
+  </section>
+
+  <section id="install">
+    <h2>Install in <span class="accent">5 steps</span></h2>
+    <ol class="steps">
+      <li>
+        <h3>Download the APK</h3>
+        <p>Tap the yellow download button above. The file
+          <code>JL1Chat-v0.2.2.apk</code> (594 KB) lands in your Downloads folder.</p>
+      </li>
+      <li>
+        <h3>Open the file</h3>
+        <p>Tap the download notification in your browser, <strong>or</strong> open the
+          <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
+          and tap <code>JL1Chat-v0.2.2.apk</code>.</p>
+      </li>
+      <li>
+        <h3>Allow “install unknown apps”</h3>
+        <p>JL1 Chat is not in the Play Store (yet), so Android asks for permission
+          once. That is normal:</p>
+        <ul>
+          <li>Tap <strong>Settings</strong> in the prompt.</li>
+          <li>Turn on <strong>“Allow from this source”</strong> for your browser
+            (or for Files, if you opened it from there).</li>
+          <li>Go back and tap the APK file again.</li>
+        </ul>
+        <p class="muted">Can’t find it? Search Settings for “unknown apps”.
+          Samsung: Settings → Apps → ⋮ → Special access → Install unknown apps.
+          Pixel: Settings → Apps → Special app access → Install unknown apps.
+          Xiaomi: Settings → Apps → Permissions → Install via unknown sources.
+          You grant this per app, and you can turn it off again any time.</p>
+      </li>
+      <li>
+        <h3>Play Protect? Tap “Install anyway”</h3>
+        <p>Sometimes Google Play Protect says the app has not been checked.
+          That makes sense: it is a small test app from DX Jungle outside the
+          Play Store, so Play Protect does not know it. To install anyway:</p>
+        <ul>
+          <li>Tap <strong>More details</strong>.</li>
+          <li>Tap <strong>Install anyway</strong>.</li>
+        </ul>
+        <p class="muted">Only an OK button and no “Install anyway”? Open the
+          Play Store → profile icon → Play Protect → gear icon → temporarily turn
+          off “Scan apps with Play Protect”, install JL1 Chat, then turn it
+          back on.</p>
+      </li>
+      <li>
+        <h3>Open the app and set your callsign</h3>
+        <ul>
+          <li>Open <strong>JL1 Chat</strong> (the ape with sunglasses 🦍).</li>
+          <li>Allow the <strong>microphone</strong> — that is your receiver.</li>
+          <li>Go to <strong>Settings</strong> and replace <code>NOCALL</code> with
+            your own callsign (e.g. <code>PD1TWO</code> or <code>19PD12</code>)
+            and enter your grid locator.</li>
+          <li><strong>Location</strong> and <strong>Bluetooth</strong> are optional:
+            location only if you turn on Send location, Bluetooth only for the
+            experimental BLE explorer.</li>
+        </ul>
+      </li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>First <span class="accent">test</span></h2>
+    <h3>Phone to phone (easiest start)</h3>
+    <p>Install the app on two phones, set your own callsign on both and the
+      speed to <strong>Robust</strong>, volume well up, phones close together.
+      Send <strong>Quick Send → 03 QRV JL1</strong> on one and watch it appear
+      on the other — you will see the audio scope move. Then exchange a directed
+      message to see the ACK. No second phone? Open JungleLink Studio at
+      <a href="https://dxjungle.nl">dxjungle.nl</a> and hold your phone near the
+      computer’s speaker and microphone.</p>
+
+    <h3>Via your handheld radio (434.750 FM)</h3>
+    <p>Radio on <strong>434.750 FM</strong>, squelch open if possible, volume
+      moderate, phone next to the speaker: the app listens continuously.
+      To transmit, the app asks you to <strong>hold the PTT</strong> and plays
+      the JL1 audio into the radio microphone. Start with Robust and a modest
+      TX level — audio that is too loud gets distorted by the FM limiter.
+      A Monkey Talkie with the JL1 decoder on (MENU 0 4 7) will hear your CQ,
+      and its Quick Send will appear in the app.</p>
+    <p class="muted">Listen first, and only transmit where your licence and
+      local rules allow it.</p>
+
+    <h3>Updating</h3>
+    <p>Download the new APK and open it as above. All official versions are
+      signed with the same key, so a new version installs right over the old
+      one and your settings stay put. Do not uninstall the old version first.</p>
+  </section>
+
+  <section>
+    <h2>Trouble<span class="accent">shooting</span></h2>
+
+    <details>
+      <summary>No install prompt appears when I tap the file</summary>
+      <p>Open the file via <strong>Files → Downloads</strong> instead of via a
+        chat app or e-mail; some apps do not open APKs properly.
+        Also check that the file is really called <code>JL1Chat-v0.2.2.apk</code>
+        and downloaded completely (594 KB) — download it again if it is smaller.</p>
+    </details>
+
+    <details>
+      <summary>“App not installed”</summary>
+      <p>Usually: too little free space, a damaged download (download it again),
+        or a version with a different signature is already on your phone
+        (e.g. a self-built test version). In that case, uninstall that version
+        first, then install this APK — your settings will be lost, though.</p>
+    </details>
+
+    <details>
+      <summary>The update is refused / “conflicting package”</summary>
+      <p>The new APK has a different signature than the installed version.
+        Always use the official APK from this page or the
+        <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">releases page</a> —
+        that always updates over an earlier official version.</p>
+    </details>
+
+    <details>
+      <summary>The app hears nothing</summary>
+      <p>Microphone permission granted? Radio squelch open? Move the phone
+        closer to the speaker and turn the volume up — watch the audio scope:
+        do you see peaks when JL1 audio comes in? A phone case over the
+        microphone does not help. 😉</p>
+    </details>
+
+    <details>
+      <summary>My transmission arrives distorted, or not at all</summary>
+      <p>Lower the TX level (Settings), set the speed to Robust, and hold the
+        phone a bit further from the radio microphone. FM limiters do not
+        like loud data audio.</p>
+    </details>
+
+    <details>
+      <summary>Does the app have to stay open?</summary>
+      <p>Yes, for now: messages live in memory only and there is no background
+        service. Your settings are saved, though.</p>
+    </details>
+  </section>
+
+  <section>
+    <h2>The JL1 <span class="accent">family</span></h2>
+    <div class="family">
+      <a href="https://dxjungle.nl">
+        <strong>DX Jungle — dxjungle.nl</strong>
+        <span>Home of the project: radio/DX tools and JungleLink Studio, the web version of JL1.</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android">
+        <strong>JL1 Chat on GitHub</strong>
+        <span>Source code, releases and documentation for this app. Open source (GPL-3.0).</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro">
+        <strong>Monkey Talkie 950 Pro</strong>
+        <span>Handheld firmware with a JL1 background decoder, P2000 and more. JL1 Edition in the web flasher.</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
+        <strong>JungleLink-JL1 protocol</strong>
+        <span>The JL1 protocol, documented for other developers.</span>
+      </a>
+    </div>
+  </section>
+
+  <footer>
+    <p class="big">JL1 Chat is developed by
+      <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> (Dev-Monkey).</p>
+    <p>Open source under GPL-3.0-or-later with credits/backlink to dxjungle.nl —
+      see <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/blob/main/NOTICE">NOTICE</a>.
+      Test version: feedback from real radios is gold. 🦍🍌</p>
+    <p><em>Keep things Monkey Proof.</em></p>
+  </footer>
+</div>
+<div class="lang-nl" lang="nl">
 
   <header class="hero">
     <img class="ape" src="assets/aap.jpg" alt="De DX Jungle-aap met zonnebril en DX JUNGLE-pet, duim omhoog">
@@ -352,5 +634,37 @@
   </footer>
 
 </div>
+</div>
+<script>
+  (function(){
+    var titles = {
+      en: 'JL1 Chat — download for Android · DX Jungle',
+      nl: 'JL1 Chat — download voor Android · DX Jungle'
+    };
+    function apply(lang){
+      document.documentElement.dataset.lang = lang;
+      document.documentElement.lang = lang;
+      document.title = titles[lang];
+      var links = document.querySelectorAll('[data-set-lang]');
+      for (var i = 0; i < links.length; i++)
+        links[i].setAttribute('aria-current', links[i].dataset.setLang === lang ? 'true' : 'false');
+    }
+    apply(document.documentElement.dataset.lang || 'en');
+    document.querySelector('.langbar').addEventListener('click', function(ev){
+      var a = ev.target.closest('[data-set-lang]');
+      if (!a) return;
+      ev.preventDefault();
+      var lang = a.dataset.setLang;
+      try { localStorage.setItem('jl1-lang', lang); } catch (e) {}
+      try {
+        var url = new URL(location.href);
+        url.searchParams.set('lang', lang);
+        history.replaceState(null, '', url);
+      } catch (e) {}
+      apply(lang);
+      window.scrollTo(0, 0);
+    });
+  })();
+</script>
 </body>
 </html>

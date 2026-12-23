@@ -12,7 +12,9 @@
 <p align="center">
   <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk"><strong>⬇ Download JL1 Chat v0.2.2 (Android APK)</strong></a>
   ·
-  <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/">Download page &amp; install guide (Nederlands)</a>
+  <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
+  ·
+  <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">Downloadpagina &amp; installatie-uitleg (Nederlands)</a>
   ·
   <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All releases</a>
 </p>
@@ -44,9 +46,11 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 ## Download & install
 
 - **Direct APK:** [JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)
-- **Step-by-step install page (Dutch, for testers):**
-  [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/)
-  — also in this repo as [docs/INSTALL.md](docs/INSTALL.md).
+- **Step-by-step install page (English / Nederlands, for testers):**
+  [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
+  ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
+  — also in this repo as [docs/INSTALL-EN.md](docs/INSTALL-EN.md) and
+  [docs/INSTALL.md](docs/INSTALL.md).
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
