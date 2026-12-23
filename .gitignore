@@ -1,6 +1,20 @@
+# Build output
 build/
-*.apk
-*.keystore
-local.properties
+out/
 .gradle/
+*.apk
+*.aab
+
+# Signing — release keystore must NEVER enter the repo
+*.keystore
+*.jks
+keystore.properties
+
+# Local / IDE
+local.properties
 .idea/
+*.iml
+
+# Internal reports (not for the public repo)
+RAPPORT.md
+RAPPORT-GITHUB.md

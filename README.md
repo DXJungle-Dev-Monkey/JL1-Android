@@ -1,37 +1,161 @@
-# DX Jungle JL1 Chat (Android)
+<p align="center">
+  <img src="docs/assets/aap.jpg" alt="DX Jungle ape — JL1 Chat" width="520">
+</p>
 
-A simple, MeshCore-style chat client for **JungleLink JL1**, the DX Jungle
-radio data protocol — in DX Jungle colours (jungle green / banana yellow).
-Same modem and protocol as the JungleLink Studio on dxjungle.nl and the
-JL1 background decoder in the Monkey Talkie 950 Pro firmware, so the app,
-the web tool and the radio all speak the same language on 434.750 MHz FM.
+<h1 align="center">JL1 Chat for Android</h1>
 
-## What it does (v0.1)
+<p align="center">
+  <strong>JungleLink JL1 radio chat from your phone</strong><br>
+  by <a href="https://dxjungle.nl"><strong>DX Jungle — dxjungle.nl</strong></a> · Dev-Monkey
+</p>
 
-- **Chats** — broadcast channel (434.750) plus directed chats per callsign,
-  chat bubbles with sender, time, SNR and ACK status
-  (sent / ACK received / no ACK). Traffic addressed to other stations
-  stays visible in the channel.
+<p align="center">
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk"><strong>⬇ Download JL1 Chat v0.2.2 (Android APK)</strong></a>
+  ·
+  <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/">Download page &amp; install guide (Nederlands)</a>
+  ·
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All releases</a>
+</p>
+
+<p align="center">
+  Android 7.0+ · 594 KB · no account, no server — your phone talks to the radio
+</p>
+
+---
+
+**JL1 Chat** is a simple, MeshCore-style chat client for **JungleLink JL1**,
+the DX Jungle radio data protocol — in DX Jungle colours (jungle green,
+banana yellow, and our ape on the startup screen). It runs the exact same
+modem and protocol as [JungleLink Studio](https://dxjungle.nl) on
+dxjungle.nl and the JL1 background decoder in the
+[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
+firmware, so the app, the web tool and the handheld all speak the same
+language — most JL1 stations meet on **434.750 MHz FM**.
+
+The phone couples to any handheld radio acoustically: microphone and
+speaker next to the radio, no cables, no CAT, no Bluetooth pairing needed.
+Phone-to-phone (speaker to microphone) works too, which makes testing easy.
+
+> **Credits:** JL1 Chat and the JungleLink JL1 protocol are developed by
+> **[DX Jungle](https://dxjungle.nl)** (Dev-Monkey). dxjungle.nl is the
+> home of the project — try JungleLink Studio there, follow development,
+> and join the operators testing JL1 on air. *Keep things Monkey Proof.* 🍌
+
+## Download & install
+
+- **Direct APK:** [JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)
+- **Step-by-step install page (Dutch, for testers):**
+  [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/)
+  — also in this repo as [docs/INSTALL.md](docs/INSTALL.md).
+
+No developer mode is needed: download the APK, allow your browser (or the
+Files app) to install unknown apps when Android asks, and open it.
+SHA-256 of the v0.2.2 release APK:
+
+```
+992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb
+```
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/splash.jpg" alt="JL1 Chat startup screen with the DX Jungle ape" width="240">
+  &nbsp;&nbsp;
+  <img src="docs/assets/scope.jpg" alt="JL1 Chat audio scope receiving a CQ" width="240">
+</p>
+
+Startup screen (ape, DX in bright green, JUNGLE in white) and the live
+audio scope decoding `CQ 19PD01 JO31BG`.
+
+## Features (v0.2.2)
+
+- **Chats** — broadcast channel plus directed chats per callsign, chat
+  bubbles with sender, time, SNR and ACK status (sent / ACK received /
+  no ACK). Traffic addressed to other stations stays visible in the
+  channel, exactly like on the Monkey Talkie.
 - **Stations** — heard stations with last-heard time and SNR; send HELLO
   or CQ; tap a station to open a directed chat.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
-  sent with your callsign in front (`PD1TWO QRV VOICE`), with a favourite.
-- **Settings** — callsign, modem speed (Robust/Normal/Fast), TX audio
-  level, acoustic RX on/off, and the experimental Bluetooth explorer.
+  sent with your callsign in front, with a persistent favourite. The same
+  templates as the Monkey Talkie firmware.
+- **Audio scope** — a professional FFT spectrum with peak hold, waveform
+  strip and level meter, always visible for RX and TX audio, so you can
+  *see* the analogue audio arriving at / leaving the phone. Fed from the
+  existing capture/playback paths; it never opens the microphone itself.
+- **Distance & bearing** — a received message that carries a grid (or GPS
+  coordinates) shows how far that station is from you, with bearing
+  (📍 ≈114 km · SE), in the chat and in Stations. Measured from your phone
+  position when Send location has a fix, else from your manual grid; grid
+  distances are rounded and honestly marked ≈.
+- **Send location** — Off (default) / Grid / Grid+GPS, like the Monkey
+  Talkie (MENU 0 4 7 7): your Maidenhead grid is appended to CQ, Quick Send
+  and messages (`CQ PD1TWO JO22NC`), with coordinates after it in Grid+GPS
+  mode. Location permission is only asked when you choose Grid or Grid+GPS;
+  a manual grid is the fallback without a phone position.
+- **PSK Reporter** — opt-in (default off) reporting of heard JL1 stations
+  to [pskreporter.info](https://pskreporter.info), mode JL1, like
+  JungleLink Studio. Pick a preferred band in Settings (11 m 27.250 /
+  10 m 29.600 / 70 cm 434.750); amateur and CB callsigns (19PD12) both
+  work, with your grid. Batched at most once per five minutes, as PSK
+  Reporter asks.
+- **Pure audio tool** — no frequency in the main UI: the radio decides the
+  frequency, the app does audio. Settings only hints that 434.750 FM is
+  what most JL1 stations use.
+- **Your callsign, not ours** — a fresh install starts as `NOCALL` until
+  you set your own call in Settings (PSK Reporter stays blocked while it
+  is NOCALL).
+- **DX Jungle identity** — the ape is the launcher icon and the startup
+  screen (square picture over a blurred full-screen jungle backdrop),
+  DX in bright green, JUNGLE in white, credits to
+  [DXJungle.nl](https://dxjungle.nl) on the startup screen, in the header
+  and in Settings.
 
-## Acoustic mode (the working path in v0.1)
+## How it works (acoustic mode)
 
 The phone microphone and speaker couple to an old handheld radio:
 
 1. Radio on **434.750 FM**, squelch open if possible, volume moderate.
-2. Phone near the radio speaker: the app listens continuously and
-   decodes JL1 (echo cancellation / noise suppression / AGC off).
+2. Phone near the radio speaker: the app listens continuously and decodes
+   JL1 (echo cancellation / noise suppression / AGC are switched off —
+   they destroy data audio).
 3. To send, the app shows a "hold PTT" prompt, then plays the modulated
    audio through the phone speaker into the radio microphone.
 4. Start with **Robust** speed and a modest TX level — FM limiters
-   distort loud data audio.
+   distort loud data audio. Watch the audio scope: clean peaks in the
+   JL1 passband, no clipping.
 
-Phone-to-phone (speaker to microphone, no radio) also works for testing.
+Phone-to-phone (speaker to microphone, no radio) also works for testing:
+install on two phones, or use one phone against JungleLink Studio on
+dxjungle.nl.
+
+### First test (2 minutes)
+
+1. Install, open the app, set your callsign in **Settings** (it starts as
+   `NOCALL`).
+2. Allow the microphone permission — that is the receiver.
+3. Second phone (or Studio) nearby, both on **Robust**: send
+   **Quick Send 03 QRV JL1** and watch it appear on the other side.
+4. Then a directed message back and forth to see the ACK arrive.
+5. With a radio: 434.750 FM, squelch open, phone next to the speaker,
+   and send a CQ — a Monkey Talkie with the JL1 decoder on (MENU 0 4 7)
+   will hear you, and its Quick Send will show up in the app.
+
+## Permissions & privacy
+
+| Permission | Why | When |
+|---|---|---|
+| Microphone (`RECORD_AUDIO`) | Receiving JL1 audio | Asked on first use; the app cannot receive without it |
+| Location (coarse/fine) | Send location Grid / Grid+GPS, distance to heard stations | Only if you switch Send location on; default Off |
+| Bluetooth scan/connect | Experimental BLE explorer for the Monkey Talkie | Only when you open the explorer in Settings |
+| Internet / network state | PSK Reporter reporting | Only used when you switch PSK Reporter on (default off) |
+
+No account, no analytics, no tracking, no server of ours. Messages live
+in memory only; settings are stored on the phone. The only network
+traffic the app can generate is the opt-in PSK Reporter report (your
+callsign, grid, and the stations you heard — that is what PSK Reporter is
+for). Your location is only transmitted over the radio if you explicitly
+choose Grid or Grid+GPS, and then it is part of the message text, visible
+to everyone who hears it — like on the Monkey Talkie.
 
 ## Bluetooth (experimental)
 
@@ -40,28 +164,127 @@ module (GATT `ff31` control, `ff32`/`ffe1` data, MTU 512): scan, connect,
 list services, log raw bytes. The Monkey/Ferrite firmware does not expose
 a JL1 companion protocol over BLE yet; the planned protocol is designed in
 [docs/BT-COMPANION.md](docs/BT-COMPANION.md). The stock programming
-protocol is deliberately not implemented.
+protocol is deliberately not implemented. Acoustic mode is the supported
+path today.
 
-## Build
+## Build from source
 
-No Gradle needed:
+No Gradle, no Android Studio needed — plain `aapt2` / `javac` / `d8` /
+`zipalign` / `apksigner`:
 
 ```sh
 scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-version 0.1.0. JVM tests for modem/protocol:
+target SDK 34, version 0.2.2 (versionCode 5).
+
+JVM tests for modem/protocol/location (pure Java, no emulator):
 
 ```sh
-javac -d /tmp/jl1test app/src/main/java/nl/dxjungle/jl1/Jl1Modem.java \
-  app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java tests/Jl1Test.java
+javac -encoding UTF-8 -d /tmp/jl1test \
+  app/src/main/java/nl/dxjungle/jl1/Jl1Modem.java \
+  app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
+  app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
+  app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
+  app/src/main/java/nl/dxjungle/jl1/Distance.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
-## Docs
+CI ([.github/workflows/build.yml](.github/workflows/build.yml)) runs these
+tests and builds an APK artifact on every push and pull request.
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — layers, modem, protocol
-- [docs/BT-COMPANION.md](docs/BT-COMPANION.md) — planned BLE companion protocol
+> ⚠️ **Signing warning:** the CI artifact (and any local build) is signed
+> with a throwaway debug key. It will **not** install as an update over
+> the official release APK — Android refuses updates signed with a
+> different key. Release APKs are signed with the maintainer's fixed
+> release keystore, which is never committed to this repository. For
+> updates, always use the APK from
+> [Releases](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
 
-DX Jungle · JungleLink JL1 · 🦍🍌
+## Architecture
+
+Three layers, mirroring JungleLink Studio and the Monkey Talkie firmware
+so all three stay bit-compatible — details in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md):
+
+- **`Jl1Modem.java`** — OFDM-like multi-carrier modem in a ~2 kHz audio
+  passband (12 kHz sample rate, FFT 256, bins 11–53, Robust BPSK /
+  Normal QPSK / Fast 16-QAM, rate-1/2 K=7 FEC with soft Viterbi,
+  Schmidl-Cox sync, CFO correction). Line-for-line Java port of the web
+  modem; modulator output is sample-identical to the JS original.
+- **`Jl1Protocol.java`** — frames (`JL` magic, CRC32), HELLO/CONNECT/
+  CHAT/CQ/ACK/PING/PONG, 180-byte fragmentation, selective-repeat ARQ for
+  directed chat, auto-ACK only for directed traffic addressed to you,
+  broadcast fire-and-forget.
+- **App** (`MainActivity`, `AudioEngine`, `AudioScopeView`,
+  `BtManager`, `PskReporter`, `SendLocation`, `Distance`) — MeshCore-style
+  UX in DX Jungle colours, acoustic coupling, scope, PSK Reporter,
+  grid/GPS location and distance/bearing.
+
+## Status & honest limits
+
+JL1 Chat is a working test build, not a finished product:
+
+- **Acoustic coupling is the hard part.** Speaker/mic quality, distance,
+  FM limiters and squelch decide what works in practice. Robust speed and
+  moderate levels give the best results; on-air testing with real radios
+  is exactly what this release is for.
+- **Messages are in-memory only** and there is no background service: the
+  app must stay open to receive. Settings do persist.
+- **No JL1 over Bluetooth yet** — BLE is an explorer; the companion
+  protocol needs a firmware-side endpoint first
+  ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
+- Directed chat runs without a CONNECT handshake (incoming CONNECT is
+  answered for Studio compatibility).
+- JL1 is experimental. Frequencies mentioned here are starting points,
+  not allocations or permissions: listen first, and transmit only where
+  your licence and local rules allow.
+
+## Roadmap
+
+1. On-air feedback from testers: acoustic levels, radio models, what
+   breaks.
+2. Bluetooth companion with the Monkey Talkie (firmware endpoint first,
+   then app side — design in [docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
+3. Persistent message history / background receive, if testers want it.
+4. Jungle BBS gateway over radio (concept stage; protocol types are
+   already reserved) — after the current version is proven on air.
+
+## The JL1 family
+
+- **[DX Jungle](https://dxjungle.nl)** — home of the project, radio/DX
+  tools and JungleLink Studio (web JL1 client).
+- **[JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)**
+  — the JL1 protocol, documented for other developers.
+- **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
+  — handheld firmware (Ferrite-based) with the JL1 background decoder,
+  P2000 FLEX and more; JL1 Edition v1.0.11 is live in its web flash tool.
+- **JL1 Chat** (this repo) — the Android client.
+
+## Contributing
+
+Issues and pull requests are welcome — see
+[CONTRIBUTING.md](CONTRIBUTING.md). Field reports (radio model, distance,
+levels, speed, what decoded and what didn't) are gold.
+
+## Credits & licence
+
+**JL1 Chat is developed by [DX Jungle](https://dxjungle.nl) — Dev-Monkey.**
+The JungleLink JL1 protocol, JungleLink Studio, the Monkey Talkie JL1
+Edition firmware and this app all come from the DX Jungle project;
+[dxjungle.nl](https://dxjungle.nl) is its home.
+
+Code in this repository is licensed under
+[GPL-3.0-or-later](LICENSE), with the attribution term in
+[NOTICE](NOTICE): you may use, study, share and modify the code under the
+GPL, but the DX Jungle credits and a clear backlink to
+**https://dxjungle.nl** must stay in place — in the README and
+documentation of derived works, and in the app/UI credits of derived
+apps. The DX Jungle name, logo and ape artwork are project branding, not
+yours to rebrand as your own. Original documentation and graphics are
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+credit **DX Jungle (dxjungle.nl)** and Dev-Monkey, link to the licence,
+and indicate changes.
+
+*Keep things Monkey Proof.* 🦍🍌

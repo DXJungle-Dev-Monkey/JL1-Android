@@ -3,6 +3,9 @@
 //   javac -d /tmp/jl1test \
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Modem.java \
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
+//     app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
+//     app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
+//     app/src/main/java/nl/dxjungle/jl1/Distance.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -15,6 +18,9 @@
 // Modem tests are simulated loopback (AWGN + frequency offset), not
 // on-air measurements. Exit code is non-zero when any test fails.
 import java.io.File;
+import nl.dxjungle.jl1.PskReporter;
+import nl.dxjungle.jl1.Distance;
+import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -728,12 +734,207 @@ public class Jl1Test {
         }
     }
 
+    // ------------------------------------------------ PSK Reporter (v0.2)
+    private static int u16(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 8) | (b[off + 1] & 0xFF);
+    }
+
+    private static long u32(byte[] b, int off) {
+        return ((long) (b[off] & 0xFF) << 24) | ((b[off + 1] & 0xFF) << 16)
+                | ((b[off + 2] & 0xFF) << 8) | (b[off + 3] & 0xFF);
+    }
+
+    private static void pskReporterTests() {
+        check("CB callsign valid", PskReporter.isValidCallsign("19PD12"), "");
+        check("amateur callsign valid", PskReporter.isValidCallsign("PD1TWO"), "");
+        check("junk callsign rejected", !PskReporter.isValidCallsign("!!"), "");
+        check("grid valid", PskReporter.isValidGrid("JO31BG"), "");
+        check("grid normalized", PskReporter.normalizeGrid("jo31bg").equals("JO31bg"), "");
+        check("bad grid rejected", !PskReporter.isValidGrid("ZZ99ZZ"), "");
+        check("11m band frequency", PskReporter.Band.BAND_11M.frequencyHz == 27_250_000L, "");
+        check("10m band frequency", PskReporter.Band.BAND_10M.frequencyHz == 29_600_000L, "");
+        check("70cm band frequency", PskReporter.Band.BAND_70CM.frequencyHz == 434_750_000L, "");
+        check("band from name fallback",
+                PskReporter.Band.fromName("nope") == PskReporter.Band.BAND_70CM, "");
+
+        java.util.List<PskReporter.Spot> spots = java.util.Arrays.asList(
+                new PskReporter.Spot("19PD01", "JO31BG", 27_250_000L, 12, 1_700_000_000_000L),
+                new PskReporter.Spot("PD1RGW", "", 27_250_000L, null, 1_700_000_060_000L));
+        byte[] pkt = PskReporter.buildDatagram("19PD12", "JO31BG", spots, 7, 0x12345678, 1_700_000_120L);
+        check("ipfix version 10", u16(pkt, 0) == 10, "");
+        check("ipfix length matches", u16(pkt, 2) == pkt.length, pkt.length + "");
+        check("ipfix export time", u32(pkt, 4) == 1_700_000_120L, "");
+        check("ipfix sequence", u32(pkt, 8) == 7, "");
+        String asText = new String(pkt, java.nio.charset.StandardCharsets.US_ASCII);
+        check("receiver call in packet", asText.contains("19PD12"), "");
+        check("sender call in packet", asText.contains("19PD01"), "");
+        check("mode JL1 in packet", asText.contains("JL1"), "");
+        check("software credit in packet", asText.contains("DX Jungle"), "");
+        // Walk the sets: each set id + length must land exactly on packet end.
+        int off = 16; boolean walkOk = true; int sets = 0;
+        while (off < pkt.length) {
+            int len = u16(pkt, off + 2);
+            if (len < 4 || off + len > pkt.length) { walkOk = false; break; }
+            off += len; sets++;
+        }
+        check("ipfix sets walk to end", walkOk && off == pkt.length && sets == 4,
+                "sets=" + sets + " off=" + off + " len=" + pkt.length);
+
+        // Queue/dedupe/opt-in behaviour.
+        PskReporter r = new PskReporter(null);
+        check("off by default queues nothing", !r.heard("19PD01", "JO31BG", 10), "");
+        r.configure(true, "19PD12", "JO31BG", PskReporter.Band.BAND_11M);
+        check("heard queues when on", r.heard("19PD01", "JO31BG", 10), "");
+        check("duplicate within 5 min deduped", !r.heard("19PD01", "JO31BG", 10), "");
+        check("own call not reported", !r.heard("19PD12", "JO31BG", 10), "");
+        check("queue holds one", r.queued() == 1, r.queued() + "");
+    }
+
+    private static void sendLocationTests() {
+        // Fresh-install default callsign is NOCALL, never a real call.
+        check("default callsign NOCALL",
+                SendLocation.DEFAULT_CALLSIGN.equals("NOCALL"), "");
+        check("NOCALL recognised", SendLocation.isNoCall("nocall"), "");
+        check("real call is not NOCALL", !SendLocation.isNoCall("19PD12"), "");
+        check("NOCALL not a valid PSK callsign",
+                !PskReporter.isValidCallsign("NOCALL"), "");
+        PskReporter blocked = new PskReporter(null);
+        blocked.configure(true, "NOCALL", "JO31BG", PskReporter.Band.BAND_70CM);
+        check("PSK blocked as NOCALL monitor",
+                !blocked.heard("19PD01", "JO31BG", 10)
+                        && blocked.lastStatus().contains("NOCALL"),
+                blocked.lastStatus());
+        PskReporter ok = new PskReporter(null);
+        ok.configure(true, "19PD12", "JO31BG", PskReporter.Band.BAND_70CM);
+        check("heard NOCALL not reported", !ok.heard("NOCALL", "JO31BG", 10), "");
+
+        // Maidenhead from known coordinates.
+        check("Utrecht grid", SendLocation.maidenhead(52.0907, 5.1214)
+                .equals("JO22NC"), SendLocation.maidenhead(52.0907, 5.1214));
+        check("London grid", SendLocation.maidenhead(51.5074, -0.1278)
+                .equals("IO91WM"), SendLocation.maidenhead(51.5074, -0.1278));
+        check("Sydney grid", SendLocation.maidenhead(-33.8688, 151.2093)
+                .equals("QF56OD"), SendLocation.maidenhead(-33.8688, 151.2093));
+        check("bad coordinates no grid",
+                SendLocation.maidenhead(91, 0).isEmpty(), "");
+        check("coordinates format",
+                SendLocation.formatCoordinates(52.0907, 5.1214)
+                        .equals("52.0907N 5.1214E"), "");
+        check("coordinates south/west",
+                SendLocation.formatCoordinates(-33.8688, -0.1278)
+                        .equals("33.8688S 0.1278W"), "");
+
+        // Message format, Monkey Talkie / JL1 protocol style.
+        check("off appends nothing", SendLocation.appendLocation(
+                "CQ NOCALL", SendLocation.Mode.OFF, "JO22NC", true, 52.0907, 5.1214)
+                .equals("CQ NOCALL"), "");
+        check("grid appended to CQ", SendLocation.appendLocation(
+                "CQ PD1TWO", SendLocation.Mode.GRID, "JO22NC", true, 52.0907, 5.1214)
+                .equals("CQ PD1TWO JO22NC"), "");
+        check("grid appended to template", SendLocation.appendLocation(
+                "PD1TWO QRV VOICE", SendLocation.Mode.GRID, "JO22NC", false, 0, 0)
+                .equals("PD1TWO QRV VOICE JO22NC"), "");
+        check("grid+gps appends coordinates", SendLocation.appendLocation(
+                "CQ PD1TWO", SendLocation.Mode.GRID_GPS, "JO22NC", true, 52.0907, 5.1214)
+                .equals("CQ PD1TWO JO22NC 52.0907N 5.1214E"), "");
+        check("grid+gps without fix sends grid only",
+                SendLocation.appendLocation("CQ PD1TWO",
+                        SendLocation.Mode.GRID_GPS, "JO22NC", false, 0, 0)
+                        .equals("CQ PD1TWO JO22NC"), "");
+        check("no grid appends nothing", SendLocation.appendLocation(
+                "CQ PD1TWO", SendLocation.Mode.GRID_GPS, "", true, 52.0907, 5.1214)
+                .equals("CQ PD1TWO"), "");
+        check("mode ordinal fallback off",
+                SendLocation.Mode.fromOrdinal(99) == SendLocation.Mode.OFF, "");
+    }
+
+
+    // ---------------------------------------------------------- distance
+    private static void distanceTests() {
+        System.out.println("\n== Distance from heard stations ==");
+        // Parsing: location sits at the end of the message text.
+        Distance.Parsed grid = Distance.parse("CQ PD1TWO JO22NC");
+        check("grid parsed from CQ", grid != null && !grid.precise
+                && grid.grid.equals("JO22NC"), grid == null ? "null" : grid.grid);
+        Distance.Parsed gps = Distance.parse("CQ PD1TWO JO22NC 52.0907N 5.1214E");
+        check("GPS parsed and wins over grid", gps != null && gps.precise
+                && Math.abs(gps.lat - 52.0907) < 1e-9
+                && Math.abs(gps.lon - 5.1214) < 1e-9
+                && gps.grid.equals("JO22NC"), "");
+        Distance.Parsed south = Distance.parse("PD1TWO QRV 33.8688S 0.1278W");
+        check("south/west coordinates", south != null && south.lat < 0 && south.lon < 0, "");
+        check("CQ prefix from the app still parses",
+                Distance.parse("CQ: CQ PD1TWO JO22NC") != null, "");
+        check("lowercase 6-char grid parses",
+                Distance.parse("PD1TWO QRV VOICE jo22nc") != null, "");
+        check("4-char grid parses", Distance.parse("PD1TWO QRV JO22") != null, "");
+        check("no location in plain text", Distance.parse("PD1TWO QRV VOICE") == null, "");
+        check("grid-like word mid-text does not match",
+                Distance.parse("PD1TWO JO22NC IS HOME") == null, "");
+        check("lowercase 4-char word does not match",
+                Distance.parse("see you to73") == null, "");
+        check("callsign is not a grid", Distance.parse("CQ 19PD12") == null, "");
+        check("impossible latitude rejected",
+                Distance.parse("PD1TWO 95.0000N 5.1214E") == null, "");
+        check("bare station grid parses",
+                Distance.parseGrid("JO31BG") != null
+                        && Distance.parseGrid("") == null, "");
+
+        // Grid centre round-trips with SendLocation.maidenhead.
+        double[] centre = Distance.gridCentre("JO22NC");
+        check("grid centre inside its square",
+                centre != null && SendLocation.maidenhead(centre[0], centre[1])
+                        .equals("JO22NC"), centre == null ? "null"
+                        : centre[0] + "," + centre[1]);
+
+        // Known points: Utrecht -> Amsterdam ~34 km NNW, -> London ~367 km W.
+        double kmAms = Distance.distanceKm(52.0907, 5.1214, 52.3676, 4.9041);
+        check("Utrecht-Amsterdam distance", kmAms > 33 && kmAms < 35.5, "" + kmAms);
+        check("Utrecht-Amsterdam bearing NNW",
+                Distance.compass(Distance.bearingDeg(52.0907, 5.1214, 52.3676, 4.9041))
+                        .equals("NNW"), "");
+        double kmLon = Distance.distanceKm(52.0907, 5.1214, 51.5074, -0.1278);
+        check("Utrecht-London distance", kmLon > 360 && kmLon < 375, "" + kmLon);
+        check("Utrecht-London bearing W",
+                Distance.compass(Distance.bearingDeg(52.0907, 5.1214, 51.5074, -0.1278))
+                        .equals("W"), "");
+        check("same point is zero", Distance.distanceKm(52, 5, 52, 5) < 0.001, "");
+
+        // Formatting: grid distances are approximate whole kilometres,
+        // GPS may be precise.
+        check("grid format approximate",
+                Distance.format(114.4, 142, false).equals("\u2248114 km \u00b7 SE"),
+                Distance.format(114.4, 142, false));
+        check("GPS format precise",
+                Distance.format(3.42, 45, true).equals("3.4 km \u00b7 NE"),
+                Distance.format(3.42, 45, true));
+        check("GPS metres under 1 km",
+                Distance.format(0.85, 0, true).equals("850 m \u00b7 N"),
+                Distance.format(0.85, 0, true));
+
+        // Display decision: only with both positions known.
+        Distance.Parsed heard = Distance.parse("CQ 19PD12 JO31BG");
+        String label = Distance.label(heard, true, 52.0907, 5.1214, true);
+        check("label from phone fix to grid", label.equals("\u2248114 km \u00b7 SE"), label);
+        check("no label without own position",
+                Distance.label(heard, false, 0, 0, false).isEmpty(), "");
+        check("no label without heard location",
+                Distance.label(null, true, 52.0907, 5.1214, true).isEmpty(), "");
+        Distance.Parsed ownGrid = Distance.parseGrid("JO22NC");
+        String gridLabel = Distance.label(gps, true, ownGrid.lat, ownGrid.lon, false);
+        check("manual own grid stays approximate",
+                gridLabel.startsWith("\u2248"), gridLabel);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
         sessionBehaviourTests();
         modemTests();
         webPcmFixtureTests(args);
+        pskReporterTests();
+        sendLocationTests();
+        distanceTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

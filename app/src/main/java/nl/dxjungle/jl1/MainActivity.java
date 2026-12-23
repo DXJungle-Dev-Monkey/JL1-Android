@@ -5,6 +5,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -19,6 +22,10 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -50,6 +57,9 @@ public class MainActivity extends Activity {
     static final int BANANA = Color.parseColor("#FFD23F");
     static final int TEXT = Color.parseColor("#EAF6EE");
     static final int MUTED = Color.parseColor("#C8E6D5");
+    static final int WHITE = Color.WHITE;
+    /** Wordmark green: "DX" in bright green, "JUNGLE" in white. */
+    static final int DX_GREEN = Color.parseColor("#2EE66B");
 
     static final String[] TEMPLATES = {
             "CQ CQ CQ", "QRV VOICE", "QRV JL1", "QSL", "ROGER", "PSE REPEAT",
@@ -81,6 +91,18 @@ public class MainActivity extends Activity {
     private BtManager bt;
 
     private String callsign;
+    private String grid;
+    private SendLocation.Mode sendLocation = SendLocation.Mode.OFF;
+    private boolean hasPhoneFix;
+    private double phoneLat, phoneLon;
+    private LocationManager locationManager;
+    private TextView locationStatusView;
+    private static final int LOCATION_PERMISSION_REQUEST = 2;
+    private boolean pskEnabled;
+    private PskReporter.Band pskBand;
+    private PskReporter psk;
+    private AudioScopeView scope;
+    private TextView pskStatusView;
     private int speed;
     private int txLevel; // 0..100
     private int favourite; // template index
@@ -106,7 +128,11 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("jl1", MODE_PRIVATE);
-        callsign = prefs.getString("callsign", "PD1TWO");
+        callsign = prefs.getString("callsign", SendLocation.DEFAULT_CALLSIGN);
+        grid = prefs.getString("grid", "");
+        sendLocation = SendLocation.Mode.fromOrdinal(prefs.getInt("sendLocation", 0));
+        pskEnabled = prefs.getBoolean("pskEnabled", false);
+        pskBand = PskReporter.Band.fromName(prefs.getString("pskBand", "BAND_70CM"));
         speed = prefs.getInt("speed", 0);
         txLevel = prefs.getInt("txLevel", 70);
         favourite = prefs.getInt("favourite", 1);
@@ -119,9 +145,17 @@ public class MainActivity extends Activity {
             }
         });
         audio = new AudioEngine(samples -> decoder.push(samples));
+        psk = new PskReporter(status -> ui.post(() -> {
+            if (pskStatusView != null) pskStatusView.setText(status);
+        }));
+        psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
         bt = new BtManager(this, btListener);
+        if (sendLocation != SendLocation.Mode.OFF) startLocationUpdates();
 
-        setContentView(buildRoot());
+        FrameLayout rootFrame = new FrameLayout(this);
+        rootFrame.addView(buildRoot());
+        rootFrame.addView(buildSplash(rootFrame));
+        setContentView(rootFrame);
         showTab(0);
         requestPermissionsIfNeeded();
         ui.postDelayed(this::tickLoop, 1000);
@@ -157,6 +191,7 @@ public class MainActivity extends Activity {
 
     private void tickLoop() {
         synchronized (session) { session.tick(); }
+        if (psk != null) psk.tick();
         ui.postDelayed(this::tickLoop, 1000);
     }
 
@@ -185,7 +220,138 @@ public class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == LOCATION_PERMISSION_REQUEST) {
+            boolean granted = false;
+            for (int r : results) if (r == PackageManager.PERMISSION_GRANTED) granted = true;
+            if (granted) {
+                startLocationUpdates();
+            } else {
+                sendLocation = SendLocation.Mode.OFF;
+                prefs.edit().putInt("sendLocation", 0).apply();
+                toast("No location permission — Send location stays Off");
+            }
+            if (currentTab == 3) showTab(3);
+            return;
+        }
         startRx();
+    }
+
+    // ------------------------------------------------------- send location
+    /** Grid we send/report: phone position first, manual grid as fallback. */
+    private String effectiveGrid() {
+        if (hasPhoneFix) {
+            String g = SendLocation.maidenhead(phoneLat, phoneLon);
+            if (!g.isEmpty()) return g;
+        }
+        return grid;
+    }
+
+    private String locationStatus() {
+        if (sendLocation == SendLocation.Mode.OFF)
+            return "Off — no location is sent with your messages.";
+        if (hasPhoneFix)
+            return "Grid: " + effectiveGrid() + " (phone)"
+                    + (sendLocation == SendLocation.Mode.GRID_GPS
+                            ? " · " + SendLocation.formatCoordinates(phoneLat, phoneLon) : "");
+        if (!grid.isEmpty())
+            return "Grid: " + grid + " (manual, no phone location yet)";
+        return "No location yet — waiting for the phone position, "
+                + "or set a manual grid above.";
+    }
+
+    private boolean hasLocationPermission() {
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private final LocationListener locationListener = new LocationListener() {
+        @Override public void onLocationChanged(Location location) {
+            phoneLat = location.getLatitude();
+            phoneLon = location.getLongitude();
+            hasPhoneFix = true;
+            if (psk != null) psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            if (locationStatusView != null) locationStatusView.setText(locationStatus());
+            // Distances are computed at render time; refresh them with
+            // the fresh fix.
+            if (currentTab == 0) refreshChat();
+            if (currentTab == 1) showTab(1);
+        }
+        @Override public void onProviderEnabled(String provider) { }
+        @Override public void onProviderDisabled(String provider) { }
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
+    };
+
+    private void startLocationUpdates() {
+        if (!hasLocationPermission()) return;
+        if (locationManager == null)
+            locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
+        if (locationManager == null) return;
+        try {
+            for (String provider : new String[]{LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER}) {
+                Location last = locationManager.getLastKnownLocation(provider);
+                if (last != null) locationListener.onLocationChanged(last);
+                locationManager.requestLocationUpdates(provider, 15000, 25,
+                        locationListener, Looper.getMainLooper());
+            }
+        } catch (Exception ignored) {
+            // Provider absent/disabled: manual grid remains the fallback.
+        }
+    }
+
+    private void stopLocationUpdates() {
+        if (locationManager != null) {
+            try { locationManager.removeUpdates(locationListener); }
+            catch (Exception ignored) { }
+        }
+    }
+
+    private void chooseSendLocation(SendLocation.Mode mode) {
+        if (mode != SendLocation.Mode.OFF && !hasLocationPermission()) {
+            // Ask only now that the user chose Grid/Grid+GPS; the choice
+            // is stored and applied when permission is granted, and
+            // reverted to Off when it is refused.
+            sendLocation = mode;
+            prefs.edit().putInt("sendLocation", mode.ordinal()).apply();
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION},
+                    LOCATION_PERMISSION_REQUEST);
+            showTab(3);
+            return;
+        }
+        sendLocation = mode;
+        prefs.edit().putInt("sendLocation", mode.ordinal()).apply();
+        if (mode == SendLocation.Mode.OFF) stopLocationUpdates();
+        else startLocationUpdates();
+        if (psk != null) psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+        showTab(3);
+    }
+
+    /** Outgoing text with the chosen location appended, radio-style. */
+    private String withLocation(String text) {
+        return SendLocation.appendLocation(text, sendLocation, effectiveGrid(),
+                hasPhoneFix, phoneLat, phoneLon);
+    }
+
+    // ------------------------------------------------------------ distance
+    /**
+     * Distance/bearing label for a heard location, from the user's own
+     * position: the phone fix when Send location has one, else the
+     * manual grid. "" when either side is unknown — then the message
+     * simply shows no distance.
+     */
+    private String distanceLabel(Distance.Parsed heard) {
+        if (hasPhoneFix) {
+            return Distance.label(heard, true, phoneLat, phoneLon, true);
+        }
+        Distance.Parsed own = Distance.parseGrid(grid);
+        if (own != null) {
+            return Distance.label(heard, true, own.lat, own.lon, false);
+        }
+        return Distance.label(heard, false, 0, 0, false);
     }
 
     private void startRx() {
@@ -195,7 +361,7 @@ public class MainActivity extends Activity {
             return;
         }
         rxOn = audio.startRx();
-        setStatus(rxOn ? "Listening (acoustic) · 434.750 · " + SPEED_NAMES[speed]
+        setStatus(rxOn ? "Listening (acoustic) · " + SPEED_NAMES[speed]
                 : "Could not start microphone");
     }
 
@@ -232,7 +398,8 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void sendText(String text, String dst) {
+    private void sendText(String rawText, String dst) {
+        String text = withLocation(rawText);
         try {
             int msgId; synchronized (session) { msgId = session.sendChat(text, dst); }
             Msg m = new Msg();
@@ -264,7 +431,10 @@ public class MainActivity extends Activity {
         // channel so traffic for others stays visible too.
         String key = (!broadcast && isForMe(dst)) ? from : BROADCAST;
         chatFor(key).add(m);
-        noteStation(from, snr, "");
+        // A grid sent with the message also places the station (and
+        // feeds PSK Reporter), not just the distance label.
+        Distance.Parsed heard = Distance.parse(text);
+        noteStation(from, snr, heard == null ? "" : heard.grid);
         if (currentTab == 0) refreshChat();
         setStatus("Heard " + from + (snr != null
                 ? " · SNR " + String.format(Locale.US, "%.0f", snr) + " dB" : ""));
@@ -301,6 +471,10 @@ public class MainActivity extends Activity {
         if (snr != null) s.snr = snr;
         if (grid != null && !grid.isEmpty()) s.grid = grid;
         s.lastAt = System.currentTimeMillis();
+        if (psk != null) {
+            psk.heard(identity, s.grid,
+                    snr == null ? null : (int) Math.round(snr));
+        }
         if (currentTab == 1) showTab(1);
     }
 
@@ -312,16 +486,38 @@ public class MainActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(16), dp(14), dp(16), dp(10));
+        header.setPadding(dp(16), dp(12), dp(16), dp(8));
         header.setBackgroundColor(SURFACE);
-        TextView title = text("🍌 DX Jungle JL1", 22, BANANA);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView thumb = new ImageView(this);
+        thumb.setImageResource(R.drawable.aap_thumb);
+        titleRow.addView(thumb, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setPadding(dp(10), 0, 0, 0);
+        TextView title = new TextView(this);
+        title.setText(wordmark(" JL1 Chat"));
+        title.setTextSize(22);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView sub = text("JL1 Chat · JungleLink radio chat · 434.750", 13, MUTED);
+        TextView sub = text("JungleLink radio chat · by DXJungle.nl 🍌", 13, MUTED);
+        titleCol.addView(title);
+        titleCol.addView(sub);
+        titleRow.addView(titleCol);
         headerStatus = text("Starting…", 13, MUTED);
-        header.addView(title);
-        header.addView(sub);
+        headerStatus.setPadding(0, dp(4), 0, 0);
+        header.addView(titleRow);
         header.addView(headerStatus);
         root.addView(header);
+
+        // Audio scope: always visible, RX and TX, fed from the existing
+        // capture/playback paths so the decoder is never disturbed.
+        scope = new AudioScopeView(this);
+        LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(168));
+        scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
+        root.addView(scope, scopeLp);
 
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(
@@ -344,6 +540,14 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         root.addView(tabs);
+        audio.setScopeListener(new AudioEngine.ScopeListener() {
+            @Override public void onRxSamples(float[] samples) {
+                if (scope != null) scope.pushSamples(samples, AudioScopeView.Mode.RX);
+            }
+            @Override public void onTxSamples(float[] samples) {
+                if (scope != null) scope.pushSamples(samples, AudioScopeView.Mode.TX);
+            }
+        });
         return root;
     }
 
@@ -374,7 +578,7 @@ public class MainActivity extends Activity {
         ScrollView pickerScroll = new ScrollView(this);
         pickerScroll.addView(picker);
         for (String key : chats.keySet()) {
-            Button b = chip(BROADCAST.equals(key) ? "📻 Channel 434.750" : key,
+            Button b = chip(BROADCAST.equals(key) ? "📻 Channel" : key,
                     key.equals(currentChat));
             b.setOnClickListener(v -> { currentChat = key; showTab(0); });
             picker.addView(b);
@@ -449,8 +653,8 @@ public class MainActivity extends Activity {
         List<Msg> list = chatFor(currentChat);
         if (list.isEmpty()) {
             TextView empty = text("No messages yet.\n\nPut the phone near your radio "
-                    + "on 434.750 FM, or send a Quick Send template like "
-                    + callsign + " QRV JL1.", 15, MUTED);
+                    + "speaker, watch the audio scope come alive, or send a Quick "
+                    + "Send template like " + callsign + " QRV JL1.", 15, MUTED);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(16), dp(40), dp(16), dp(16));
             chatList.addView(empty);
@@ -469,6 +673,12 @@ public class MainActivity extends Activity {
             bubble.addView(headView);
             bubble.addView(bodyView);
             if (m.status != null && !m.status.isEmpty()) bubble.addView(statusView);
+            if (!m.mine) {
+                String distance = distanceLabel(Distance.parse(m.text));
+                if (!distance.isEmpty()) {
+                    bubble.addView(text("📍 " + distance, 12, BANANA));
+                }
+            }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = m.mine ? Gravity.END : Gravity.START;
@@ -497,9 +707,11 @@ public class MainActivity extends Activity {
             LinearLayout row = card();
             TextView name = text(s.identity, 17, TEXT);
             name.setTypeface(Typeface.DEFAULT_BOLD);
+            String distance = distanceLabel(Distance.parseGrid(s.grid));
             String detail = "Last " + fmt.format(new Date(s.lastAt))
                     + (s.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", s.snr) + " dB" : "")
-                    + (s.grid.isEmpty() ? "" : " · " + s.grid);
+                    + (s.grid.isEmpty() ? "" : " · " + s.grid)
+                    + (distance.isEmpty() ? "" : " · 📍 " + distance);
             row.addView(name);
             row.addView(text(detail, 13, MUTED));
             row.setOnClickListener(v -> {
@@ -510,10 +722,11 @@ public class MainActivity extends Activity {
             page.addView(row);
         }
         Button hello = actionButton("Send HELLO (broadcast)");
-        hello.setOnClickListener(v -> { synchronized (session) { session.hello("JL1 Chat Android", ""); } });
+        hello.setOnClickListener(v -> { synchronized (session) { session.hello("JL1 Chat Android",
+                            sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); } });
         page.addView(hello);
         Button cq = actionButton("Send CQ");
-        cq.setOnClickListener(v -> { synchronized (session) { session.cq(callsign + " CQ CQ CQ"); } });
+        cq.setOnClickListener(v -> { synchronized (session) { session.cq(withLocation("CQ " + callsign)); } });
         page.addView(cq);
         return scroll;
     }
@@ -568,9 +781,55 @@ public class MainActivity extends Activity {
             callsign = call;
             prefs.edit().putString("callsign", callsign).apply();
             buildSession();
+            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
             toast("Callsign " + callsign);
         });
         page.addView(saveCall);
+        page.addView(text("Grid (Maidenhead, e.g. JO31BG) — for PSK Reporter", 13, MUTED));
+        EditText gridInput = new EditText(this);
+        gridInput.setText(grid);
+        gridInput.setTextColor(TEXT);
+        gridInput.setBackground(rounded(SURFACE2, dp(10)));
+        gridInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        page.addView(gridInput);
+        Button saveGrid = actionButton("Save grid");
+        saveGrid.setOnClickListener(v -> {
+            String g = PskReporter.normalizeGrid(gridInput.getText().toString());
+            if (g.isEmpty() && !gridInput.getText().toString().trim().isEmpty()) {
+                toast("That does not look like a Maidenhead grid");
+                return;
+            }
+            grid = g;
+            prefs.edit().putString("grid", grid).apply();
+            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            toast(grid.isEmpty() ? "Grid cleared" : "Grid " + grid);
+            showTab(3);
+        });
+        page.addView(saveGrid);
+        page.addView(text("Amateur and CB callsigns both work (PD1TWO, 19PD12…). "
+                + "A fresh install starts as NOCALL until you set your own. "
+                + "Your callsign and grid are only sent to PSK Reporter when "
+                + "reporting is on, below.", 13, MUTED));
+
+        page.addView(sectionTitle("Send location"));
+        page.addView(text("Like the Monkey Talkie (MENU 0 4 7 7): append your "
+                + "Maidenhead grid to CQ, Quick Send and messages, from the "
+                + "phone position. Grid+GPS adds the coordinates after the "
+                + "grid. Off is the default; nothing is sent without your "
+                + "choice. The manual grid above is the fallback when the "
+                + "phone has no position yet. Your position (phone fix, else "
+                + "manual grid) is also what the distance on received "
+                + "messages is measured from.", 14, MUTED));
+        LinearLayout locationRow = new LinearLayout(this);
+        for (SendLocation.Mode mode : SendLocation.Mode.values()) {
+            Button b = chip(mode.label, mode == sendLocation);
+            b.setOnClickListener(v -> chooseSendLocation(mode));
+            locationRow.addView(b);
+        }
+        page.addView(locationRow);
+        locationStatusView = text(locationStatus(), 13, BANANA);
+        locationStatusView.setPadding(0, dp(6), 0, 0);
+        page.addView(locationStatusView);
 
         page.addView(sectionTitle("Modem"));
         page.addView(text("Speed (Robust is best for acoustic coupling)", 13, MUTED));
@@ -581,7 +840,7 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> {
                 speed = index;
                 prefs.edit().putInt("speed", speed).apply();
-                setStatus("Listening (acoustic) · 434.750 · " + SPEED_NAMES[speed]);
+                setStatus("Listening (acoustic) · " + SPEED_NAMES[speed]);
                 showTab(3);
             });
             speedRow.addView(b);
@@ -600,9 +859,10 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) { showTab(3); }
         });
         page.addView(level);
-        page.addView(text("Frequency: 434.750 MHz FM (set on the radio; the app "
-                + "only does audio in v0.1). Keep levels low: FM limiters distort "
-                + "loud data audio.", 14, MUTED));
+        page.addView(text("This app is a pure audio tool: it does not set any "
+                + "frequency. Tune the radio yourself — 434.750 FM is the "
+                + "frequency most JL1 stations use. Keep levels low: FM limiters "
+                + "distort loud data audio.", 14, MUTED));
         Button rxToggle = actionButton(rxOn ? "Stop acoustic RX" : "Start acoustic RX");
         rxToggle.setOnClickListener(v -> {
             if (rxOn) { audio.stopRx(); rxOn = false; setStatus("RX stopped"); }
@@ -610,6 +870,41 @@ public class MainActivity extends Activity {
             showTab(3);
         });
         page.addView(rxToggle);
+
+        page.addView(sectionTitle("PSK Reporter"));
+        page.addView(text("Report heard JL1 stations to pskreporter.info "
+                + "(mode JL1), like JungleLink Studio does. The app only hears "
+                + "audio, so pick the band your radio is on: that band's JL1 "
+                + "frequency is what gets reported.", 14, MUTED));
+        Button pskToggle = actionButton(pskEnabled
+                ? "PSK Reporter: ON — tap to turn off"
+                : "PSK Reporter: OFF — tap to turn on");
+        pskToggle.setOnClickListener(v -> {
+            pskEnabled = !pskEnabled;
+            prefs.edit().putBoolean("pskEnabled", pskEnabled).apply();
+            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            showTab(3);
+        });
+        page.addView(pskToggle);
+        page.addView(text("Preferred band", 13, MUTED));
+        LinearLayout bandRow = new LinearLayout(this);
+        for (PskReporter.Band band : PskReporter.Band.values()) {
+            Button b = chip(band.label + " · " + band.frequencyLabel, band == pskBand);
+            b.setOnClickListener(v -> {
+                pskBand = band;
+                prefs.edit().putString("pskBand", band.name()).apply();
+                psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+                showTab(3);
+            });
+            bandRow.addView(b);
+        }
+        page.addView(bandRow);
+        pskStatusView = text("Status: " + psk.lastStatus(), 13, BANANA);
+        pskStatusView.setPadding(0, dp(6), 0, 0);
+        page.addView(pskStatusView);
+        page.addView(text("Reports are batched and sent at most once every five "
+                + "minutes, as PSK Reporter asks. Nothing is reported while "
+                + "this is off.", 13, MUTED));
 
         page.addView(sectionTitle("Monkey Talkie Bluetooth (experimental)"));
         page.addView(text("BLE explorer for the RT-950 Pro module (ff31/ff32/ffe1). "
@@ -640,10 +935,21 @@ public class MainActivity extends Activity {
         btLogView.setPadding(dp(10), dp(8), dp(10), dp(8));
         page.addView(btLogView);
 
+        page.addView(sectionTitle("Credits"));
+        TextView creditsMark = new TextView(this);
+        creditsMark.setText(wordmark(""));
+        creditsMark.setTextSize(26);
+        creditsMark.setTypeface(Typeface.DEFAULT_BOLD);
+        page.addView(creditsMark);
+        page.addView(text("JL1 Chat is made by DX Jungle — DXJungle.nl 🦍🍌\n\n"
+                + "JungleLink JL1 protocol and modem by DXJungle.nl: the same "
+                + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
+                + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.1.0 — JungleLink JL1 protocol, "
-                + "same modem as dxjungle.nl JungleLink Studio and the Monkey "
-                + "Talkie JL1 decoder. 🦍🍌", 14, MUTED));
+        page.addView(text("DX Jungle JL1 Chat v0.2.2 — a pure audio tool: phone "
+                + "microphone and speaker next to any radio. Audio scope for RX "
+                + "and TX, PSK Reporter reporting, Quick Send templates and "
+                + "directed chats with ACK.", 14, MUTED));
         return scroll;
     }
 
@@ -685,6 +991,69 @@ public class MainActivity extends Activity {
             ui.post(() -> setStatus("BLE disconnected"));
         }
     };
+
+    /** DX Jungle wordmark: "DX" bright green, "JUNGLE" white, suffix banana. */
+    static CharSequence wordmark(String suffix) {
+        String text = "DX JUNGLE" + suffix;
+        SpannableString span = new SpannableString(text);
+        span.setSpan(new ForegroundColorSpan(DX_GREEN), 0, 2,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new ForegroundColorSpan(WHITE), 3, 9,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!suffix.isEmpty()) {
+            span.setSpan(new ForegroundColorSpan(BANANA), 9, text.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return span;
+    }
+
+    /**
+     * Startup screen: the whole screen is a blurred, darkened jungle
+     * version of the ape picture (pre-rendered asset, no runtime blur),
+     * with the square ape picture, the wordmark and DXJungle.nl credits
+     * on top.
+     */
+    private View buildSplash(FrameLayout parent) {
+        FrameLayout splash = new FrameLayout(this);
+        splash.setBackgroundColor(BG);
+        ImageView backdrop = new ImageView(this);
+        backdrop.setImageResource(R.drawable.aap_splash_bg);
+        backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        splash.addView(backdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setGravity(Gravity.CENTER);
+        column.setPadding(dp(24), dp(24), dp(24), dp(24));
+        splash.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        ImageView ape = new ImageView(this);
+        ape.setImageResource(R.drawable.aap_splash);
+        ape.setAdjustViewBounds(true);
+        column.addView(ape, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        TextView mark = new TextView(this);
+        mark.setText(wordmark(""));
+        mark.setTextSize(40);
+        mark.setTypeface(Typeface.DEFAULT_BOLD);
+        mark.setGravity(Gravity.CENTER);
+        column.addView(mark);
+        TextView jl1 = text("JL1 Chat", 22, BANANA);
+        jl1.setTypeface(Typeface.DEFAULT_BOLD);
+        jl1.setGravity(Gravity.CENTER);
+        column.addView(jl1);
+        TextView credits = text("JungleLink radio chat · by DXJungle.nl 🍌📻", 15, MUTED);
+        credits.setGravity(Gravity.CENTER);
+        credits.setPadding(0, dp(6), 0, dp(10));
+        column.addView(credits);
+        Runnable dismiss = () -> splash.animate().alpha(0f).setDuration(350)
+                .withEndAction(() -> parent.removeView(splash)).start();
+        splash.setOnClickListener(v -> dismiss.run());
+        ui.postDelayed(dismiss, 2200);
+        return splash;
+    }
 
     // ------------------------------------------------------------ helpers
     private LinearLayout page() {

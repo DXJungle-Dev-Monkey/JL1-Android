@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JL1 Chat — download voor Android · DX Jungle</title>
+<meta name="description" content="Download JL1 Chat v0.2.2 voor Android: JungleLink JL1 radiochat via je telefoon en portofoon. Door DX Jungle (dxjungle.nl). Installatie-uitleg in het Nederlands, geen ontwikkelaarsmodus nodig.">
+<meta property="og:title" content="JL1 Chat — download voor Android · DX Jungle">
+<meta property="og:description" content="JungleLink JL1 radiochat vanaf je telefoon. Compatibel met JungleLink Studio en de Monkey Talkie 950 Pro. Door DX Jungle — dxjungle.nl">
+<meta property="og:image" content="assets/aap.jpg">
+<meta name="theme-color" content="#071f15">
+<style>
+  :root{
+    --bg:#071f15; --surface:#0b2e1f; --surface2:#0e3a27; --line:#1d5c3d;
+    --text:#eaf7ee; --muted:#a9cbb4; --green:#2ee66b; --banana:#ffd23f;
+    --amber:#ffb020; --radius:16px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.55; font-size:17px;
+  }
+  a{color:var(--banana)}
+  .wrap{max-width:860px;margin:0 auto;padding:0 18px 56px}
+
+  /* Hero */
+  .hero{text-align:center;padding:34px 0 8px}
+  .hero img.ape{
+    width:min(520px,100%);height:auto;border-radius:20px;
+    border:2px solid var(--line); box-shadow:0 12px 40px rgba(0,0,0,.55);
+  }
+  .wordmark{font-size:clamp(2.2rem,8vw,3.6rem);font-weight:900;letter-spacing:.02em;margin:20px 0 0;line-height:1.05}
+  .wordmark .dx{color:var(--green)} .wordmark .jungle{color:#fff}
+  .appname{font-size:clamp(1.5rem,5.5vw,2.2rem);font-weight:800;color:var(--banana);margin:4px 0 0}
+  .tagline{color:var(--muted);margin:10px auto 0;max-width:620px}
+  .credits{margin:14px 0 0;font-size:1.05rem}
+  .credits a{font-weight:800;text-decoration:none;border-bottom:2px solid var(--green)}
+
+  .download{
+    display:block;margin:26px auto 0;max-width:560px;text-align:center;
+    background:var(--banana);color:#1d1600;text-decoration:none;
+    font-size:1.3rem;font-weight:900;padding:18px 22px;border-radius:999px;
+    box-shadow:0 8px 28px rgba(255,210,63,.25);
+  }
+  .download:active{transform:translateY(1px)}
+  .download small{display:block;font-size:.85rem;font-weight:700;opacity:.75;margin-top:2px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:16px 0 0;padding:0;list-style:none}
+  .meta li{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:5px 14px;font-size:.92rem;color:var(--muted)}
+  .meta li strong{color:var(--text)}
+  .sha{font-size:.78rem;color:var(--muted);word-break:break-all;text-align:center;margin:12px auto 0;max-width:640px}
+  .sha code{color:var(--text)}
+  .nodev{
+    margin:22px auto 0;max-width:640px;background:var(--surface2);
+    border:1px solid var(--green);border-radius:var(--radius);padding:14px 18px;text-align:center;
+  }
+  .nodev strong{color:var(--green)}
+
+  section{margin-top:44px}
+  h2{font-size:1.55rem;margin:0 0 14px;color:#fff}
+  h2 .accent{color:var(--green)}
+  h3{font-size:1.15rem;margin:26px 0 8px;color:var(--banana)}
+  p{margin:10px 0}
+  .muted{color:var(--muted)}
+
+  .shots{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
+  .shots figure{margin:0;text-align:center;max-width:250px}
+  .shots img{width:100%;height:auto;border-radius:18px;border:2px solid var(--line)}
+  .shots figcaption{color:var(--muted);font-size:.9rem;margin-top:8px}
+
+  .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;padding:0;list-style:none;margin:0}
+  .features li{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .features strong{color:var(--banana);display:block;margin-bottom:4px}
+
+  ol.steps{counter-reset:stap;list-style:none;padding:0;margin:0}
+  ol.steps>li{
+    counter-increment:stap;position:relative;background:var(--surface);
+    border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 18px 18px 66px;margin-bottom:14px;
+  }
+  ol.steps>li::before{
+    content:counter(stap);position:absolute;left:16px;top:16px;
+    width:36px;height:36px;border-radius:50%;background:var(--green);color:#04240f;
+    font-weight:900;font-size:1.15rem;display:flex;align-items:center;justify-content:center;
+  }
+  ol.steps h3{margin:2px 0 6px;color:#fff}
+  ol.steps ul{margin:8px 0;padding-left:20px}
+  .warn{border-left:4px solid var(--amber);background:rgba(255,176,32,.08);padding:10px 14px;border-radius:0 10px 10px 0;margin:12px 0}
+  code{background:#04140c;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.92em}
+
+  details{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:800;color:#fff}
+  details p{color:var(--muted)}
+  details p strong{color:var(--text)}
+
+  .family{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .family a{
+    display:block;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px 18px;text-decoration:none;color:var(--text);
+  }
+  .family a strong{color:var(--green);display:block;margin-bottom:4px}
+  .family a span{color:var(--muted);font-size:.95rem}
+
+  footer{margin-top:52px;border-top:1px solid var(--line);padding-top:22px;text-align:center;color:var(--muted)}
+  footer .big{font-size:1.15rem;color:var(--text)}
+  footer a{font-weight:800}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <img class="ape" src="assets/aap.jpg" alt="De DX Jungle-aap met zonnebril en DX JUNGLE-pet, duim omhoog">
+    <p class="wordmark"><span class="dx">DX</span> <span class="jungle">JUNGLE</span></p>
+    <p class="appname">JL1 Chat</p>
+    <p class="tagline">JungleLink JL1 radiochat vanaf je telefoon. Je telefoon praat
+      akoestisch met je portofoon — microfoon en luidspreker ernaast, geen kabels —
+      en is compatibel met JungleLink Studio en de Monkey Talkie 950 Pro.</p>
+    <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
+
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
+      ⬇ Download JL1 Chat v0.2.2
+      <small>Android APK · direct installeren · gratis</small>
+    </a>
+
+    <ul class="meta">
+      <li>Versie <strong>0.2.2</strong></li>
+      <li><strong>Android 7.0+</strong></li>
+      <li>Grootte <strong>594 KB</strong></li>
+      <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
+    </ul>
+    <p class="sha">SHA-256 van de APK:<br><code>992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb</code></p>
+
+    <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
+      Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
+      hieronder staat stap voor stap hoe.</p>
+  </header>
+
+  <section>
+    <h2>Zo ziet het <span class="accent">eruit</span></h2>
+    <div class="shots">
+      <figure>
+        <img src="assets/splash.jpg" alt="Startscherm van JL1 Chat met de DX Jungle-aap">
+        <figcaption>Startscherm: de aap, DX felgroen, JUNGLE wit.</figcaption>
+      </figure>
+      <figure>
+        <img src="assets/scope.jpg" alt="Audio-scope van JL1 Chat die een CQ ontvangt">
+        <figcaption>Live audio-scope: je ziet het JL1-signaal binnenkomen.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section>
+    <h2>Wat kan de <span class="accent">app?</span></h2>
+    <ul class="features">
+      <li><strong>💬 Chats &amp; Stations</strong>
+        Broadcast-kanaal plus gerichte chats per callsign, met ACK-status.
+        Gehoorde stations met tijd en signaalsterkte.</li>
+      <li><strong>⚡ Quick Send</strong>
+        De 16 JL1-templates (01 CQ CQ CQ … 16 BEER TIME) met je callsign
+        ervoor — dezelfde als op de Monkey Talkie.</li>
+      <li><strong>📈 Audio-scope</strong>
+        Professioneel FFT-spectrum met waveform en niveaumeter, voor RX én TX.
+        Je ziet precies wat er je telefoon in- en uitgaat.</li>
+      <li><strong>📍 Afstand &amp; richting</strong>
+        Berichten met grid of GPS tonen hoe ver dat station van je is, met
+        kompasrichting erbij.</li>
+      <li><strong>🛰️ Send location</strong>
+        Uit (standaard), Grid, of Grid+GPS — net als op de Monkey Talkie.
+        Jij bepaalt wat er meegaat in je berichten.</li>
+      <li><strong>🌍 PSK Reporter</strong>
+        Optioneel (standaard uit): gehoorde JL1-stations rapporteren aan
+        pskreporter.info, mode JL1, band naar keuze.</li>
+      <li><strong>📻 Elke portofoon</strong>
+        Akoestisch via microfoon/luidspreker, meestal op 434.750 FM.
+        Telefoon-naar-telefoon werkt ook, handig om te testen.</li>
+      <li><strong>🔒 Geen account, geen tracking</strong>
+        Geen server van ons, geen analytics. Berichten blijven op je telefoon;
+        alleen opt-in PSK Reporter gebruikt internet.</li>
+    </ul>
+  </section>
+
+  <section id="installeren">
+    <h2>Installeren in <span class="accent">5 stappen</span></h2>
+    <ol class="steps">
+      <li>
+        <h3>Download de APK</h3>
+        <p>Tik op de gele downloadknop hierboven. Het bestand
+          <code>JL1Chat-v0.2.2.apk</code> (594 KB) komt in je Downloads-map.</p>
+      </li>
+      <li>
+        <h3>Open het bestand</h3>
+        <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
+          <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
+          en tik op <code>JL1Chat-v0.2.2.apk</code>.</p>
+      </li>
+      <li>
+        <h3>Sta “onbekende apps installeren” toe</h3>
+        <p>JL1 Chat staat (nog) niet in de Play Store, dus Android vraagt één keer
+          toestemming. Dat is normaal:</p>
+        <ul>
+          <li>Tik in de melding op <strong>Instellingen</strong>.</li>
+          <li>Zet <strong>“Toestaan van deze bron”</strong> aan voor je browser
+            (of voor Bestanden, als je het daarvandaan opende).</li>
+          <li>Ga terug en tik opnieuw op het APK-bestand.</li>
+        </ul>
+        <p class="muted">Niet te vinden? Zoek in Instellingen op “onbekende apps”.
+          Samsung: Instellingen → Apps → ⋮ → Speciale toegang → Onbekende apps
+          installeren. Pixel: Instellingen → Apps → Speciale app-toegang →
+          Onbekende apps installeren. Xiaomi: Instellingen → Apps →
+          Machtigingen → Installeren via onbekende bronnen.
+          Je geeft dit per app toe en kunt het later altijd weer uitzetten.</p>
+      </li>
+      <li>
+        <h3>Play Protect? Tik “Toch installeren”</h3>
+        <p>Soms zegt Google Play Protect dat de app niet gecontroleerd is.
+          Logisch: het is een kleine testapp van DX Jungle buiten de Play Store,
+          dus Play Protect kent hem niet. Wil je installeren:</p>
+        <ul>
+          <li>Tik op <strong>Meer details</strong>.</li>
+          <li>Tik op <strong>Toch installeren</strong>.</li>
+        </ul>
+        <p class="muted">Alleen een OK-knop en geen “Toch installeren”? Open de
+          Play Store → profielicoon → Play Protect → tandwiel → zet “Apps
+          scannen met Play Protect” tijdelijk uit, installeer JL1 Chat, en zet
+          het daarna weer aan.</p>
+      </li>
+      <li>
+        <h3>Open de app en zet je callsign</h3>
+        <ul>
+          <li>Open <strong>JL1 Chat</strong> (de aap met zonnebril 🦍).</li>
+          <li>Sta de <strong>microfoon</strong> toe — dat is je ontvanger.</li>
+          <li>Ga naar <strong>Settings</strong> en vervang <code>NOCALL</code> door
+            je eigen callsign (bijv. <code>PD1TWO</code> of <code>19PD12</code>)
+            en vul je grid in.</li>
+          <li><strong>Locatie</strong> en <strong>Bluetooth</strong> zijn optioneel:
+            locatie alleen als je Send location aanzet, Bluetooth alleen voor de
+            experimentele BLE-verkenner.</li>
+        </ul>
+      </li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>Eerste <span class="accent">test</span></h2>
+    <h3>Telefoon naar telefoon (makkelijkste start)</h3>
+    <p>Installeer de app op twee telefoons, zet op beide je eigen callsign en
+      snelheid <strong>Robust</strong>, volume flink open, telefoons dicht bij
+      elkaar. Stuur op de ene <strong>Quick Send → 03 QRV JL1</strong> en kijk of
+      het op de andere verschijnt — je ziet de audio-scope meebewegen. Stuur
+      daarna een gericht bericht heen en weer om de ACK te zien. Geen tweede
+      telefoon? Open JungleLink Studio op <a href="https://dxjungle.nl">dxjungle.nl</a>
+      en houd je telefoon bij de luidspreker en microfoon van de computer.</p>
+
+    <h3>Via je portofoon (434.750 FM)</h3>
+    <p>Porto op <strong>434.750 FM</strong>, squelch open als dat kan, volume
+      gemiddeld, telefoon naast de luidspreker: de app luistert continu mee.
+      Om te zenden vraagt de app je de <strong>PTT ingedrukt te houden</strong>
+      en speelt dan het JL1-audio de porto-microfoon in. Begin met Robust en een
+      bescheiden TX-niveau — te hard audio wordt door de FM-limiter vervormd.
+      Een Monkey Talkie met JL1-decoder aan (MENU 0 4 7) hoort je CQ, en zijn
+      Quick Send verschijnt in de app.</p>
+    <p class="muted">Luister eerst, en zend alleen waar je vergunning en de lokale
+      regels dat toestaan.</p>
+
+    <h3>Updaten</h3>
+    <p>Download de nieuwe APK en open hem zoals hierboven. Alle officiële versies
+      zijn met dezelfde sleutel ondertekend, dus een nieuwe versie installeert
+      gewoon over de oude heen en je instellingen blijven staan. Verwijder de
+      oude versie niet eerst.</p>
+  </section>
+
+  <section>
+    <h2>Problemen <span class="accent">oplossen</span></h2>
+
+    <details>
+      <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
+      <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
+        via een chat-app of e-mail; sommige apps openen APK’s niet goed.
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.2.apk</code> heet en
+        volledig is gedownload (594 KB) — download opnieuw als het kleiner is.</p>
+    </details>
+
+    <details>
+      <summary>“App niet geïnstalleerd”</summary>
+      <p>Meestal: te weinig vrije ruimte, een beschadigde download (opnieuw
+        downloaden), of er staat al een versie met een andere handtekening op je
+        telefoon (bijv. een zelfgebouwde testversie). Verwijder die versie dan
+        eerst en installeer daarna deze APK — je instellingen gaan dan wel
+        verloren.</p>
+    </details>
+
+    <details>
+      <summary>De update wordt geweigerd / “conflicterend pakket”</summary>
+      <p>De nieuwe APK heeft een andere handtekening dan de geïnstalleerde versie.
+        Gebruik altijd de officiële APK van deze pagina of de
+        <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">releases-pagina</a> —
+        die updatet altijd over een eerdere officiële versie heen.</p>
+    </details>
+
+    <details>
+      <summary>De app hoort niets</summary>
+      <p>Microfoon-permissie gegeven? Squelch van de porto open? Telefoon dichter
+        bij de luidspreker en volume omhoog — kijk naar de audio-scope: zie je
+        pieken als er JL1-audio binnenkomt? Een hoesje over de microfoon helpt
+        niet mee. 😉</p>
+    </details>
+
+    <details>
+      <summary>Zenden komt verminkt of niet aan</summary>
+      <p>TX-niveau lager (Settings), snelheid op Robust, telefoon iets verder van
+        de porto-microfoon. FM-limiters houden niet van hard data-audio.</p>
+    </details>
+
+    <details>
+      <summary>Moet de app open blijven staan?</summary>
+      <p>Ja, voorlopig wel: berichten staan alleen in het geheugen en er is geen
+        achtergrond-service. Je instellingen blijven wel bewaard.</p>
+    </details>
+  </section>
+
+  <section>
+    <h2>De JL1-<span class="accent">familie</span></h2>
+    <div class="family">
+      <a href="https://dxjungle.nl">
+        <strong>DX Jungle — dxjungle.nl</strong>
+        <span>Thuisbasis van het project: radio/DX-tools en JungleLink Studio, de webversie van JL1.</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android">
+        <strong>JL1 Chat op GitHub</strong>
+        <span>Broncode, releases en documentatie van deze app. Open source (GPL-3.0).</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro">
+        <strong>Monkey Talkie 950 Pro</strong>
+        <span>Portofoon-firmware met JL1-achtergrond-decoder, P2000 en meer. JL1 Edition in de webflasher.</span>
+      </a>
+      <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
+        <strong>JungleLink-JL1 protocol</strong>
+        <span>Het JL1-protocol gedocumenteerd voor andere developers.</span>
+      </a>
+    </div>
+  </section>
+
+  <footer>
+    <p class="big">JL1 Chat wordt ontwikkeld door
+      <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> (Dev-Monkey).</p>
+    <p>Open source onder GPL-3.0-or-later met credits/backlink naar dxjungle.nl —
+      zie <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/blob/main/NOTICE">NOTICE</a>.
+      Testversie: feedback van echte portofoons is goud. 🦍🍌</p>
+    <p><em>Keep things Monkey Proof.</em></p>
+  </footer>
+
+</div>
+</body>
+</html>

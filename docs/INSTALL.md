@@ -1,0 +1,182 @@
+# JL1 Chat installeren op Android
+
+**JL1 Chat** is de Android-app voor JungleLink JL1, het radio-dataprotocol
+van **[DX Jungle](https://dxjungle.nl)** (Dev-Monkey). Je telefoon praat
+akoestisch met je portofoon — microfoon en luidspreker ernaast, geen kabels
+nodig — en is compatibel met JungleLink Studio op dxjungle.nl en de Monkey
+Talkie 950 Pro.
+
+> **Je hebt géén ontwikkelaarsmodus nodig.** Geen USB-debugging, geen
+> computer, geen account. Alleen het APK-bestand downloaden en openen.
+
+## Wat je nodig hebt
+
+- Een Android-telefoon met **Android 7.0 of nieuwer**
+- ± 1 MB vrije ruimte (de app is 594 KB)
+- Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
+  op dxjungle.nl, of een portofoon op 434.750 FM
+
+## Stap 1 — Downloaden
+
+Download de nieuwste versie:
+**[JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)**
+
+Alle versies staan op de
+[releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
+De mooie downloadpagina om te delen met testvrienden:
+[dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/)
+
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.2 is
+`992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb`.
+
+## Stap 2 — Het bestand openen
+
+- Tik in je browser op de downloadmelding, **of**
+- open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
+  `JL1Chat-v0.2.2.apk`.
+
+Zie je geen installatievraag? Kijk dan onder
+[Problemen oplossen](#problemen-oplossen).
+
+## Stap 3 — "Onbekende apps installeren" toestaan
+
+JL1 Chat staat (nog) niet in de Play Store, dus Android vraagt één keer om
+toestemming. Dat is normaal voor apps buiten de Play Store:
+
+1. Er verschijnt een melding dat je browser (of Bestanden) geen apps mag
+   installeren. Tik op **Instellingen**.
+2. Zet **"Toestaan van deze bron"** / **"Onbekende apps installeren"** aan
+   voor die app (je browser of Bestanden).
+3. Ga terug en tik opnieuw op het APK-bestand.
+
+Waar het precies staat verschilt per merk:
+
+- **Samsung:** Instellingen → Apps → ⋮ (menu rechtsboven) → Speciale
+  toegang → Onbekende apps installeren → kies je browser/Bestanden → aan.
+- **Pixel / stock Android:** Instellingen → Apps → Speciale app-toegang →
+  Onbekende apps installeren → kies je browser/Bestanden → aan.
+- **Xiaomi / Redmi / POCO:** Instellingen → Apps → Machtigingen →
+  Installeren via onbekende bronnen → kies je browser/Bestanden → aan.
+- **Andere merken:** zoek in Instellingen op "onbekende apps".
+
+Je geeft deze toestemming per app (browser óf Bestanden), niet voor je hele
+telefoon, en je kunt hem later altijd weer uitzetten.
+
+## Stap 4 — Play Protect (als dat verschijnt)
+
+Soms zegt Google Play Protect dat de app "niet gecontroleerd" is of
+"geblokkeerd om je te beschermen". JL1 Chat is een kleine testapp van
+DX Jungle en staat niet in de Play Store, dus Play Protect kent hem niet.
+Wil je toch installeren:
+
+1. Tik op **Meer details** (of "Details bekijken").
+2. Tik op **Toch installeren**.
+
+Verschijnt alleen **OK** en geen "Toch installeren"? Open dan de Play Store
+→ profielicoon → Play Protect → tandwiel → zet "Apps scannen met Play
+Protect" tijdelijk uit, installeer JL1 Chat, en zet het daarna weer aan.
+
+## Stap 5 — Eerste keer openen en instellen
+
+1. Open **JL1 Chat** (de aap met zonnebril en DX JUNGLE-pet). 🦍
+2. Sta de **microfoon** toe als de app daarom vraagt — dat is je ontvanger.
+   Zonder microfoon kan de app niets ontvangen.
+3. Ga naar **Settings** en vervang de callsign **`NOCALL`** door je eigen
+   call (bijv. `PD1TWO` of `19PD12`). Vul ook je grid in (bijv. `JO31BG`).
+4. Optionele permissies, alleen als je ze gebruikt:
+   - **Locatie** — alleen als je *Send location* op Grid of Grid+GPS zet
+     (standaard uit). Dan gaat je grid (en bij Grid+GPS je coördinaten)
+     mee in je berichten, zichtbaar voor iedereen die je hoort.
+   - **Bluetooth** — alleen voor de experimentele BLE-verkenner in
+     Settings. Voor normaal gebruik niet nodig.
+   - **Internet** — alleen als je PSK Reporter aanzet (standaard uit).
+
+## Stap 6 — Eerste test
+
+### Telefoon naar telefoon (makkelijkste start)
+
+1. Installeer JL1 Chat op twee telefoons, zet op beide je eigen callsign.
+2. Beide op snelheid **Robust** (Settings), volume flink open, telefoons
+   dicht bij elkaar.
+3. Stuur op de ene telefoon **Quick Send → 03 QRV JL1** en kijk of het op
+   de andere verschijnt. Je ziet de audio-scope meebewegen.
+4. Stuur daarna een gericht bericht heen en weer om de ACK te zien.
+
+Geen tweede telefoon? Open JungleLink Studio op
+[dxjungle.nl](https://dxjungle.nl) op een computer en houd de telefoon bij
+de luidspreker/microfoon.
+
+### Via je portofoon (434.750 FM)
+
+1. Porto op **434.750 FM**, squelch open als dat kan, volume gemiddeld.
+2. Telefoon naast de luidspreker van de porto: de app luistert continu mee
+   en decodeert wat er binnenkomt.
+3. Om te zenden: typ je bericht, de app vraagt je de **PTT ingedrukt te
+   houden**, en speelt dan het JL1-audio via de telefoonspeaker de
+   porto-microfoon in.
+4. Begin met **Robust** en een bescheiden TX-niveau (Settings). Te hard
+   audio wordt door de FM-limiter vervormd en decodeert slecht. Kijk naar
+   de audio-scope: schone pieken, geen clipping.
+5. Een Monkey Talkie met JL1-decoder aan (MENU 0 4 7) hoort je CQ, en zijn
+   Quick Send verschijnt in de app.
+
+Luister eerst, en zend alleen waar je vergunning en de lokale regels dat
+toestaan.
+
+## Updaten
+
+Download de nieuwe APK van de releases-pagina en open hem zoals hierboven.
+Omdat alle officiële versies met dezelfde sleutel zijn ondertekend,
+installeert een nieuwe versie gewoon over de oude heen — je instellingen
+blijven staan. De-installeer de oude versie **niet** eerst, dat is nergens
+voor nodig.
+
+> Bouw je zelf uit de broncode, of gebruik je een CI-artifact van GitHub?
+> Die zijn met een andere (debug-)sleutel ondertekend en installeren
+> **niet** als update over de officiële versie. Android weigert dat
+> terecht. Voor updates: altijd de APK van de releases-pagina.
+
+## Problemen oplossen
+
+**Er komt geen installatievraag als ik op het bestand tik**
+Open het bestand via **Bestanden → Downloads** in plaats van via een
+chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
+het bestand echt `JL1Chat-v0.2.2.apk` heet en volledig is gedownload
+(594 KB) — download opnieuw als het kleiner is.
+
+**"App niet geïnstalleerd"**
+Meestal één van deze: te weinig vrije ruimte, een beschadigde download
+(opnieuw downloaden), of er staat al een versie met een andere handtekening
+op je telefoon (bijv. een zelfgebouwde of CI-versie). In dat laatste geval:
+verwijder die versie eerst en installeer daarna de officiële APK. Let op:
+je instellingen gaan dan verloren.
+
+**Update wordt geweigerd / "conflicterend pakket"**
+De nieuwe APK heeft een andere handtekening dan de geïnstalleerde versie.
+Gebruik de officiële APK van de
+[releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases)
+— die updatet altijd over een eerdere officiële versie heen.
+
+**De app hoort niets**
+Microfoon-permissie gegeven? Squelch van de porto open? Telefoon dichter
+bij de luidspreker, volume omhoog, en kijk naar de audio-scope: zie je
+pieken als er JL1-audio binnenkomt? Echo-/ruisonderdrukking van de telefoon
+staat in de app al uit; een hoesje over de microfoon helpt niet mee. 😉
+
+**Berichten komen verminkt of niet aan bij zenden**
+TX-niveau lager (Settings), snelheid op Robust, telefoon iets verder van
+de porto-microfoon. FM-limiters houden niet van hard data-audio.
+
+**Moet de app open blijven staan?**
+Ja, voorlopig wel: berichten staan alleen in het geheugen en er is geen
+achtergrond-service. Instellingen blijven wel bewaard.
+
+## Meer weten
+
+- Website en JungleLink Studio: [dxjungle.nl](https://dxjungle.nl)
+- Broncode en releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
+- Het JL1-protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
+- Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
+
+JL1 Chat wordt ontwikkeld door **DX Jungle (Dev-Monkey)** —
+[dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌
