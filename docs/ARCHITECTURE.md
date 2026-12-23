@@ -40,8 +40,10 @@ modem decodes the same waveform.
 ## 3. App — `MainActivity.java`, `AudioEngine.java`, `BtManager.java`
 
 - MeshCore-style UX (bottom bar Chats/Stations/Quick Send/Settings,
-  conversation list, chat bubbles) in DX Jungle colours
-  (`#071F15` background, `#0B2E1F` surface, `#FFD23F` banana)
+  conversation list, chat bubbles) in Monkey Talkie colours — the exact
+  web-flasher design tokens (`#101810` background, `#15251B` panel,
+  `#0E1A12` tile, `#36533D` line, `#80D94B`/`#9AF36B` green, `#E8BC60`
+  amber accent, `#A5B7A5` muted)
 - Acoustic coupling: `AudioRecord` 48 kHz → decimate to 12 kHz with
   echo/noise/AGC processing disabled; `AudioTrack` plays modulated TX
   after a hold-PTT prompt; RX muted during own TX

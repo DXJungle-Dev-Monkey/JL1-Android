@@ -3,6 +3,9 @@ package nl.dxjungle.jl1;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.Location;
@@ -42,24 +45,33 @@ import java.util.Map;
 
 /**
  * DX Jungle JL1 Chat — a simple MeshCore-style chat client for the JL1
- * radio protocol, in DX Jungle colours (jungle green / banana yellow).
+ * radio protocol, in the Monkey Talkie / DX Jungle colours
+ * (dark jungle green, bright green, amber accents).
  * v0.1 works acoustically: phone speaker + microphone next to a handheld
  * on 434.750 FM. Bluetooth to the Monkey Talkie is an experimental
  * explorer until the firmware grows a JL1 companion protocol
  * (docs/BT-COMPANION.md).
  */
 public class MainActivity extends Activity {
-    // DX Jungle palette (same as the DX Jungle Tools app / site).
-    static final int BG = Color.parseColor("#071F15");
-    static final int SURFACE = Color.parseColor("#0B2E1F");
-    static final int SURFACE2 = Color.parseColor("#143D2B");
-    static final int ACCENT = Color.parseColor("#2A6B4A");
-    static final int BANANA = Color.parseColor("#FFD23F");
-    static final int TEXT = Color.parseColor("#EAF6EE");
-    static final int MUTED = Color.parseColor("#C8E6D5");
+    // Monkey Talkie palette — exact design tokens of the Monkey Talkie
+    // web flasher (docs/flasher.css), so app, download page and flasher
+    // are one uniform DX Jungle family. The ape stays the face.
+    static final int BG = Color.parseColor("#101810");
+    static final int GRADIENT_TOP = Color.parseColor("#193B25");
+    static final int PANEL = Color.parseColor("#15251B");
+    static final int TILE = Color.parseColor("#0E1A12");
+    static final int LINE = Color.parseColor("#36533D");
+    static final int GREEN = Color.parseColor("#80D94B");
+    static final int GREEN2 = Color.parseColor("#9AF36B");
+    static final int AMBER = Color.parseColor("#E8BC60");
+    static final int TEXT = Color.parseColor("#F4F7F2");
+    static final int MUTED = Color.parseColor("#A5B7A5");
+    static final int SECONDARY = Color.parseColor("#263A2B");
+    static final int SECONDARY_BORDER = Color.parseColor("#47644D");
+    static final int PRIMARY_TEXT = Color.parseColor("#10200C");
     static final int WHITE = Color.WHITE;
-    /** Wordmark green: "DX" in bright green, "JUNGLE" in white. */
-    static final int DX_GREEN = Color.parseColor("#2EE66B");
+    /** Wordmark green: "DX" in Monkey Talkie green, "JUNGLE" in white. */
+    static final int DX_GREEN = GREEN;
 
     static final String[] TEMPLATES = {
             "CQ CQ CQ", "QRV VOICE", "QRV JL1", "QSL", "ROGER", "PSE REPEAT",
@@ -105,6 +117,10 @@ public class MainActivity extends Activity {
     private TextView pskStatusView;
     private int speed;
     private int txLevel; // 0..100
+    private AudioEngine.SourceChoice audioSource = AudioEngine.SourceChoice.AUTO;
+    private int rxTrimDb; // -24..+12, digital, before the decoder
+    private TextView audioDebugView;
+    private boolean audioDebugLoopRunning;
     private int favourite; // template index
     private String currentChat = BROADCAST;
     private int currentTab = 0;
@@ -135,6 +151,9 @@ public class MainActivity extends Activity {
         pskBand = PskReporter.Band.fromName(prefs.getString("pskBand", "BAND_70CM"));
         speed = prefs.getInt("speed", 0);
         txLevel = prefs.getInt("txLevel", 70);
+        audioSource = AudioEngine.SourceChoice.fromOrdinal(
+                prefs.getInt("audioSource", 0));
+        rxTrimDb = Math.max(-24, Math.min(12, prefs.getInt("rxTrimDb", 0)));
         favourite = prefs.getInt("favourite", 1);
         chats.put(BROADCAST, new ArrayList<>());
 
@@ -144,7 +163,9 @@ public class MainActivity extends Activity {
                 synchronized (session) { session.receive(result.bytes, result.snrDb); }
             }
         });
-        audio = new AudioEngine(samples -> decoder.push(samples));
+        audio = new AudioEngine(this, samples -> decoder.push(samples));
+        audio.setSourceChoice(audioSource);
+        audio.setTrimDb(rxTrimDb);
         psk = new PskReporter(status -> ui.post(() -> {
             if (pskStatusView != null) pskStatusView.setText(status);
         }));
@@ -487,7 +508,7 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
         header.setPadding(dp(16), dp(12), dp(16), dp(8));
-        header.setBackgroundColor(SURFACE);
+        header.setBackground(gradient(GRADIENT_TOP, PANEL));
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -524,7 +545,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         LinearLayout tabs = new LinearLayout(this);
-        tabs.setBackgroundColor(SURFACE);
+        tabs.setBackgroundColor(PANEL);
         String[] names = {"Chats", "Stations", "Quick Send", "Settings"};
         tabButtons = new Button[names.length];
         for (int i = 0; i < names.length; i++) {
@@ -547,6 +568,9 @@ public class MainActivity extends Activity {
             @Override public void onTxSamples(float[] samples) {
                 if (scope != null) scope.pushSamples(samples, AudioScopeView.Mode.TX);
             }
+            @Override public void onLevels(AudioLevels.Stats stats, boolean tx) {
+                if (scope != null) scope.setLevelAlert(stats, tx);
+            }
         });
         return root;
     }
@@ -558,7 +582,7 @@ public class MainActivity extends Activity {
     private void showTab(int tab) {
         currentTab = tab;
         for (int i = 0; i < tabButtons.length; i++) {
-            tabButtons[i].setTextColor(i == tab ? BANANA : MUTED);
+            tabButtons[i].setTextColor(i == tab ? GREEN2 : MUTED);
         }
         content.removeAllViews();
         switch (tab) {
@@ -604,14 +628,14 @@ public class MainActivity extends Activity {
                 ? "Message to all stations…" : "Message to " + currentChat + "…");
         composer.setTextColor(TEXT);
         composer.setHintTextColor(MUTED);
-        composer.setBackground(rounded(SURFACE2, dp(20)));
+        composer.setBackground(rounded(TILE, dp(20), LINE));
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composerRow.addView(composer, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button send = new Button(this);
         send.setText("Send");
-        send.setTextColor(BG);
-        send.setBackground(rounded(BANANA, dp(20)));
+        send.setTextColor(PRIMARY_TEXT);
+        send.setBackground(rounded(GREEN, dp(20)));
         send.setOnClickListener(v -> {
             String text = composer.getText().toString().trim();
             if (text.isEmpty()) return;
@@ -663,11 +687,12 @@ public class MainActivity extends Activity {
         for (Msg m : list) {
             LinearLayout bubble = new LinearLayout(this);
             bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setBackground(rounded(m.mine ? ACCENT : SURFACE2, dp(14)));
+            bubble.setBackground(m.mine ? rounded(SECONDARY, dp(14), SECONDARY_BORDER)
+                    : rounded(TILE, dp(14), LINE));
             bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
             String head = (m.mine ? "You" : m.from) + " · " + fmt.format(new Date(m.at))
                     + (m.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", m.snr) + " dB" : "");
-            TextView headView = text(head, 12, m.mine ? MUTED : BANANA);
+            TextView headView = text(head, 12, m.mine ? MUTED : GREEN2);
             TextView bodyView = text(m.text, 16, TEXT);
             TextView statusView = text(m.status == null ? "" : m.status, 11, MUTED);
             bubble.addView(headView);
@@ -676,7 +701,7 @@ public class MainActivity extends Activity {
             if (!m.mine) {
                 String distance = distanceLabel(Distance.parse(m.text));
                 if (!distance.isEmpty()) {
-                    bubble.addView(text("📍 " + distance, 12, BANANA));
+                    bubble.addView(text("📍 " + distance, 12, AMBER));
                 }
             }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -771,7 +796,7 @@ public class MainActivity extends Activity {
         EditText callInput = new EditText(this);
         callInput.setText(callsign);
         callInput.setTextColor(TEXT);
-        callInput.setBackground(rounded(SURFACE2, dp(10)));
+        callInput.setBackground(rounded(TILE, dp(10), LINE));
         callInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         page.addView(callInput);
         Button saveCall = actionButton("Save callsign");
@@ -789,7 +814,7 @@ public class MainActivity extends Activity {
         EditText gridInput = new EditText(this);
         gridInput.setText(grid);
         gridInput.setTextColor(TEXT);
-        gridInput.setBackground(rounded(SURFACE2, dp(10)));
+        gridInput.setBackground(rounded(TILE, dp(10), LINE));
         gridInput.setPadding(dp(12), dp(10), dp(12), dp(10));
         page.addView(gridInput);
         Button saveGrid = actionButton("Save grid");
@@ -827,7 +852,7 @@ public class MainActivity extends Activity {
             locationRow.addView(b);
         }
         page.addView(locationRow);
-        locationStatusView = text(locationStatus(), 13, BANANA);
+        locationStatusView = text(locationStatus(), 13, AMBER);
         locationStatusView.setPadding(0, dp(6), 0, 0);
         page.addView(locationStatusView);
 
@@ -871,6 +896,9 @@ public class MainActivity extends Activity {
         });
         page.addView(rxToggle);
 
+        page.addView(sectionTitle("Audio debug"));
+        page.addView(buildAudioDebugPanel());
+
         page.addView(sectionTitle("PSK Reporter"));
         page.addView(text("Report heard JL1 stations to pskreporter.info "
                 + "(mode JL1), like JungleLink Studio does. The app only hears "
@@ -899,7 +927,7 @@ public class MainActivity extends Activity {
             bandRow.addView(b);
         }
         page.addView(bandRow);
-        pskStatusView = text("Status: " + psk.lastStatus(), 13, BANANA);
+        pskStatusView = text("Status: " + psk.lastStatus(), 13, AMBER);
         pskStatusView.setPadding(0, dp(6), 0, 0);
         page.addView(pskStatusView);
         page.addView(text("Reports are batched and sent at most once every five "
@@ -931,7 +959,7 @@ public class MainActivity extends Activity {
         refreshBtDevices();
         btLogView = text(joinLog(), 12, MUTED);
         btLogView.setTypeface(Typeface.MONOSPACE);
-        btLogView.setBackground(rounded(SURFACE, dp(10)));
+        btLogView.setBackground(rounded(TILE, dp(10), LINE));
         btLogView.setPadding(dp(10), dp(8), dp(10), dp(8));
         page.addView(btLogView);
 
@@ -946,11 +974,179 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.2 — a pure audio tool: phone "
+        page.addView(text("DX Jungle JL1 Chat v0.2.4 — a pure audio tool: phone "
                 + "microphone and speaker next to any radio. Audio scope for RX "
                 + "and TX, PSK Reporter reporting, Quick Send templates and "
-                + "directed chats with ACK.", 14, MUTED));
+                + "directed chats with ACK, raw-audio capture and an audio "
+                + "debug panel with clipping alert.", 14, MUTED));
         return scroll;
+    }
+
+    // -------------------------------------------------------- audio debug
+    /**
+     * Raw-audio settings + live debug panel (v0.2.4). Field test: a
+     * tablet heard us fine (PSK Reporter) but could not decode our
+     * audio back — suspects are Android AGC / noise suppression / echo
+     * cancellation and a clipped tablet microphone. This panel makes
+     * all of that visible and copyable for test friends.
+     */
+    private View buildAudioDebugPanel() {
+        LinearLayout panel = card();
+        panel.addView(text("Capture source — Auto uses raw UNPROCESSED audio "
+                + "when this device supports it (no AGC, noise suppression "
+                + "or echo cancellation in the way). Changing it restarts RX.",
+                14, MUTED));
+        LinearLayout sourceRow1 = new LinearLayout(this);
+        LinearLayout sourceRow2 = new LinearLayout(this);
+        AudioEngine.SourceChoice[] choices = AudioEngine.SourceChoice.values();
+        for (int i = 0; i < choices.length; i++) {
+            final AudioEngine.SourceChoice choice = choices[i];
+            Button b = chip(choice.label, choice == audioSource);
+            b.setOnClickListener(v -> {
+                audioSource = choice;
+                prefs.edit().putInt("audioSource", choice.ordinal()).apply();
+                audio.setSourceChoice(choice);
+                if (rxOn) {
+                    audio.stopRx();
+                    rxOn = false;
+                    startRx();
+                }
+                showTab(3);
+            });
+            (i < 2 ? sourceRow1 : sourceRow2).addView(b);
+        }
+        panel.addView(sourceRow1);
+        panel.addView(sourceRow2);
+
+        final TextView trimLabel = text(rxTrimLabel(), 13, MUTED);
+        trimLabel.setPadding(0, dp(8), 0, 0);
+        panel.addView(trimLabel);
+        SeekBar trim = new SeekBar(this);
+        trim.setMax(36); // -24..+12 dB
+        trim.setProgress(rxTrimDb + 24);
+        trim.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
+                rxTrimDb = p - 24;
+                prefs.edit().putInt("rxTrimDb", rxTrimDb).apply();
+                audio.setTrimDb(rxTrimDb);
+                trimLabel.setText(rxTrimLabel());
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        panel.addView(trim);
+        panel.addView(text("Trim is digital, applied before the decoder; the "
+                + "scope shows the trimmed signal. Clipping detection stays "
+                + "on the raw microphone audio: if the scope says CLIPPING, "
+                + "turn the radio volume down or move the phone further "
+                + "away — digital trim cannot undo an overloaded microphone.",
+                13, MUTED));
+
+        audioDebugView = text(audioDebugText(), 13, TEXT);
+        audioDebugView.setTypeface(Typeface.MONOSPACE);
+        audioDebugView.setBackground(rounded(TILE, dp(10), LINE));
+        audioDebugView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams debugLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        debugLp.topMargin = dp(8);
+        audioDebugView.setLayoutParams(debugLp);
+        panel.addView(audioDebugView);
+
+        Button resetClips = actionButton("Reset clipping counter");
+        resetClips.setOnClickListener(v -> {
+            audio.resetClipCounter();
+            refreshAudioDebug();
+        });
+        panel.addView(resetClips);
+        Button copyReport = actionButton("Copy debug report");
+        copyReport.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "JL1 Chat audio debug", audioDebugReport()));
+                toast("Debug report copied — paste it to DX Jungle");
+            }
+        });
+        panel.addView(copyReport);
+        startAudioDebugLoop();
+        return panel;
+    }
+
+    private String rxTrimLabel() {
+        return "RX input trim: " + (rxTrimDb > 0 ? "+" : "") + rxTrimDb
+                + " dB (0 = untouched)";
+    }
+
+    /** Live debug text, refreshed ~4x/s while Settings is open. */
+    private String audioDebugText() {
+        AudioLevels.Stats st = audio.getLatestStats();
+        StringBuilder sb = new StringBuilder();
+        sb.append("RX: ").append(rxOn ? "on" : "off")
+          .append(" · ").append(AudioEngine.RECORD_RATE).append(" Hz\n");
+        sb.append("Source setting: ").append(audioSource.label).append("\n");
+        sb.append("Source in use: ").append(audio.getActualSourceLabel())
+          .append("\n");
+        sb.append("UNPROCESSED supported: ")
+          .append(audio.isUnprocessedSupported() ? "yes" : "no").append("\n");
+        if (!audio.getFallbackNote().isEmpty()) {
+            sb.append("Fallback: ").append(audio.getFallbackNote()).append("\n");
+        }
+        sb.append("Echo canceller (AEC): ").append(audio.getAecStatus()).append("\n");
+        sb.append("Noise suppressor: ").append(audio.getNsStatus()).append("\n");
+        sb.append("Auto gain (AGC): ").append(audio.getAgcStatus()).append("\n");
+        sb.append("RX trim: ").append(rxTrimDb).append(" dB\n");
+        if (st == null) {
+            sb.append("Peak/RMS: no audio yet");
+        } else {
+            sb.append(String.format(Locale.US,
+                    "Peak %.1f dBFS · RMS %.1f dBFS · headroom %.1f dB\n",
+                    st.peakDbfs, st.rmsDbfs, st.headroomDb));
+            sb.append(String.format(Locale.US,
+                    "Clipping last 10 s: %d samples (%.2f%%)",
+                    audio.getClipCountLast10s(),
+                    audio.getClipPercentLast10s()));
+            if (st.alert() == AudioLevels.Alert.CLIPPING) {
+                sb.append("\n\u26a0 CLIPPING — TOO LOUD / TE HARD");
+            } else if (st.alert() == AudioLevels.Alert.HOT) {
+                sb.append("\n\u26a0 HOT — near clipping");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String audioDebugReport() {
+        return "JL1 Chat audio debug report\n"
+                + "App: v0.2.4 (test build)\n"
+                + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
+                + "Android: " + Build.VERSION.RELEASE
+                + " (API " + Build.VERSION.SDK_INT + ")\n"
+                + "Callsign: " + callsign + "\n"
+                + "Modem speed: " + SPEED_NAMES[speed]
+                + " · TX level: " + txLevel + "%\n"
+                + audioDebugText() + "\n"
+                + "DX Jungle — dxjungle.nl";
+    }
+
+    private void refreshAudioDebug() {
+        if (audioDebugView != null) audioDebugView.setText(audioDebugText());
+    }
+
+    private void startAudioDebugLoop() {
+        if (audioDebugLoopRunning) return;
+        audioDebugLoopRunning = true;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (currentTab != 3 || audioDebugView == null
+                        || !audioDebugView.isAttachedToWindow()) {
+                    audioDebugLoopRunning = false;
+                    return;
+                }
+                refreshAudioDebug();
+                ui.postDelayed(this, 250);
+            }
+        }, 250);
     }
 
     private String joinLog() {
@@ -992,7 +1188,7 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** DX Jungle wordmark: "DX" bright green, "JUNGLE" white, suffix banana. */
+    /** DX Jungle wordmark: "DX" Monkey Talkie green, "JUNGLE" white, suffix bright green. */
     static CharSequence wordmark(String suffix) {
         String text = "DX JUNGLE" + suffix;
         SpannableString span = new SpannableString(text);
@@ -1001,7 +1197,7 @@ public class MainActivity extends Activity {
         span.setSpan(new ForegroundColorSpan(WHITE), 3, 9,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (!suffix.isEmpty()) {
-            span.setSpan(new ForegroundColorSpan(BANANA), 9, text.length(),
+            span.setSpan(new ForegroundColorSpan(GREEN2), 9, text.length(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return span;
@@ -1040,7 +1236,7 @@ public class MainActivity extends Activity {
         mark.setTypeface(Typeface.DEFAULT_BOLD);
         mark.setGravity(Gravity.CENTER);
         column.addView(mark);
-        TextView jl1 = text("JL1 Chat", 22, BANANA);
+        TextView jl1 = text("JL1 Chat", 22, GREEN2);
         jl1.setTypeface(Typeface.DEFAULT_BOLD);
         jl1.setGravity(Gravity.CENTER);
         column.addView(jl1);
@@ -1066,7 +1262,7 @@ public class MainActivity extends Activity {
     private LinearLayout card() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setBackground(rounded(SURFACE2, dp(12)));
+        row.setBackground(rounded(PANEL, dp(12), LINE));
         row.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1076,7 +1272,7 @@ public class MainActivity extends Activity {
     }
 
     private TextView sectionTitle(String s) {
-        TextView t = text(s, 18, BANANA);
+        TextView t = text(s, 18, GREEN);
         t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setPadding(0, dp(14), 0, dp(6));
         return t;
@@ -1088,7 +1284,7 @@ public class MainActivity extends Activity {
         b.setTextColor(TEXT);
         b.setTextSize(15);
         b.setAllCaps(false);
-        b.setBackground(rounded(SURFACE2, dp(12)));
+        b.setBackground(rounded(SECONDARY, dp(12), SECONDARY_BORDER));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(8);
@@ -1101,8 +1297,9 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setTextSize(13);
         b.setAllCaps(false);
-        b.setTextColor(selected ? BG : TEXT);
-        b.setBackground(rounded(selected ? BANANA : SURFACE2, dp(18)));
+        b.setTextColor(selected ? PRIMARY_TEXT : TEXT);
+        b.setBackground(selected ? rounded(GREEN, dp(18))
+                : rounded(SECONDARY, dp(18), SECONDARY_BORDER));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.rightMargin = dp(8);
@@ -1123,6 +1320,18 @@ public class MainActivity extends Activity {
         d.setColor(color);
         d.setCornerRadius(radius);
         return d;
+    }
+
+    private GradientDrawable rounded(int color, int radius, int strokeColor) {
+        GradientDrawable d = rounded(color, radius);
+        d.setStroke(Math.max(1, dp(1)), strokeColor);
+        return d;
+    }
+
+    /** Vertical wash like the flasher page: lighter jungle green on top. */
+    private GradientDrawable gradient(int top, int bottom) {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{top, bottom});
     }
 
     private int dp(int v) {

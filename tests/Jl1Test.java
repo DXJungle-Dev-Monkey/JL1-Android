@@ -6,6 +6,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
 //     app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
 //     app/src/main/java/nl/dxjungle/jl1/Distance.java \
+//     app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -19,6 +20,7 @@
 // on-air measurements. Exit code is non-zero when any test fails.
 import java.io.File;
 import nl.dxjungle.jl1.PskReporter;
+import nl.dxjungle.jl1.AudioLevels;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -926,6 +928,101 @@ public class Jl1Test {
                 gridLabel.startsWith("\u2248"), gridLabel);
     }
 
+
+    // ------------------------------------------------------ audio levels
+    private static void audioLevelsTests() {
+        System.out.println("\n== Audio levels / clipping (v0.2.4) ==");
+        // Silence: floor levels, no clipping, full headroom.
+        AudioLevels.Stats silence = AudioLevels.analyze(new short[4800], 4800);
+        check("silence peak is floor", silence.peakDbfs == AudioLevels.SILENCE_DBFS,
+                "" + silence.peakDbfs);
+        check("silence rms is floor", silence.rmsDbfs == AudioLevels.SILENCE_DBFS, "");
+        check("silence has no clipping", silence.clipCount == 0
+                && silence.alert() == AudioLevels.Alert.NONE, "");
+        check("silence headroom is max", silence.headroomDb == 120.0, "");
+
+        // Sine at -6 dBFS peak: RMS is peak - 3.01 dB, alert HOT.
+        short[] sine = new short[48000];
+        double amp = Math.pow(10, -6.0 / 20.0);
+        for (int i = 0; i < sine.length; i++) {
+            sine[i] = (short) Math.round(amp * 32767
+                    * Math.sin(2 * Math.PI * 1000 * i / 48000.0));
+        }
+        AudioLevels.Stats s6 = AudioLevels.analyze(sine, sine.length);
+        check("-6 dB sine peak", Math.abs(s6.peakDbfs - (-6.0)) < 0.1,
+                "" + s6.peakDbfs);
+        check("-6 dB sine rms = peak - 3 dB",
+                Math.abs(s6.rmsDbfs - (-9.01)) < 0.15, "" + s6.rmsDbfs);
+        check("-6 dB sine headroom 6 dB", Math.abs(s6.headroomDb - 6.0) < 0.1, "");
+        check("-6 dB sine has no clipping", s6.clipCount == 0, "");
+        check("-6 dB peak is HOT", AudioLevels.alert(-6.0, 0) == AudioLevels.Alert.HOT
+                && AudioLevels.alert(-6.1, 0) == AudioLevels.Alert.NONE, "");
+        check("-20 dB peak is fine",
+                AudioLevels.alert(-20, 0) == AudioLevels.Alert.NONE, "");
+        check("-0.5 dB peak is CLIPPING even without flat samples",
+                AudioLevels.alert(-0.5, 0) == AudioLevels.Alert.CLIPPING, "");
+
+        // Clipping samples at both rails are counted, percent computed.
+        short[] clipped = new short[1000];
+        for (int i = 0; i < 10; i++) clipped[i] = 32767;
+        for (int i = 10; i < 15; i++) clipped[i] = -32768;
+        clipped[15] = 32734; // near full scale: counts
+        clipped[16] = 30000; // loud but not clipping
+        AudioLevels.Stats clip = AudioLevels.analyze(clipped, clipped.length);
+        check("clipping samples counted", clip.clipCount == 16, "" + clip.clipCount);
+        check("clipping percent", Math.abs(clip.clipPercent - 1.6) < 1e-9,
+                "" + clip.clipPercent);
+        check("clipped peak near 0 dBFS", clip.peakDbfs > -0.01, "" + clip.peakDbfs);
+        check("clipping alert", clip.alert() == AudioLevels.Alert.CLIPPING, "");
+
+        // Constant half-scale signal: peak = RMS = -6.02 dBFS.
+        short[] half = new short[4800];
+        Arrays.fill(half, (short) 16384);
+        AudioLevels.Stats h = AudioLevels.analyze(half, half.length);
+        check("half-scale peak -6.02 dBFS", Math.abs(h.peakDbfs + 6.02) < 0.01,
+                "" + h.peakDbfs);
+        check("half-scale rms equals peak", Math.abs(h.rmsDbfs - h.peakDbfs) < 0.01,
+                "" + h.rmsDbfs);
+
+        // Float path (TX scope): full-scale float clips, -12 dB does not.
+        float[] txHot = {0.5f, 1.0f, -1.0f, 0.25f};
+        check("float full-scale clips",
+                AudioLevels.analyze(txHot, txHot.length).clipCount == 2, "");
+        float[] txOk = new float[480];
+        for (int i = 0; i < txOk.length; i++) {
+            txOk[i] = (float) (0.25 * Math.sin(2 * Math.PI * i / 48.0));
+        }
+        AudioLevels.Stats tx = AudioLevels.analyze(txOk, txOk.length);
+        check("-12 dB float peak", Math.abs(tx.peakDbfs + 12.04) < 0.1,
+                "" + tx.peakDbfs);
+        check("-12 dB float no alert", tx.alert() == AudioLevels.Alert.NONE, "");
+
+        // Trim gain conversions.
+        check("0 dB trim is unity", AudioLevels.gainForDb(0) == 1.0, "");
+        check("-12 dB trim gain", Math.abs(AudioLevels.gainForDb(-12) - 0.2512) < 0.001,
+                "" + AudioLevels.gainForDb(-12));
+        check("+12 dB trim gain", Math.abs(AudioLevels.gainForDb(12) - 3.981) < 0.01,
+                "" + AudioLevels.gainForDb(12));
+        check("-24 dB trim gain", Math.abs(AudioLevels.gainForDb(-24) - 0.0631) < 0.001,
+                "" + AudioLevels.gainForDb(-24));
+
+        // Rolling 10 s clipping window.
+        AudioLevels.ClipWindow window = new AudioLevels.ClipWindow();
+        window.add(1_000, 5, 4800);
+        window.add(1_100, 7, 4800);
+        check("clip window sums recent", window.clipCountLast10s(1_200) == 12, "");
+        check("clip window percent",
+                Math.abs(window.clipPercentLast10s(1_200) - 0.125) < 1e-9,
+                "" + window.clipPercentLast10s(1_200));
+        check("clip window expires after 10 s",
+                window.clipCountLast10s(11_200) == 0, "");
+        window.add(20_000, 3, 4800);
+        check("clip window after expiry only new",
+                window.clipCountLast10s(20_100) == 3, "");
+        window.reset();
+        check("clip window reset", window.clipCountLast10s(20_100) == 0, "");
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -935,6 +1032,7 @@ public class Jl1Test {
         pskReporterTests();
         sendLocationTests();
         distanceTests();
+        audioLevelsTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk"><strong>⬇ Download JL1 Chat v0.2.2 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk"><strong>⬇ Download JL1 Chat v0.2.4 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,14 +20,15 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 594 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 606 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
 
 **JL1 Chat** is a simple, MeshCore-style chat client for **JungleLink JL1**,
-the DX Jungle radio data protocol — in DX Jungle colours (jungle green,
-banana yellow, and our ape on the startup screen). It runs the exact same
+the DX Jungle radio data protocol — in Monkey Talkie colours (dark jungle
+green, bright green, amber accents, and our ape on the startup screen),
+the same palette as the Monkey Talkie web flasher and download page. It runs the exact same
 modem and protocol as [JungleLink Studio](https://dxjungle.nl) on
 dxjungle.nl and the JL1 background decoder in the
 [Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
@@ -45,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)
+- **Direct APK:** [JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -54,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.2 release APK:
+SHA-256 of the v0.2.4 release APK:
 
 ```
-992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb
+df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8
 ```
 
 ## Screenshots
@@ -71,7 +72,7 @@ SHA-256 of the v0.2.2 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope decoding `CQ 19PD01 JO31BG`.
 
-## Features (v0.2.2)
+## Features (v0.2.4)
 
 - **Chats** — broadcast channel plus directed chats per callsign, chat
   bubbles with sender, time, SNR and ACK status (sent / ACK received /
@@ -86,6 +87,14 @@ audio scope decoding `CQ 19PD01 JO31BG`.
   strip and level meter, always visible for RX and TX audio, so you can
   *see* the analogue audio arriving at / leaving the phone. Fed from the
   existing capture/playback paths; it never opens the microphone itself.
+  A red **CLIPPING — TOO LOUD** border/banner (amber HOT from -6 dBFS)
+  warns the moment the microphone or TX level overloads.
+- **Raw audio + debug** — capture source Auto/Unprocessed/Voice
+  recognition/Microphone (Auto prefers raw UNPROCESSED audio, no AGC /
+  noise suppression / echo cancellation), RX input trim -24..+12 dB, and
+  an Audio debug panel in Settings with live peak/RMS/headroom,
+  clipping counter, effect status and a copyable debug report for
+  testers.
 - **Distance & bearing** — a received message that carries a grid (or GPS
   coordinates) shows how far that station is from you, with bearing
   (📍 ≈114 km · SE), in the chat and in Stations. Measured from your phone
@@ -120,8 +129,10 @@ The phone microphone and speaker couple to an old handheld radio:
 
 1. Radio on **434.750 FM**, squelch open if possible, volume moderate.
 2. Phone near the radio speaker: the app listens continuously and decodes
-   JL1 (echo cancellation / noise suppression / AGC are switched off —
-   they destroy data audio).
+   JL1 from raw audio (UNPROCESSED capture where supported; echo
+   cancellation / noise suppression / AGC are switched off and kept off —
+   they destroy data audio). If the scope flashes CLIPPING, turn the
+   radio volume down or move the phone further away.
 3. To send, the app shows a "hold PTT" prompt, then plays the modulated
    audio through the phone speaker into the radio microphone.
 4. Start with **Robust** speed and a modest TX level — FM limiters
@@ -181,7 +192,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.2 (versionCode 5).
+target SDK 34, version 0.2.4 (versionCode 7).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -191,7 +202,8 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
   app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
   app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
-  app/src/main/java/nl/dxjungle/jl1/Distance.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/Distance.java \
+  app/src/main/java/nl/dxjungle/jl1/AudioLevels.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 

@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 594 KB)
+- About 1 MB of free space (the app is 606 KB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)**
+**[JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.2 is
-`992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.4 is
+`df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.2.apk`.
+  `JL1Chat-v0.2.4.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -143,7 +143,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.2.apk` and downloaded completely (594 KB) —
+really called `JL1Chat-v0.2.4.apk` and downloaded completely (606 KB) —
 download it again if it is smaller.
 
 **"App not installed"**
@@ -184,3 +184,23 @@ service. Your settings are saved.
 
 JL1 Chat is developed by **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌
+
+## Decoding well — what to watch
+
+JL1 is data hidden in audio, so clean audio is everything. Android voice
+processing (automatic volume/AGC, noise suppression, echo cancellation)
+destroys data audio; JL1 Chat switches it off and captures raw
+microphone audio. You can verify that in **Settings → Audio debug**
+(source Unprocessed/Auto, AEC/NS/AGC off, live peak/RMS).
+
+- **Radio volume not too loud:** keep the scope green. Red
+  **CLIPPING — TOO LOUD** border = turn the radio down or move the phone
+  further from the speaker. Amber HOT = close to the edge.
+- **Squelch open** if possible, so packet starts are not cut off.
+- **Phone close to the speaker, microphone uncovered** (watch the case),
+  reasonably quiet surroundings.
+- **Start on Robust**, TX level modest (FM limiters distort loud audio).
+- **Keep the app open** while receiving.
+- **Still not decoding?** Check Settings → Audio debug (peak/RMS,
+  clipping counter in the last 10 s), try RX trim down for a hot signal,
+  then tap **Copy debug report** and send it to DX Jungle.

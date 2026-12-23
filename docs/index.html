@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.2 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.4 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
-      ⬇ Download JL1 Chat v0.2.2
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk">
+      ⬇ Download JL1 Chat v0.2.4
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.2</strong></li>
+      <li>Version <strong>0.2.4</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>594 KB</strong></li>
+      <li>Size <strong>606 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -250,9 +250,14 @@
       <li><strong>⚡ Quick Send</strong>
         The 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME) with your callsign
         in front — the same ones as on the Monkey Talkie.</li>
-      <li><strong>📈 Audio scope</strong>
+      <li><strong>📈 Audio scope + clipping alert</strong>
         A professional FFT spectrum with waveform and level meter, for RX and TX.
-        See exactly what goes into and out of your phone.</li>
+        Too loud? The scope flashes a red <strong>CLIPPING — TOO LOUD</strong>
+        border, so you know to turn the radio down.</li>
+      <li><strong>🎙️ Raw audio + debug</strong>
+        The app captures raw microphone audio (no AGC, noise suppression or
+        echo cancellation mangling the data) and shows live peak/RMS and
+        clipping counts in Settings → Audio debug, with a copyable report.</li>
       <li><strong>📍 Distance &amp; bearing</strong>
         Messages carrying a grid or GPS position show how far away that
         station is, with compass bearing.</li>
@@ -278,13 +283,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.2.apk</code> (594 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.4.apk</code> (606 KB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.2.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.4.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -361,6 +366,41 @@
       one and your settings stay put. Do not uninstall the old version first.</p>
   </section>
 
+
+  <section class="panel" id="decoding">
+    <p class="eyebrow">Decoding well</p>
+    <h2>Decoding well — <span class="accent">what to watch</span></h2>
+    <p>JL1 is data hidden in audio, so clean audio is everything. Android
+      phones normally "help" with voice processing — automatic volume
+      (AGC), noise suppression and echo cancellation — which is great for
+      phone calls but <strong>destroys data audio</strong>: it pumps the
+      volume, eats quiet tones and smears the signal. JL1 Chat now switches
+      that processing off and captures <strong>raw microphone audio</strong>
+      (Settings → Audio debug shows the source and whether AEC/NS/AGC are
+      really off). The rest is in your hands:</p>
+    <ul class="features">
+      <li><strong>🔊 Radio volume: not too loud</strong>
+        Keep the scope green. Red <strong>CLIPPING — TOO LOUD</strong> border?
+        Turn the radio volume down or move the phone further from the
+        speaker. Amber HOT means you are close to the edge.</li>
+      <li><strong>📻 Squelch open</strong>
+        Open the squelch if you can, so the start of a packet is not cut off.</li>
+      <li><strong>📱 Close, not against it</strong>
+        Phone near the radio speaker, microphone uncovered (watch the phone
+        case), in a reasonably quiet spot.</li>
+      <li><strong>🐢 Start Robust, TX modest</strong>
+        Robust speed decodes best acoustically. Keep the TX level modest —
+        FM limiters distort loud data audio.</li>
+      <li><strong>👀 App open</strong>
+        Keep JL1 Chat open while receiving; there is no background service yet.</li>
+      <li><strong>🛠️ Still not decoding?</strong>
+        Open <strong>Settings → Audio debug</strong>: check peak/RMS and the
+        clipping counter, confirm the source is Unprocessed (Auto) and
+        AEC/NS/AGC are off, try RX trim down for a hot signal — then tap
+        <strong>Copy debug report</strong> and send it to DX Jungle.</li>
+    </ul>
+  </section>
+
   <section class="panel">
     <p class="eyebrow">Troubleshooting</p>
     <h2>Trouble<span class="accent">shooting</span></h2>
@@ -369,8 +409,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.2.apk</code>
-        and downloaded completely (594 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.4.apk</code>
+        and downloaded completely (606 KB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -455,18 +495,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
-      ⬇ Download JL1 Chat v0.2.2
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk">
+      ⬇ Download JL1 Chat v0.2.4
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.2</strong></li>
+      <li>Versie <strong>0.2.4</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>594 KB</strong></li>
+      <li>Grootte <strong>606 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -499,9 +539,14 @@
       <li><strong>⚡ Quick Send</strong>
         De 16 JL1-templates (01 CQ CQ CQ … 16 BEER TIME) met je callsign
         ervoor — dezelfde als op de Monkey Talkie.</li>
-      <li><strong>📈 Audio-scope</strong>
+      <li><strong>📈 Audio-scope + clipping-alert</strong>
         Professioneel FFT-spectrum met waveform en niveaumeter, voor RX én TX.
-        Je ziet precies wat er je telefoon in- en uitgaat.</li>
+        Te hard? De scope toont een rode <strong>CLIPPING — TE HARD</strong>-rand,
+        zodat je weet dat de porto zachter moet.</li>
+      <li><strong>🎙️ Raw audio + debug</strong>
+        De app pakt rauwe microfoonaudio op (geen AGC, ruis- of
+        echo-onderdrukking die de data sloopt) en toont live peak/RMS en
+        clipping-teller in Settings → Audio debug, met kopieerbaar rapport.</li>
       <li><strong>📍 Afstand &amp; richting</strong>
         Berichten met grid of GPS tonen hoe ver dat station van je is, met
         kompasrichting erbij.</li>
@@ -527,13 +572,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.2.apk</code> (594 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.4.apk</code> (606 KB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.2.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.4.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -612,6 +657,44 @@
       oude versie niet eerst.</p>
   </section>
 
+
+  <section class="panel" id="decoderen">
+    <p class="eyebrow">Goed decoderen</p>
+    <h2>Goed decoderen — <span class="accent">waar je op let</span></h2>
+    <p>JL1 is data verstopt in audio, dus schone audio is alles. Android-
+      telefoons "helpen" normaal met spraakbewerking — automatische
+      volumeregeling (AGC), ruisonderdrukking en echo-onderdrukking — prima
+      voor telefoongesprekken, maar het <strong>sloopt data-audio</strong>:
+      het pompt het volume, eet zachte tonen op en smeert het signaal uit.
+      JL1 Chat schakelt die bewerking nu uit en pakt <strong>rauwe
+      microfoonaudio</strong> op (Settings → Audio debug toont de bron en of
+      AEC/NS/AGC echt uit staan). De rest heb je zelf in de hand:</p>
+    <ul class="features">
+      <li><strong>🔊 Porto-volume: niet te hard</strong>
+        Houd de scope groen. Rode <strong>CLIPPING — TE HARD</strong>-rand?
+        Zet de porto zachter of leg de telefoon verder van de luidspreker.
+        Amber HOT betekent dat je dicht tegen de grens zit.</li>
+      <li><strong>📻 Squelch open</strong>
+        Zet de squelch open als dat kan, zodat het begin van een pakket
+        niet wordt afgekapt.</li>
+      <li><strong>📱 Dichtbij, niet ertegenaan</strong>
+        Telefoon bij de porto-luidspreker, microfoon vrij (let op het
+        hoesje), op een redelijk rustige plek.</li>
+      <li><strong>🐢 Begin Robust, TX bescheiden</strong>
+        Robust decodeert akoestisch het best. Houd het TX-niveau bescheiden —
+        FM-limiters vervormen hard data-audio.</li>
+      <li><strong>👀 App open laten staan</strong>
+        Houd JL1 Chat open tijdens ontvangst; er is nog geen
+        achtergrond-service.</li>
+      <li><strong>🛠️ Decodeert het nog niet?</strong>
+        Open <strong>Settings → Audio debug</strong>: kijk naar peak/RMS en de
+        clipping-teller, controleer dat de bron Unprocessed (Auto) is en
+        AEC/NS/AGC uit staan, probeer RX trim omlaag bij een heet signaal —
+        en tik daarna op <strong>Copy debug report</strong> en stuur het
+        door naar DX Jungle.</li>
+    </ul>
+  </section>
+
   <section class="panel">
     <p class="eyebrow">Problemen oplossen</p>
     <h2>Problemen <span class="accent">oplossen</span></h2>
@@ -620,8 +703,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.2.apk</code> heet en
-        volledig is gedownload (594 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.4.apk</code> heet en
+        volledig is gedownload (606 KB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>

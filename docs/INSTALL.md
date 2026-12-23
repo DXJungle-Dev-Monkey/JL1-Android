@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 594 KB)
+- ± 1 MB vrije ruimte (de app is 606 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.2.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk)**
+**[JL1Chat-v0.2.4.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.4.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.2 is
-`992261154c97241e6d0d08cd7e67ae3a150873330cb02b281c6842b56a60f2bb`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.4 is
+`df4802f9678edfa34476ac2251827833e4c3bb74aef5136e638e392f566ffec8`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.2.apk`.
+  `JL1Chat-v0.2.4.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -145,8 +145,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.2.apk` heet en volledig is gedownload
-(594 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.4.apk` heet en volledig is gedownload
+(606 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download
@@ -184,3 +184,25 @@ achtergrond-service. Instellingen blijven wel bewaard.
 
 JL1 Chat wordt ontwikkeld door **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌
+
+## Goed decoderen — waar je op let
+
+JL1 is data verstopt in audio, dus schone audio is alles. Android-
+spraakbewerking (automatische volumeregeling/AGC, ruisonderdrukking,
+echo-onderdrukking) sloopt data-audio; JL1 Chat schakelt die uit en pakt
+rauwe microfoonaudio op. In **Settings → Audio debug** controleer je dat
+(bron Unprocessed/Auto, AEC/NS/AGC uit, live peak/RMS).
+
+- **Porto-volume niet te hard:** houd de scope groen. Rode
+  **CLIPPING — TE HARD**-rand = porto zachter of telefoon verder van de
+  luidspreker. Amber HOT = dicht tegen de grens.
+- **Squelch open** als dat kan, zodat pakketbeginnen niet worden afgekapt.
+- **Telefoon dicht bij de luidspreker, microfoon vrij** (let op het
+  hoesje), redelijk rustige omgeving.
+- **Begin op Robust**, TX-niveau bescheiden (FM-limiters vervormen hard
+  audio).
+- **App open laten staan** tijdens ontvangst.
+- **Decodeert het nog niet?** Kijk in Settings → Audio debug (peak/RMS,
+  clipping-teller van de laatste 10 s), probeer RX trim omlaag bij een
+  heet signaal, en tik op **Copy debug report** om het rapport door te
+  sturen naar DX Jungle.

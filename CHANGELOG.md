@@ -3,6 +3,49 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.4 — 2026-12-23
+
+Field test (2026-12-23): a tablet station was heard fine by PD1TWO
+(PSK Reporter, 434.750 MHz, -7 dB) but the tablet could not decode the
+audio back. Suspects: Android AGC / noise suppression / echo
+cancellation, and an overloaded tablet microphone. This build makes
+the audio path raw and visible:
+
+- **Raw capture** — capture source setting in Settings: Auto (default,
+  UNPROCESSED where the device supports it), Unprocessed, Voice
+  recognition or Microphone, with automatic fallback and the fallback
+  shown in the debug panel. AEC/NS/AGC effect objects are now kept
+  alive and disabled for as long as RX runs (before, they were local
+  variables that could be released/GC'd, letting the effect return).
+- **Clipping alert** — the scope shows a red border and
+  "CLIPPING — TOO LOUD / TE HARD" banner (~2 s hold) when the raw
+  microphone peak reaches -1 dBFS or samples hit full scale; amber
+  "HOT" warning from -6 dBFS. TX audio is checked the same way.
+- **Audio debug panel** in Settings: live peak/RMS/headroom, clipping
+  samples in the last 10 s with reset, source in use, UNPROCESSED
+  support, AEC/NS/AGC status, sample rate, and a "Copy debug report"
+  button (app version, device, Android version, settings, levels) so
+  testers can paste it to DX Jungle.
+- **RX input trim** -24..+12 dB (default 0, persistent), applied
+  digitally before the decoder. Clipping detection stays on the raw
+  PCM: analogue overload still needs less radio volume / more distance.
+- **Monkey Talkie colours** (from the unpublished v0.2.3 test build) —
+  the app palette now uses the exact design tokens of the Monkey Talkie
+  web flasher, so app, download page and flasher are one uniform DX
+  Jungle family. The ape stays the face of the app.
+- No protocol changes. 146 JVM tests green.
+
+## v0.2.3 — test build only (never published; included in v0.2.4)
+
+- **Monkey Talkie colours** — the app palette now uses the exact design
+  tokens of the Monkey Talkie web flasher (`#101810` background, `#15251B`
+  panels, `#0E1A12` tiles, `#36533D` lines, `#80D94B`/`#9AF36B` greens,
+  `#E8BC60` amber accents, `#A5B7A5` muted text), so app, download page
+  and flasher are one uniform DX Jungle family. Banana yellow is gone;
+  amber is accent-only (TX scope, status). The ape stays the face of the
+  app. No behaviour changes.
+- 117 JVM tests green.
+
 ## v0.2.2 — 2026-12-23
 
 - **Distance & bearing on received messages** — a message carrying a grid

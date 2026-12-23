@@ -1,8 +1,10 @@
 package nl.dxjungle.jl1;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.AudioTrack;
 import android.media.MediaRecorder;
@@ -10,11 +12,24 @@ import android.media.audiofx.AcousticEchoCanceler;
 import android.media.audiofx.AutomaticGainControl;
 import android.media.audiofx.NoiseSuppressor;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Acoustic coupling: phone microphone/speaker next to a handheld radio.
  * RX records at 48 kHz and decimates to the JL1 modem rate of 12 kHz.
- * Echo cancellation, noise suppression and AGC are disabled where the
- * device exposes them: they mangle data audio.
+ *
+ * Raw audio first (v0.2.4, after a field test where a tablet could hear
+ * us on PSK Reporter but could not decode our audio): the capture
+ * source is selectable, Auto prefers UNPROCESSED (no AGC / noise
+ * suppression / echo cancellation in the HAL) where the device
+ * supports it, and the AEC/NS/AGC effect objects are kept alive and
+ * disabled for as long as RX runs. Previously they were local
+ * variables; once released/GC'd the effect could silently come back.
+ *
+ * Levels are analysed on the raw 48 kHz PCM before decimation and
+ * before the digital RX trim, so clipping at the microphone is seen
+ * (and counted) exactly as it arrives.
  */
 public class AudioEngine {
     public interface RxListener { void onSamples(float[] samples12k); }
@@ -23,9 +38,30 @@ public class AudioEngine {
     public interface ScopeListener {
         void onRxSamples(float[] samples12k);
         void onTxSamples(float[] samples12k);
+        /** Raw (pre-trim) RX levels / TX levels, for the clipping alert. */
+        void onLevels(AudioLevels.Stats stats, boolean tx);
     }
 
-    private static final int RECORD_RATE = 48000;
+    /** Capture source choice from Settings. */
+    public enum SourceChoice {
+        AUTO("Auto (raw if supported)"),
+        UNPROCESSED("Unprocessed (raw)"),
+        VOICE_RECOGNITION("Voice recognition"),
+        MICROPHONE("Microphone");
+
+        public final String label;
+        SourceChoice(String label) { this.label = label; }
+
+        public static SourceChoice fromOrdinal(int ordinal) {
+            SourceChoice[] values = values();
+            return ordinal >= 0 && ordinal < values.length
+                    ? values[ordinal] : AUTO;
+        }
+    }
+
+    public static final int RECORD_RATE = 48000;
+
+    private final Context context;
     private final RxListener listener;
     private volatile ScopeListener scopeListener;
     private volatile boolean running;
@@ -33,12 +69,114 @@ public class AudioEngine {
     private Thread rxThread;
     private AudioRecord record;
 
-    public AudioEngine(RxListener listener) { this.listener = listener; }
+    private volatile SourceChoice sourceChoice = SourceChoice.AUTO;
+    private volatile int trimDb;
+    private volatile int actualSource = -1;
+    private volatile String fallbackNote = "";
+    private volatile AudioLevels.Stats latestStats;
+    private final AudioLevels.ClipWindow clipWindow = new AudioLevels.ClipWindow();
+
+    // Effect objects MUST stay referenced while RX runs: releasing (or
+    // GC'ing) them can re-enable the effect in the audio HAL.
+    private AcousticEchoCanceler echoCanceler;
+    private NoiseSuppressor noiseSuppressor;
+    private AutomaticGainControl gainControl;
+    private volatile String aecStatus = "not started";
+    private volatile String nsStatus = "not started";
+    private volatile String agcStatus = "not started";
+
+    public AudioEngine(Context context, RxListener listener) {
+        this.context = context == null ? null : context.getApplicationContext();
+        this.listener = listener;
+    }
 
     public void setScopeListener(ScopeListener l) { scopeListener = l; }
 
     public boolean isRunning() { return running; }
     public boolean isTxActive() { return txActive; }
+    public SourceChoice getSourceChoice() { return sourceChoice; }
+    public void setSourceChoice(SourceChoice choice) {
+        sourceChoice = choice == null ? SourceChoice.AUTO : choice;
+    }
+    public int getTrimDb() { return trimDb; }
+    public void setTrimDb(int db) {
+        trimDb = Math.max(-24, Math.min(12, db));
+    }
+
+    /** True when the HAL advertises a truly unprocessed capture path. */
+    public boolean isUnprocessedSupported() {
+        if (context == null) return false;
+        try {
+            AudioManager am = (AudioManager) context
+                    .getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return false;
+            String value = am.getProperty(
+                    AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED);
+            return "true".equalsIgnoreCase(value);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public String getActualSourceLabel() {
+        return actualSource < 0 ? "not started" : sourceLabel(actualSource);
+    }
+
+    public String getFallbackNote() { return fallbackNote; }
+    public AudioLevels.Stats getLatestStats() { return latestStats; }
+    public int getClipCountLast10s() {
+        return clipWindow.clipCountLast10s(System.currentTimeMillis());
+    }
+    public double getClipPercentLast10s() {
+        return clipWindow.clipPercentLast10s(System.currentTimeMillis());
+    }
+    public void resetClipCounter() { clipWindow.reset(); }
+    public String getAecStatus() { return aecStatus; }
+    public String getNsStatus() { return nsStatus; }
+    public String getAgcStatus() { return agcStatus; }
+
+    static String sourceLabel(int source) {
+        switch (source) {
+            case MediaRecorder.AudioSource.UNPROCESSED:
+                return "UNPROCESSED (raw)";
+            case MediaRecorder.AudioSource.VOICE_RECOGNITION:
+                return "VOICE_RECOGNITION";
+            case MediaRecorder.AudioSource.MIC:
+                return "MIC";
+            case MediaRecorder.AudioSource.VOICE_COMMUNICATION:
+                return "VOICE_COMMUNICATION";
+            default:
+                return "source " + source;
+        }
+    }
+
+    /** Candidate sources in fallback order for the chosen setting. */
+    private List<Integer> candidateSources() {
+        List<Integer> out = new ArrayList<>();
+        boolean raw = isUnprocessedSupported();
+        switch (sourceChoice) {
+            case UNPROCESSED:
+                out.add(MediaRecorder.AudioSource.UNPROCESSED);
+                out.add(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+                out.add(MediaRecorder.AudioSource.MIC);
+                break;
+            case VOICE_RECOGNITION:
+                out.add(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+                out.add(MediaRecorder.AudioSource.MIC);
+                break;
+            case MICROPHONE:
+                out.add(MediaRecorder.AudioSource.MIC);
+                out.add(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+                break;
+            case AUTO:
+            default:
+                if (raw) out.add(MediaRecorder.AudioSource.UNPROCESSED);
+                out.add(MediaRecorder.AudioSource.VOICE_RECOGNITION);
+                out.add(MediaRecorder.AudioSource.MIC);
+                break;
+        }
+        return out;
+    }
 
     @SuppressLint("MissingPermission")
     public synchronized boolean startRx() {
@@ -46,52 +184,151 @@ public class AudioEngine {
         int minBuf = AudioRecord.getMinBufferSize(RECORD_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) return false;
-        record = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                RECORD_RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuf, RECORD_RATE));
-        if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-            record.release(); record = null; return false;
+        List<Integer> candidates = candidateSources();
+        StringBuilder notes = new StringBuilder();
+        for (int source : candidates) {
+            AudioRecord candidate = null;
+            try {
+                candidate = new AudioRecord(source, RECORD_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        Math.max(minBuf, RECORD_RATE));
+                if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                    notes.append(sourceLabel(source))
+                            .append(" failed to initialise; ");
+                    candidate.release();
+                    continue;
+                }
+                candidate.startRecording();
+                if (candidate.getRecordingState()
+                        != AudioRecord.RECORDSTATE_RECORDING) {
+                    notes.append(sourceLabel(source))
+                            .append(" did not start recording; ");
+                    candidate.release();
+                    continue;
+                }
+            } catch (Exception e) {
+                notes.append(sourceLabel(source)).append(" error: ")
+                        .append(e.getClass().getSimpleName()).append("; ");
+                if (candidate != null) {
+                    try { candidate.release(); } catch (Exception ignored) { }
+                }
+                continue;
+            }
+            record = candidate;
+            actualSource = source;
+            fallbackNote = notes.length() == 0 ? ""
+                    : notes + "fell back to " + sourceLabel(source);
+            disableEffects(record.getAudioSessionId());
+            running = true;
+            rxThread = new Thread(this::rxLoop, "jl1-rx");
+            rxThread.start();
+            return true;
         }
-        disableEffects(record.getAudioSessionId());
-        running = true;
-        record.startRecording();
-        rxThread = new Thread(() -> rxLoop(), "jl1-rx");
-        rxThread.start();
-        return true;
+        actualSource = -1;
+        fallbackNote = notes + "no capture source worked";
+        return false;
     }
 
     private void disableEffects(int sessionId) {
+        // Keep every created effect object in a field until stopRx():
+        // a released/GC'd effect object can let the HAL turn the
+        // processing back on, which is exactly what mangles JL1 audio.
         try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                AcousticEchoCanceler fx = AcousticEchoCanceler.create(sessionId);
-                if (fx != null) fx.setEnabled(false);
+            if (!AcousticEchoCanceler.isAvailable()) {
+                aecStatus = "not available on this device";
+            } else {
+                echoCanceler = AcousticEchoCanceler.create(sessionId);
+                if (echoCanceler == null) {
+                    aecStatus = "available, but create() returned null";
+                } else {
+                    echoCanceler.setEnabled(false);
+                    aecStatus = echoCanceler.getEnabled()
+                            ? "STILL ON (disable refused)" : "disabled";
+                }
             }
-            if (NoiseSuppressor.isAvailable()) {
-                NoiseSuppressor fx = NoiseSuppressor.create(sessionId);
-                if (fx != null) fx.setEnabled(false);
+        } catch (Exception e) {
+            aecStatus = "error: " + e.getClass().getSimpleName();
+        }
+        try {
+            if (!NoiseSuppressor.isAvailable()) {
+                nsStatus = "not available on this device";
+            } else {
+                noiseSuppressor = NoiseSuppressor.create(sessionId);
+                if (noiseSuppressor == null) {
+                    nsStatus = "available, but create() returned null";
+                } else {
+                    noiseSuppressor.setEnabled(false);
+                    nsStatus = noiseSuppressor.getEnabled()
+                            ? "STILL ON (disable refused)" : "disabled";
+                }
             }
-            if (AutomaticGainControl.isAvailable()) {
-                AutomaticGainControl fx = AutomaticGainControl.create(sessionId);
-                if (fx != null) fx.setEnabled(false);
+        } catch (Exception e) {
+            nsStatus = "error: " + e.getClass().getSimpleName();
+        }
+        try {
+            if (!AutomaticGainControl.isAvailable()) {
+                agcStatus = "not available on this device";
+            } else {
+                gainControl = AutomaticGainControl.create(sessionId);
+                if (gainControl == null) {
+                    agcStatus = "available, but create() returned null";
+                } else {
+                    gainControl.setEnabled(false);
+                    agcStatus = gainControl.getEnabled()
+                            ? "STILL ON (disable refused)" : "disabled";
+                }
             }
-        } catch (Exception ignored) { }
+        } catch (Exception e) {
+            agcStatus = "error: " + e.getClass().getSimpleName();
+        }
+    }
+
+    private void releaseEffects() {
+        if (echoCanceler != null) {
+            try { echoCanceler.release(); } catch (Exception ignored) { }
+            echoCanceler = null;
+        }
+        if (noiseSuppressor != null) {
+            try { noiseSuppressor.release(); } catch (Exception ignored) { }
+            noiseSuppressor = null;
+        }
+        if (gainControl != null) {
+            try { gainControl.release(); } catch (Exception ignored) { }
+            gainControl = null;
+        }
     }
 
     private void rxLoop() {
         short[] buf = new short[RECORD_RATE / 10]; // 100 ms
-        float[] carry = new float[0];
-        while (running) {
-            int n = record.read(buf, 0, buf.length);
+        AudioRecord rec = record;
+        while (running && rec != null) {
+            int n;
+            try {
+                n = rec.read(buf, 0, buf.length);
+            } catch (Exception e) {
+                break;
+            }
             if (n <= 0) continue;
             if (txActive) continue; // never decode our own speaker
-            // Decimate 48k -> 12k with a 4-tap moving average (cheap FIR).
+            // Raw level analysis BEFORE decimation and trim: this is
+            // where analogue clipping shows up.
+            AudioLevels.Stats stats = AudioLevels.analyze(buf, n);
+            latestStats = stats;
+            clipWindow.add(System.currentTimeMillis(),
+                    stats.clipCount, stats.sampleCount);
+            ScopeListener scope = scopeListener;
+            if (scope != null) scope.onLevels(stats, false);
+            // Decimate 48k -> 12k with a 4-tap moving average (cheap FIR),
+            // then apply the digital RX trim for decoder + scope.
+            float gain = (float) AudioLevels.gainForDb(trimDb);
             int outLen = n / 4;
             float[] out = new float[outLen];
             for (int i = 0; i < outLen; i++) {
                 int sum = buf[i * 4] + buf[i * 4 + 1] + buf[i * 4 + 2] + buf[i * 4 + 3];
-                out[i] = sum / (4f * 32768f);
+                float v = sum / (4f * 32768f) * gain;
+                out[i] = Math.max(-1f, Math.min(1f, v));
             }
-            ScopeListener scope = scopeListener;
             if (scope != null) scope.onRxSamples(out);
             listener.onSamples(out);
         }
@@ -104,13 +341,10 @@ public class AudioEngine {
             record.release();
             record = null;
         }
+        releaseEffects();
+        actualSource = -1;
     }
 
-    /**
-     * Play modulated 12 kHz samples through the speaker, upsampled to
-     * 48 kHz. Blocks until playback finished; call from a worker thread.
-     * level is 0..1.
-     */
     /** Feed the scope the TX waveform in real time while it plays. */
     private void startTxScopeFeed(final float[] samples12k, final float gain) {
         final ScopeListener scope = scopeListener;
@@ -122,11 +356,19 @@ public class AudioEngine {
                 float[] chunk = new float[len];
                 for (int i = 0; i < len; i++) chunk[i] = samples12k[off + i] * gain;
                 scope.onTxSamples(chunk);
+                // TX level check too: a TX level that clips here will
+                // also distort in the radio's FM limiter.
+                scope.onLevels(AudioLevels.analyze(chunk, len), true);
                 try { Thread.sleep(50); } catch (InterruptedException e) { return; }
             }
         }, "jl1-tx-scope").start();
     }
 
+    /**
+     * Play modulated 12 kHz samples through the speaker, upsampled to
+     * 48 kHz. Blocks until playback finished; call from a worker thread.
+     * level is 0..1.
+     */
     public void playTx(float[] samples12k, float level) {
         txActive = true;
         AudioTrack track = null;

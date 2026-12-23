@@ -37,6 +37,11 @@ public class AudioScopeView extends View {
     private volatile float peakLevelDb = DB_FLOOR;
     private long lastPeakAt;
     private boolean dirty = true;
+    // Clipping / hot alert with ~2 s hold, fed from raw pre-trim RX
+    // levels (AudioEngine) and from the scope samples themselves (TX).
+    private volatile long clippingUntil;
+    private volatile long hotUntil;
+    private volatile boolean alertTx;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -52,6 +57,32 @@ public class AudioScopeView extends View {
 
     public Mode getMode() { return mode; }
 
+    /**
+     * Level alert from the raw capture path (pre-trim RX) or the TX
+     * feed. CLIPPING holds a red border + banner for ~2 s so it cannot
+     * be missed; HOT (peak >= -6 dBFS, no clipping) warns in amber.
+     */
+    public void setLevelAlert(AudioLevels.Stats stats, boolean tx) {
+        if (stats == null) return;
+        long now = System.currentTimeMillis();
+        switch (stats.alert()) {
+            case CLIPPING:
+                clippingUntil = now + 2000;
+                alertTx = tx;
+                postInvalidate();
+                break;
+            case HOT:
+                if (now >= clippingUntil) {
+                    hotUntil = now + 2000;
+                    alertTx = tx;
+                    postInvalidate();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
     /** Feed 12 kHz samples from the RX capture or TX playback path. */
     public void pushSamples(float[] samples, Mode sampleMode) {
         if (samples == null || samples.length == 0) return;
@@ -66,6 +97,10 @@ public class AudioScopeView extends View {
                 waveform[i] = ring[(ringPos + i) % FFT_SIZE];
             }
         }
+        // The scope samples themselves can clip too (TX level too high,
+        // or RX trim pushed into digital clipping).
+        setLevelAlert(AudioLevels.analyze(samples, samples.length),
+                sampleMode == Mode.TX);
         computeSpectrum();
         float rms = 0f;
         for (float s : samples) rms += s * s;
@@ -149,15 +184,15 @@ public class AudioScopeView extends View {
         float specLeft = pad;
         float specRight = w - pad - meterW - 8 * density;
 
-        // Panel background: deep jungle green with a soft vertical wash.
+        // Panel background: Monkey Talkie gradient-top into tile green.
         paint.setShader(new LinearGradient(0, 0, 0, h,
-                Color.parseColor("#0B2E1F"), Color.parseColor("#04150D"),
+                Color.parseColor("#193B25"), Color.parseColor("#0E1A12"),
                 Shader.TileMode.CLAMP));
         canvas.drawRoundRect(new RectF(0, 0, w, h), 14 * density, 14 * density, paint);
         paint.setShader(null);
 
         boolean tx = mode == Mode.TX;
-        int accent = tx ? Color.parseColor("#FFD23F") : Color.parseColor("#3ECF7A");
+        int accent = tx ? Color.parseColor("#E8BC60") : Color.parseColor("#80D94B");
 
         // Header: mode + level readout.
         paint.setTextSize(12 * density);
@@ -166,7 +201,7 @@ public class AudioScopeView extends View {
         String modeLabel = mode == Mode.TX ? "● TX AUDIO" : mode == Mode.RX ? "● RX AUDIO" : "○ AUDIO";
         canvas.drawText(modeLabel, specLeft, pad + 11 * density, paint);
         paint.setFakeBoldText(false);
-        paint.setColor(Color.parseColor("#C8E6D5"));
+        paint.setColor(Color.parseColor("#A5B7A5"));
         String levelText = String.format(java.util.Locale.US, "%.0f dBFS", levelDb);
         float levelW = paint.measureText(levelText);
         canvas.drawText(levelText, specRight - levelW, pad + 11 * density, paint);
@@ -175,14 +210,14 @@ public class AudioScopeView extends View {
         paint.setTextSize(9 * density);
         for (int db = -80; db <= -20; db += 20) {
             float y = dbToY(db, specTop, specBottom);
-            paint.setColor(Color.argb(46, 200, 230, 213));
+            paint.setColor(Color.argb(46, 165, 183, 165));
             paint.setStrokeWidth(1f);
             canvas.drawLine(specLeft, y, specRight, y, paint);
-            paint.setColor(Color.argb(150, 200, 230, 213));
+            paint.setColor(Color.argb(150, 165, 183, 165));
             canvas.drawText(String.valueOf(db), specLeft + 2 * density, y - 2 * density, paint);
         }
 
-        // Spectrum: log-frequency bars, green -> banana gradient, peak hold.
+        // Spectrum: log-frequency bars, RX green / TX amber, peak hold.
         int bars = 72;
         float barW = (specRight - specLeft) / bars;
         for (int bar = 0; bar < bars; bar++) {
@@ -199,9 +234,9 @@ public class AudioScopeView extends View {
             float y = dbToY(db, specTop, specBottom);
             float frac = (db - DB_FLOOR) / (DB_CEIL - DB_FLOOR);
             paint.setShader(new LinearGradient(0, specBottom, 0, specTop,
-                    Color.parseColor("#14532D"),
-                    frac > 0.82f ? Color.parseColor("#FFD23F")
-                            : tx ? Color.parseColor("#E8B93C") : Color.parseColor("#3ECF7A"),
+                    Color.parseColor("#263A2B"),
+                    frac > 0.82f ? Color.parseColor("#E8BC60")
+                            : tx ? Color.parseColor("#E8BC60") : Color.parseColor("#9AF36B"),
                     Shader.TileMode.CLAMP));
             canvas.drawRoundRect(new RectF(x + 0.5f, y, x + barW - 0.5f, specBottom),
                     2 * density, 2 * density, paint);
@@ -214,7 +249,7 @@ public class AudioScopeView extends View {
 
         // Frequency axis labels (audio Hz, this is an audio tool).
         paint.setTextSize(9 * density);
-        paint.setColor(Color.argb(170, 200, 230, 213));
+        paint.setColor(Color.argb(170, 165, 183, 165));
         String[] freqLabels = {"100", "300", "1k", "3k", "6k Hz"};
         double[] freqValues = {100, 300, 1000, 3000, 6000};
         for (int i = 0; i < freqLabels.length; i++) {
@@ -229,7 +264,7 @@ public class AudioScopeView extends View {
         // Waveform strip.
         float waveTop = specBottom + labelH + 2 * density;
         float waveMid = waveTop + waveH / 2;
-        paint.setColor(Color.argb(40, 200, 230, 213));
+        paint.setColor(Color.argb(40, 165, 183, 165));
         canvas.drawLine(specLeft, waveMid, specRight, waveMid, paint);
         path.reset();
         int points = 240;
@@ -248,14 +283,15 @@ public class AudioScopeView extends View {
         // Level meter with peak marker.
         float meterLeft = specRight + 8 * density;
         float meterTop = specTop, meterBottom = waveTop + waveH;
-        paint.setColor(Color.argb(50, 200, 230, 213));
+        paint.setColor(Color.argb(50, 165, 183, 165));
         canvas.drawRoundRect(new RectF(meterLeft, meterTop, meterLeft + meterW, meterBottom),
                 4 * density, 4 * density, paint);
         float levelFrac = (levelDb - DB_FLOOR) / (0 - DB_FLOOR);
         float levelY = meterBottom - levelFrac * (meterBottom - meterTop);
         paint.setShader(new LinearGradient(0, meterBottom, 0, meterTop,
-                Color.parseColor("#2A6B4A"),
-                levelDb > -12 ? Color.parseColor("#FFD23F") : Color.parseColor("#3ECF7A"),
+                Color.parseColor("#36533D"),
+                levelDb > -12 ? Color.parseColor("#E8BC60")
+                        : tx ? Color.parseColor("#E8BC60") : Color.parseColor("#80D94B"),
                 Shader.TileMode.CLAMP));
         canvas.drawRoundRect(new RectF(meterLeft, levelY, meterLeft + meterW, meterBottom),
                 4 * density, 4 * density, paint);
@@ -265,11 +301,55 @@ public class AudioScopeView extends View {
         paint.setColor(Color.WHITE);
         canvas.drawRect(meterLeft, peakY - density, meterLeft + meterW, peakY, paint);
 
+        drawLevelAlert(canvas, w, h, density);
+
         // Keep peak decay animating briefly after audio stops.
         if (dirty) {
             dirty = false;
             postInvalidateDelayed(120);
         }
+    }
+
+    private void drawLevelAlert(Canvas canvas, float w, float h, float density) {
+        long now = System.currentTimeMillis();
+        boolean clipping = now < clippingUntil;
+        boolean hot = !clipping && now < hotUntil;
+        if (!clipping && !hot) return;
+        int color = clipping ? Color.parseColor("#FF4444")
+                : Color.parseColor("#E8BC60");
+        // Unmissable border around the whole scope.
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(3 * density);
+        paint.setColor(color);
+        float inset = 1.5f * density;
+        canvas.drawRoundRect(new RectF(inset, inset, w - inset, h - inset),
+                14 * density, 14 * density, paint);
+        paint.setStyle(Paint.Style.FILL);
+        // Banner with plain-language text, English + Dutch like the
+        // download page: test friends must understand it at a glance.
+        String text = clipping
+                ? (alertTx ? "\u26a0 CLIPPING \u2014 TX TOO LOUD / TE HARD"
+                           : "\u26a0 CLIPPING \u2014 TOO LOUD / TE HARD")
+                : "\u26a0 HOT \u2014 near clipping / bijna te hard";
+        paint.setTextSize(13 * density);
+        paint.setFakeBoldText(true);
+        float textW = paint.measureText(text);
+        float bannerW = Math.min(w - 16 * density, textW + 24 * density);
+        float bannerH = 26 * density;
+        float bannerX = (w - bannerW) / 2;
+        float bannerY = 8 * density;
+        paint.setColor(clipping ? Color.parseColor("#B71C1C")
+                : Color.parseColor("#4A3A10"));
+        canvas.drawRoundRect(new RectF(bannerX, bannerY,
+                        bannerX + bannerW, bannerY + bannerH),
+                8 * density, 8 * density, paint);
+        paint.setColor(Color.WHITE);
+        canvas.drawText(text, bannerX + (bannerW - textW) / 2,
+                bannerY + bannerH / 2 + 4.5f * density, paint);
+        paint.setFakeBoldText(false);
+        // Redraw when the hold expires so the alert clears itself.
+        long until = clipping ? clippingUntil : hotUntil;
+        postInvalidateDelayed(Math.max(50, until - now + 30));
     }
 
     private float dbToY(float db, float top, float bottom) {
