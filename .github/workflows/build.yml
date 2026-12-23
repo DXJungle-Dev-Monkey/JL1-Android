@@ -1,0 +1,62 @@
+name: Build
+
+# CI for JL1 Chat (DX Jungle — https://dxjungle.nl).
+#
+# Runs the JVM modem/protocol tests and builds an APK artifact.
+#
+# WARNING — signing: the APK built here is signed with a throwaway debug
+# key generated on the runner. It will NOT install as an update over the
+# official release APK (Android refuses updates signed with a different
+# key). Release APKs are signed with the maintainer's fixed release
+# keystore, which is never committed to this repository. For updates,
+# always use the APK from the Releases page.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK 34
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+
+      - name: JVM tests (modem / protocol / location)
+        run: |
+          mkdir -p /tmp/jl1test
+          javac -encoding UTF-8 -d /tmp/jl1test \
+            app/src/main/java/nl/dxjungle/jl1/Jl1Modem.java \
+            app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
+            app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
+            app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
+            app/src/main/java/nl/dxjungle/jl1/Distance.java \
+            tests/Jl1Test.java
+          java -cp /tmp/jl1test Jl1Test
+
+      - name: Build APK (debug-signed CI artifact, not a release)
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
+        run: bash scripts/build-apk.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JL1Chat-ci-debug-apk
+          path: build/JL1.apk
+          if-no-files-found: error
