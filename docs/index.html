@@ -11,7 +11,7 @@
 <meta property="og:title" content="JL1 Chat — download for Android · DX Jungle">
 <meta property="og:description" content="JungleLink JL1 radio chat from your phone. Compatible with JungleLink Studio and the Monkey Talkie 950 Pro. By DX Jungle — dxjungle.nl">
 <meta property="og:image" content="assets/aap.jpg">
-<meta name="theme-color" content="#071f15">
+<meta name="theme-color" content="#101810">
 <script>
   // Language: ?lang= wins, then saved choice, then browser language (nl -> Dutch), else English.
   (function(){
@@ -31,135 +31,181 @@
 </script>
 <style>
   :root{
-    --bg:#071f15; --surface:#0b2e1f; --surface2:#0e3a27; --line:#1d5c3d;
-    --text:#eaf7ee; --muted:#a9cbb4; --green:#2ee66b; --banana:#ffd23f;
-    --amber:#ffb020; --radius:16px;
+    color-scheme:dark;
+    --bg:#101810; --green:#80d94b; --green2:#9af36b; --muted:#a5b7a5;
+    --panel:#15251b; --line:#36533d; --amber:#e8bc60; --red:#ff7777;
   }
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
   body{
-    margin:0; background:var(--bg); color:var(--text);
-    font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    line-height:1.55; font-size:17px;
+    margin:0; color:#f4f7f2;
+    background:radial-gradient(ellipse at top,#193b25,var(--bg) 65%);
+    font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    min-height:100vh;
   }
-  a{color:var(--banana)}
-  .wrap{max-width:860px;margin:0 auto;padding:0 18px 56px}
+  a{color:var(--green)}
+  a:hover{color:var(--green2)}
+  main{max-width:860px;margin:0 auto;padding:28px 20px 48px}
+
+  /* Header, as in the Monkey Talkie web flasher */
+  .site-header{
+    display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;
+    border-bottom:1px solid var(--line);padding-bottom:18px;
+  }
+  .brand{font-size:24px;font-weight:900;letter-spacing:.03em;color:#fff;text-decoration:none}
+  .brand .dx{color:var(--green)} .brand .jungle{color:#fff}
+  .brand:hover{color:#fff}
+  .header-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .repo-link{font-weight:750;text-decoration:none}
+  .langbar{display:flex;gap:0}
+  .langbar a{
+    color:#eef5e9;background:#263a2b;border:1px solid #47644d;text-decoration:none;
+    font-weight:750;padding:7px 14px;font-size:14px;border-radius:9px;
+  }
+  .langbar a:first-child{border-radius:9px 0 0 9px}
+  .langbar a:last-child{border-radius:0 9px 9px 0;border-left:none}
+  .langbar a[aria-current="true"]{background:var(--green);color:#10200c;border-color:var(--green)}
+  html[data-lang="en"] .lang-nl{display:none}
+  html[data-lang="nl"] .lang-en{display:none}
 
   /* Hero */
-  .hero{text-align:center;padding:34px 0 8px}
+  .hero{text-align:center;padding:32px 0 18px}
   .hero img.ape{
-    width:min(520px,100%);height:auto;border-radius:20px;
-    border:2px solid var(--line); box-shadow:0 12px 40px rgba(0,0,0,.55);
+    width:200px;height:200px;object-fit:cover;object-position:center;
+    border-radius:16px;border:1px solid var(--line);
   }
-  .wordmark{font-size:clamp(2.2rem,8vw,3.6rem);font-weight:900;letter-spacing:.02em;margin:20px 0 0;line-height:1.05}
-  .wordmark .dx{color:var(--green)} .wordmark .jungle{color:#fff}
-  .appname{font-size:clamp(1.5rem,5.5vw,2.2rem);font-weight:800;color:var(--banana);margin:4px 0 0}
-  .tagline{color:var(--muted);margin:10px auto 0;max-width:620px}
-  .credits{margin:14px 0 0;font-size:1.05rem}
-  .credits a{font-weight:800;text-decoration:none;border-bottom:2px solid var(--green)}
+  .eyebrow,.tag{
+    color:var(--green);font-size:12px;letter-spacing:2px;text-transform:uppercase;
+    font-weight:800;margin:0 0 6px;
+  }
+  .hero .eyebrow{margin-top:20px}
+  h1{font-size:clamp(30px,6vw,48px);line-height:1.08;margin:0 0 10px;color:#fff}
+  .tagline{color:var(--muted);margin:0 auto;max-width:640px}
+  .credits{margin:14px 0 0}
+  .credits a{font-weight:800;text-decoration:none}
+  .credits a:hover{text-decoration:underline}
 
-  .download{
-    display:block;margin:26px auto 0;max-width:560px;text-align:center;
-    background:var(--banana);color:#1d1600;text-decoration:none;
-    font-size:1.3rem;font-weight:900;padding:18px 22px;border-radius:999px;
-    box-shadow:0 8px 28px rgba(255,210,63,.25);
+  /* Panels, as in the flasher */
+  .panel{
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;
+    padding:22px;margin:16px 0;
   }
-  .download:active{transform:translateY(1px)}
-  .download small{display:block;font-size:.85rem;font-weight:700;opacity:.75;margin-top:2px}
-  .meta{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:16px 0 0;padding:0;list-style:none}
-  .meta li{background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:5px 14px;font-size:.92rem;color:var(--muted)}
-  .meta li strong{color:var(--text)}
-  .sha{font-size:.78rem;color:var(--muted);word-break:break-all;text-align:center;margin:12px auto 0;max-width:640px}
-  .sha code{color:var(--text)}
-  .nodev{
-    margin:22px auto 0;max-width:640px;background:var(--surface2);
-    border:1px solid var(--green);border-radius:var(--radius);padding:14px 18px;text-align:center;
-  }
-  .nodev strong{color:var(--green)}
-
-  section{margin-top:44px}
-  h2{font-size:1.55rem;margin:0 0 14px;color:#fff}
+  h2{font-size:21px;line-height:1.25;margin:0 0 14px;color:#fff}
   h2 .accent{color:var(--green)}
-  h3{font-size:1.15rem;margin:26px 0 8px;color:var(--banana)}
+  h3{font-size:17px;margin:22px 0 8px;color:#fff}
   p{margin:10px 0}
   .muted{color:var(--muted)}
 
+  /* Download */
+  .download{
+    display:block;width:100%;text-align:center;text-decoration:none;
+    background:var(--green);color:#10200c;font-size:18px;font-weight:750;
+    padding:15px 16px;border-radius:9px;
+  }
+  .download:hover{background:var(--green2);color:#10200c}
+  .download small{display:block;font-size:13px;font-weight:700;opacity:.75;margin-top:2px}
+  .meta{
+    display:grid;grid-template-columns:1fr 1fr;gap:10px;
+    margin:16px 0 0;padding:0;list-style:none;
+  }
+  .meta li{
+    background:#0e1a12;border:1px solid #263d2c;border-radius:10px;
+    padding:10px 12px;color:var(--muted);font-size:12px;
+  }
+  .meta li strong{display:block;color:var(--green2);font-size:16px}
+  .meta li a{font-size:16px;font-weight:750}
+  .pill{
+    display:inline-block;border:1px solid var(--line);border-radius:999px;
+    padding:3px 12px;font-size:12px;color:var(--muted);
+  }
+  .pill.ok{color:var(--green2)}
+  .sha{
+    background:#0e1a12;border:1px solid #263d2c;border-radius:10px;
+    padding:10px 12px;font-size:12px;color:var(--muted);
+    word-break:break-all;margin:10px 0 0;
+  }
+  .sha code{color:var(--green2);background:none;border:none;padding:0}
+  .nodev,.warn{
+    border-left:3px solid var(--amber);background:#211e13;color:var(--amber);
+    border-radius:0 8px 8px 0;padding:12px 16px;margin:16px 0 0;
+  }
+  .nodev strong{color:var(--amber)}
+
   .shots{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}
   .shots figure{margin:0;text-align:center;max-width:250px}
-  .shots img{width:100%;height:auto;border-radius:18px;border:2px solid var(--line)}
-  .shots figcaption{color:var(--muted);font-size:.9rem;margin-top:8px}
+  .shots img{width:100%;height:auto;border-radius:16px;border:1px solid var(--line)}
+  .shots figcaption{color:var(--muted);font-size:14px;margin-top:8px}
 
-  .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;padding:0;list-style:none;margin:0}
-  .features li{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
-  .features strong{color:var(--banana);display:block;margin-bottom:4px}
+  .features{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;padding:0;list-style:none;margin:0}
+  .features li{background:#0e1a12;border:1px solid #263d2c;border-radius:10px;padding:14px 16px;color:var(--muted)}
+  .features strong{color:#fff;display:block;margin-bottom:4px}
 
   ol.steps{counter-reset:stap;list-style:none;padding:0;margin:0}
   ol.steps>li{
-    counter-increment:stap;position:relative;background:var(--surface);
-    border:1px solid var(--line);border-radius:var(--radius);
-    padding:18px 18px 18px 66px;margin-bottom:14px;
+    counter-increment:stap;position:relative;background:#0e1a12;
+    border:1px solid #263d2c;border-radius:10px;
+    padding:16px 16px 16px 62px;margin-bottom:12px;
   }
   ol.steps>li::before{
-    content:counter(stap);position:absolute;left:16px;top:16px;
-    width:36px;height:36px;border-radius:50%;background:var(--green);color:#04240f;
-    font-weight:900;font-size:1.15rem;display:flex;align-items:center;justify-content:center;
+    content:counter(stap);position:absolute;left:14px;top:14px;
+    width:34px;height:34px;border-radius:50%;background:var(--green);color:#10200c;
+    font-weight:900;font-size:17px;display:flex;align-items:center;justify-content:center;
   }
-  ol.steps h3{margin:2px 0 6px;color:#fff}
+  ol.steps h3{margin:2px 0 6px}
   ol.steps ul{margin:8px 0;padding-left:20px}
-  .warn{border-left:4px solid var(--amber);background:rgba(255,176,32,.08);padding:10px 14px;border-radius:0 10px 10px 0;margin:12px 0}
-  code{background:#04140c;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.92em}
+  .warn{margin:12px 0}
+  code{background:#0e1a12;border:1px solid #263d2c;border-radius:6px;padding:1px 6px;font-size:.92em;color:var(--green2)}
 
-  details{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:14px 18px;margin-bottom:10px}
-  summary{cursor:pointer;font-weight:800;color:#fff}
+  details{background:#0e1a12;border:1px solid #263d2c;border-radius:10px;padding:14px 16px;margin-bottom:10px}
+  summary{cursor:pointer;font-weight:750;color:#fff}
   details p{color:var(--muted)}
-  details p strong{color:var(--text)}
+  details p strong{color:#f4f7f2}
 
-  .family{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
+  .family{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
   .family a{
-    display:block;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
-    padding:16px 18px;text-decoration:none;color:var(--text);
+    display:block;background:#263a2b;border:1px solid #47644d;border-radius:9px;
+    padding:14px 16px;text-decoration:none;color:#eef5e9;
   }
+  .family a:hover{border-color:var(--green)}
   .family a strong{color:var(--green);display:block;margin-bottom:4px}
-  .family a span{color:var(--muted);font-size:.95rem}
+  .family a span{color:var(--muted);font-size:15px}
 
-  footer{margin-top:52px;border-top:1px solid var(--line);padding-top:22px;text-align:center;color:var(--muted)}
-  footer .big{font-size:1.15rem;color:var(--text)}
-  footer a{font-weight:800}
+  footer{text-align:center;color:var(--muted);font-size:14px;margin-top:32px}
+  footer .big{font-size:16px;color:#f4f7f2}
+  footer a{font-weight:750}
 
-  /* Language switcher */
-  .langbar{
-    position:sticky;top:0;z-index:10;display:flex;justify-content:center;gap:0;
-    padding:10px 18px;background:rgba(7,31,21,.92);backdrop-filter:blur(6px);
-    border-bottom:1px solid var(--line);
+  @media (max-width:560px){
+    main{padding:18px 12px 40px}
+    .panel{padding:18px 14px}
+    .meta{grid-template-columns:1fr}
+    .hero img.ape{width:180px;height:180px}
   }
-  .langbar a{
-    color:var(--muted);text-decoration:none;font-weight:800;padding:7px 20px;
-    border:1px solid var(--line);font-size:1rem;
-  }
-  .langbar a:first-child{border-radius:999px 0 0 999px}
-  .langbar a:last-child{border-radius:0 999px 999px 0;border-left:none}
-  .langbar a[aria-current="true"]{background:var(--banana);color:#1d1600;border-color:var(--banana)}
-  html[data-lang="en"] .lang-nl{display:none}
-  html[data-lang="nl"] .lang-en{display:none}
 </style>
 </head>
 <body>
-<nav class="langbar" aria-label="Language / Taal">
-  <a href="?lang=en" data-set-lang="en" hreflang="en">EN · English</a>
-  <a href="?lang=nl" data-set-lang="nl" hreflang="nl">NL · Nederlands</a>
-</nav>
-<div class="wrap">
+<main>
+<header class="site-header">
+  <a class="brand" href="https://dxjungle.nl"><span class="dx">DX</span> <span class="jungle">JUNGLE</span></a>
+  <div class="header-links">
+    <nav class="langbar" aria-label="Language / Taal">
+      <a href="?lang=en" data-set-lang="en" hreflang="en">EN · English</a>
+      <a href="?lang=nl" data-set-lang="nl" hreflang="nl">NL · Nederlands</a>
+    </nav>
+    <a class="repo-link" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android">GitHub repository</a>
+  </div>
+</header>
 <div class="lang-en" lang="en">
   <header class="hero">
     <img class="ape" src="assets/aap.jpg" alt="The DX Jungle ape wearing sunglasses and a DX JUNGLE cap, giving a thumbs up">
-    <p class="wordmark"><span class="dx">DX</span> <span class="jungle">JUNGLE</span></p>
-    <p class="appname">JL1 Chat</p>
+    <p class="eyebrow">JungleLink JL1 · Android</p>
+    <h1>JL1 Chat</h1>
     <p class="tagline">JungleLink JL1 radio chat from your phone. Your phone talks
       to your handheld radio acoustically — microphone and speaker next to it,
       no cables — and is compatible with JungleLink Studio and the
       Monkey Talkie 950 Pro.</p>
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
+    <div class="panel">
     <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
       ⬇ Download JL1 Chat v0.2.2
       <small>Android APK · install directly · free</small>
@@ -176,9 +222,11 @@
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
       step by step below.</p>
+    </div>
   </header>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Screenshots</p>
     <h2>What it <span class="accent">looks like</span></h2>
     <div class="shots">
       <figure>
@@ -192,7 +240,8 @@
     </div>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Features</p>
     <h2>What can the app <span class="accent">do?</span></h2>
     <ul class="features">
       <li><strong>💬 Chats &amp; Stations</strong>
@@ -222,12 +271,13 @@
     </ul>
   </section>
 
-  <section id="install">
+  <section class="panel" id="install">
+    <p class="eyebrow">Install</p>
     <h2>Install in <span class="accent">5 steps</span></h2>
     <ol class="steps">
       <li>
         <h3>Download the APK</h3>
-        <p>Tap the yellow download button above. The file
+        <p>Tap the green download button above. The file
           <code>JL1Chat-v0.2.2.apk</code> (594 KB) lands in your Downloads folder.</p>
       </li>
       <li>
@@ -282,7 +332,8 @@
     </ol>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">First test</p>
     <h2>First <span class="accent">test</span></h2>
     <h3>Phone to phone (easiest start)</h3>
     <p>Install the app on two phones, set your own callsign on both and the
@@ -310,7 +361,8 @@
       one and your settings stay put. Do not uninstall the old version first.</p>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Troubleshooting</p>
     <h2>Trouble<span class="accent">shooting</span></h2>
 
     <details>
@@ -359,7 +411,8 @@
     </details>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">JL1 family</p>
     <h2>The JL1 <span class="accent">family</span></h2>
     <div class="family">
       <a href="https://dxjungle.nl">
@@ -394,13 +447,14 @@
 
   <header class="hero">
     <img class="ape" src="assets/aap.jpg" alt="De DX Jungle-aap met zonnebril en DX JUNGLE-pet, duim omhoog">
-    <p class="wordmark"><span class="dx">DX</span> <span class="jungle">JUNGLE</span></p>
-    <p class="appname">JL1 Chat</p>
+    <p class="eyebrow">JungleLink JL1 · Android</p>
+    <h1>JL1 Chat</h1>
     <p class="tagline">JungleLink JL1 radiochat vanaf je telefoon. Je telefoon praat
       akoestisch met je portofoon — microfoon en luidspreker ernaast, geen kabels —
       en is compatibel met JungleLink Studio en de Monkey Talkie 950 Pro.</p>
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
+    <div class="panel">
     <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.2.apk">
       ⬇ Download JL1 Chat v0.2.2
       <small>Android APK · direct installeren · gratis</small>
@@ -417,9 +471,11 @@
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
       hieronder staat stap voor stap hoe.</p>
+    </div>
   </header>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Screenshots</p>
     <h2>Zo ziet het <span class="accent">eruit</span></h2>
     <div class="shots">
       <figure>
@@ -433,7 +489,8 @@
     </div>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Functies</p>
     <h2>Wat kan de <span class="accent">app?</span></h2>
     <ul class="features">
       <li><strong>💬 Chats &amp; Stations</strong>
@@ -463,12 +520,13 @@
     </ul>
   </section>
 
-  <section id="installeren">
+  <section class="panel" id="installeren">
+    <p class="eyebrow">Installeren</p>
     <h2>Installeren in <span class="accent">5 stappen</span></h2>
     <ol class="steps">
       <li>
         <h3>Download de APK</h3>
-        <p>Tik op de gele downloadknop hierboven. Het bestand
+        <p>Tik op de groene downloadknop hierboven. Het bestand
           <code>JL1Chat-v0.2.2.apk</code> (594 KB) komt in je Downloads-map.</p>
       </li>
       <li>
@@ -524,7 +582,8 @@
     </ol>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Eerste test</p>
     <h2>Eerste <span class="accent">test</span></h2>
     <h3>Telefoon naar telefoon (makkelijkste start)</h3>
     <p>Installeer de app op twee telefoons, zet op beide je eigen callsign en
@@ -553,7 +612,8 @@
       oude versie niet eerst.</p>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">Problemen oplossen</p>
     <h2>Problemen <span class="accent">oplossen</span></h2>
 
     <details>
@@ -602,7 +662,8 @@
     </details>
   </section>
 
-  <section>
+  <section class="panel">
+    <p class="eyebrow">JL1-familie</p>
     <h2>De JL1-<span class="accent">familie</span></h2>
     <div class="family">
       <a href="https://dxjungle.nl">
@@ -634,7 +695,7 @@
   </footer>
 
 </div>
-</div>
+</main>
 <script>
   (function(){
     var titles = {
