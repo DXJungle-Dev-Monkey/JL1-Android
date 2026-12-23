@@ -46,6 +46,7 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
             app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
             app/src/main/java/nl/dxjungle/jl1/Distance.java \
+            app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
