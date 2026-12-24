@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk"><strong>⬇ Download JL1 Chat v0.2.6 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk"><strong>⬇ Download JL1 Chat v0.2.7 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 606 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 622 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.6.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk)
+- **Direct APK:** [JL1Chat-v0.2.7.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.6 release APK:
+SHA-256 of the v0.2.7 release APK:
 
 ```
-6b2ed76627abad0936033ad0ddda7842afa3ade601bc4d88881132723d6bd804
+24c9c772a964ecaea38317722e8bd012b58032258665a130bec3321716251146
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ SHA-256 of the v0.2.6 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.6)
+## Features (v0.2.7)
 
 - **Chats** — broadcast channel plus directed chats per callsign, chat
   bubbles with sender, time, SNR and ACK status (sent / ACK received /
@@ -83,9 +83,10 @@ audio scope receiving a CQ.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
   sent with your callsign in front, with a persistent favourite. The same
   templates as the Monkey Talkie firmware.
-- **Audio scope + waterfall** — top half a professional FFT spectrum
-  with peak hold and a thin waveform strip, bottom half a scrolling
-  waterfall of the same FFT in the Monkey Talkie CW-decoder heat
+- **Audio scope + waterfall** — a professional FFT spectrum (about two
+  thirds) with peak hold and a thin waveform strip, below it a smaller
+  scrolling waterfall (about one third) of the same FFT in the Monkey
+  Talkie CW-decoder heat
   colours (deep blue → teal → green → amber), plus a level meter.
   Always visible for RX and TX audio, so you can
   *see* the analogue audio arriving at / leaving the phone. Fed from the
@@ -111,13 +112,21 @@ audio scope receiving a CQ.
   again); Settings always shows which source is in use.
 - **PSK Reporter** — opt-in (default off) reporting of heard JL1 stations
   to [pskreporter.info](https://pskreporter.info), mode JL1, like
-  JungleLink Studio. Pick a preferred band in Settings (11 m 27.250 /
+  JungleLink Studio. Pick a preferred band from the dropdown in Settings (11 m 27.250 /
   10 m 29.600 / 70 cm 434.750); amateur and CB callsigns (19XX01) both
   work, with your grid. Batched at most once per five minutes, as PSK
   Reporter asks.
-- **Pure audio tool** — no frequency in the main UI: the radio decides the
-  frequency, the app does audio. Settings only hints that 434.750 FM is
-  what most JL1 stations use.
+- **Connection choice** — Settings → Connection: **Audio** (default,
+  phone microphone/speaker) or **Monkey Talkie (Bluetooth)**
+  (experimental). In Monkey Talkie mode there is no audio at all: the
+  app speaks the Ferrite link protocol to the radio, received JL1 comes
+  from the radio's own decoder into Chats, and a terminal console runs
+  Ferrite commands. Sending uses the proposed `jl1` terminal command —
+  current firmware does not have it yet, so the radio refuses for now
+  and the app shows that honestly (see
+  [docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
+- **No frequency in the main UI** — the radio decides the frequency.
+  Settings only hints that 434.750 FM is what most JL1 stations use.
 - **Your callsign, not ours** — a fresh install starts as `NOCALL` until
   you set your own call in Settings (PSK Reporter stays blocked while it
   is NOCALL).
@@ -165,7 +174,7 @@ dxjungle.nl.
 |---|---|---|
 | Microphone (`RECORD_AUDIO`) | Receiving JL1 audio | Asked on first use; the app cannot receive without it |
 | Location (coarse/fine) | Send location Grid / Grid+GPS, distance to heard stations | Only if you switch Send location on; default Off |
-| Bluetooth scan/connect | Experimental BLE explorer for the Monkey Talkie | Only when you open the explorer in Settings |
+| Bluetooth scan/connect | Monkey Talkie mode (Ferrite link over BLE) | Only when you choose Monkey Talkie in Settings → Connection |
 | Internet / network state | PSK Reporter reporting | Only used when you switch PSK Reporter on (default off) |
 
 No account, no analytics, no tracking, no server of ours. Messages live
@@ -176,15 +185,25 @@ for). Your location is only transmitted over the radio if you explicitly
 choose Grid or Grid+GPS, and then it is part of the message text, visible
 to everyone who hears it — like on the Monkey Talkie.
 
-## Bluetooth (experimental)
+## Bluetooth — Monkey Talkie mode (experimental)
 
-Settings contains a BLE explorer for the Monkey Talkie / RT-950 Pro BLE
-module (GATT `ff31` control, `ff32`/`ffe1` data, MTU 512): scan, connect,
-list services, log raw bytes. The Monkey/Ferrite firmware does not expose
-a JL1 companion protocol over BLE yet; the planned protocol is designed in
-[docs/BT-COMPANION.md](docs/BT-COMPANION.md). The stock programming
-protocol is deliberately not implemented. Acoustic mode is the supported
-path today.
+Settings → Connection → **Monkey Talkie (Bluetooth)** switches the app
+from audio to the radio itself. The RT-950 Pro BLE module (`ff31`
+control, `ff32`/`ffe1` data, MTU 512) is a transparent UART bridge, and
+the app speaks the real **Ferrite link protocol v1** over it: HELLO,
+PIN AUTH when the radio's PIN lock is on, SUBSCRIBE to event-log
+pushes, LOG_READ seeding/polling, and CMD terminal commands with a
+console in Settings. JL1 messages the radio decoded (event-log source
+JL1) appear in Chats with sender and text; no microphone or speaker is
+used.
+
+Sending is prepared against a proposed terminal command
+(`jl1 send <dst> <text>`, `jl1 cq <text>`) that the firmware does not
+have yet — until it lands, the radio refuses and the app shows the
+refusal in the chat status and console instead of pretending success.
+Details and the proposed command:
+[docs/BT-COMPANION.md](docs/BT-COMPANION.md). This mode is experimental
+and not yet proven on hardware; Audio mode is the supported path.
 
 ## Build from source
 
@@ -196,7 +215,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.6 (versionCode 9).
+target SDK 34, version 0.2.7 (versionCode 10).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -207,7 +226,10 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
   app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
   app/src/main/java/nl/dxjungle/jl1/Distance.java \
-  app/src/main/java/nl/dxjungle/jl1/AudioLevels.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
+  app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
+  app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
+  app/src/main/java/nl/dxjungle/jl1/FerriteClient.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
@@ -237,6 +259,10 @@ so all three stay bit-compatible — details in
   CHAT/CQ/ACK/PING/PONG, 180-byte fragmentation, selective-repeat ARQ for
   directed chat, auto-ACK only for directed traffic addressed to you,
   broadcast fire-and-forget.
+- **`FerriteLink.java` / `FerriteClient.java`** — pure-Java codec and
+  session client for the Ferrite link protocol v1 (COBS + CRC-16
+  framing, HELLO/AUTH, CMD/MORE terminal, SUBSCRIBE/LOG_READ event log)
+  used by Monkey Talkie Bluetooth mode.
 - **App** (`MainActivity`, `AudioEngine`, `AudioScopeView`,
   `BtManager`, `PskReporter`, `SendLocation`, `Distance`) — MeshCore-style
   UX in DX Jungle colours, acoustic coupling, scope, PSK Reporter,
@@ -252,8 +278,10 @@ JL1 Chat is a working test build, not a finished product:
   is exactly what this release is for.
 - **Messages are in-memory only** and there is no background service: the
   app must stay open to receive. Settings do persist.
-- **No JL1 over Bluetooth yet** — BLE is an explorer; the companion
-  protocol needs a firmware-side endpoint first
+- **Monkey Talkie Bluetooth mode is experimental** — receiving JL1
+  from the radio decoder and the terminal console use the real Ferrite
+  link protocol, but this is not yet proven on hardware, and sending
+  still needs the proposed firmware `jl1` terminal command
   ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
 - Directed chat runs without a CONNECT handshake (incoming CONNECT is
   answered for Studio compatibility).
@@ -265,8 +293,9 @@ JL1 Chat is a working test build, not a finished product:
 
 1. On-air feedback from testers: acoustic levels, radio models, what
    breaks.
-2. Bluetooth companion with the Monkey Talkie (firmware endpoint first,
-   then app side — design in [docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
+2. Firmware `jl1` terminal command so Monkey Talkie mode can also send
+   (app side is ready — [docs/BT-COMPANION.md](docs/BT-COMPANION.md)),
+   then hardware testing of the whole Bluetooth path.
 3. Persistent message history / background receive, if testers want it.
 4. Jungle BBS gateway over radio (concept stage; protocol types are
    already reserved) — after the current version is proven on air.

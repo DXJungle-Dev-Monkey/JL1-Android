@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 606 KB)
+- About 1 MB of free space (the app is 622 KB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.6.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk)**
+**[JL1Chat-v0.2.7.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.6 is
-`6b2ed76627abad0936033ad0ddda7842afa3ade601bc4d88881132723d6bd804`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.7 is
+`24c9c772a964ecaea38317722e8bd012b58032258665a130bec3321716251146`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.6.apk`.
+  `JL1Chat-v0.2.7.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -90,7 +90,7 @@ with Play Protect", install JL1 Chat, then turn it back on.
    - **Location** — only if you set *Send location* to Grid or Grid+GPS
      (off by default). Your grid (and with Grid+GPS your coordinates) then
      goes out with your messages, visible to everyone who hears you.
-   - **Bluetooth** — only for the experimental BLE explorer in Settings.
+   - **Bluetooth** — only for the experimental Monkey Talkie mode in Settings.
      Not needed for normal use.
    - **Internet** — only if you turn on PSK Reporter (off by default).
 
@@ -143,7 +143,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.6.apk` and downloaded completely (606 KB) —
+really called `JL1Chat-v0.2.7.apk` and downloaded completely (622 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

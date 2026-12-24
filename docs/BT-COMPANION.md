@@ -1,79 +1,123 @@
-# JL1 Bluetooth companion protocol (design, not yet in firmware)
+# JL1 over Bluetooth — Ferrite link companion (experimental)
 
-Goal: the JL1 Chat app talks to a Monkey Talkie 950 Pro over BLE, and the
-radio does the RF work (JL1 background decoder + transmitter on slot C,
-434.750 FM). No acoustic coupling, no manual PTT.
+JL1 Chat by [DX Jungle](https://dxjungle.nl) (Dev-Monkey) can talk to a
+Monkey Talkie 950 Pro over Bluetooth instead of acoustically:
+Settings → Connection → **Monkey Talkie (Bluetooth)**. Audio mode stays
+the default and the supported path; Bluetooth mode is experimental and
+not yet proven on hardware.
 
-## Transport (known from public reverse engineering)
+There is no custom companion framing anymore. The radio's BLE module is
+a transparent UART bridge, and the app speaks the **real Ferrite link
+protocol v1** — the same protocol Ferrite Console uses over cable and
+Bluetooth (`crates/ferrite-core/src/link.rs` in the firmware).
 
-- RT-950 Pro BLE module, GATT service with characteristics:
-  - `ff31` — control (write)
-  - `ff32` — data (notify/write)
-  - `ffe1` — data (notify/write)
-- MTU 512 requested by the app
-- The stock programming protocol is **not** used or reimplemented. The
-  companion protocol needs a firmware-side endpoint: Ferrite/Monkey
-  firmware must expose these characteristics (or a vendor service) to the
-  JL1 task. Until then the app only explores and logs raw bytes.
+## Transport
 
-## Framing
+- RT-950 Pro BLE module, GATT characteristics `ff31` (control),
+  `ff32`/`ffe1` (data), MTU 512 requested.
+- The app enables notifications on `ffe1`/`ff32` and writes to the
+  writable data characteristic (preferring `ffe1`), in 20-byte chunks
+  paced through the GATT write callback — the module forwards in
+  20-byte notifications and drops bytes when flooded (firmware
+  LINK-36: ~280 B/s at its 9600 baud resting rate).
+- The stock programming protocol is not used.
 
-Simple length-prefixed messages over the data characteristic, one JL1
-companion message per BLE write/notification where possible (MTU 512
-fits a full JL1 frame: max fragment 180 B + header):
+## Ferrite link protocol v1 (as implemented in the app)
+
+Framing: body = `type, seq, payload..., crc16`
+(CRC-16/CCITT-FALSE, poly 0x1021, init 0xFFFF, little-endian),
+COBS-encoded, terminated by `0x00`. Requests are types `0x01–0x7F`;
+the radio answers each with `type|0x80`, the same seq, and a payload
+starting with a status byte (0 ok, 4 refused, 5 not authorised,
+7 busy, 9 invalid with reason text, …). Max payload 240 bytes.
+
+Session flow in JL1 Chat (`FerriteLink.java` codec +
+`FerriteClient.java` session, one request outstanding at a time):
+
+1. **HELLO** (`0x01`) — payload: protocol version (1), 8 reserved
+   bytes, client name (`JL1 Chat`). Answer: protocol, max payload,
+   may-go-on flag, firmware version (length-prefixed), build byte,
+   capability byte (bit 2 = terminal line commands).
+2. **AUTH** (`0x04`) — only when HELLO says the session may not go on:
+   the radio's PIN lock is on for Bluetooth. Payload is the PIN as
+   ASCII digits (4–6), entered in Settings → Monkey Talkie. Wrong
+   PINs count toward the radio's lockout, so the app never retries
+   by itself.
+3. **LOG_READ** (`0x40`) seed — payload: `before` u32 LE
+   (`0xFFFFFFFF` = from newest), `most` u8. Answer: next sequence
+   number u32, records held u16, count u8, then records newest-first.
+   The app seeds its position from this so old log entries are not
+   replayed into Chats, then polls every 15 s as a fallback.
+4. **SUBSCRIBE** (`0x50`) with mask `SUB_LOG` (8) — the radio pushes
+   **EVENT** frames (`0x51`, kind 5) with each new event-log record.
+   Renewed every 8 s (events stop after 10 s of silence).
+5. **CMD** (`0x31`) / **MORE** (`0x32`) — terminal command lines, the
+   same commands the radio terminal runs. Answer: status, more-flag,
+   output text; the app follows MORE until the output is complete.
+   The Settings terminal console uses this directly (try `help`,
+   `slot`, `ui`).
+
+### Event-log records and JL1
+
+One record: seq u32, seconds-ago u32, source u8, slot u8, flags u8
+(1 unread, 2 has position, 4 long head, 8 continuation part with the
+part number in bits 4–5), frequency u32 (10 Hz units), id u32, x u16,
+y u16, optional latitude/longitude i32 each (degrees × 1e7), then
+name and text, each length-prefixed. All little-endian.
+
+JL1 is source **9**. For JL1 records, name is the sender identity and
+text is the display text the firmware built:
+
+- directed chat: `SRC > DST: text` (example: `PD1XYZ > 19XX01: QRV JL1`)
+- broadcast chat: the plain text
+- CQ: `CQ text`, HELLO: `HELLO text`
+- ACK: `ACK SRC > DST msg N`
+- multi-fragment messages carry a `[Part i/n] ` prefix; texts longer
+  than one record continue in part records, which the app appends to
+  the head message.
+
+The app puts these in Chats/Stations exactly like acoustically decoded
+traffic (directed-to-you opens the peer chat, everything else lands in
+the channel), feeds PSK Reporter, and logs every record raw in the
+console. Note the radio itself ACKs directed JL1; the app does not.
+
+## Sending: proposed firmware `jl1` terminal command
+
+The firmware terminal has **no JL1 command yet** (verified in
+`crates/ferrite-app/src/term/`). The app side is ready against this
+proposed command, to be implemented in the firmware terminal
+(`term/cmd.rs`) on top of the existing JL1 send path
+(`App::jl1_send`-style queueing, same checks as Quick Send / free
+text: callsign set, decoder slot available, TX windows/power rules):
 
 ```
-byte 0    magic 0x4A ('J')
-byte 1    version (1) | message type (low nibble)
-byte 2..3 payload length, big-endian
-byte 4..  payload
-last 2    CRC16-CCITT over all preceding bytes
+jl1 send <dst> <text...>   directed chat to <dst> (ACK expected)
+jl1 cq <text...>           broadcast/CQ text
+jl1 quick <01-16>          send a Quick Send template (optional)
+jl1 status                 decoder on/off, frequency, last heard (optional)
 ```
 
-## Message types
+Expected behaviour: answer `ok` with a short line once the frame is
+queued for transmit (e.g. `jl1: queued`), or `invalid` with the
+reason (`jl1: decoder off`, `jl1: no callsign`, …) — the CMD answer
+format already carries exactly that. The radio builds the JL1 frame
+with its own callsign, fragmentation and ACK handling, like its
+on-radio Quick Send.
 
-App → radio:
+Until that command exists, sending from JL1 Chat in Monkey Talkie mode
+gets the terminal's refusal (unknown command), which the app shows in
+the chat status and console. It never fakes a successful send.
 
-| Type | Name | Payload |
-|------|------|---------|
-| 0x1 | HELLO | app name/version, requested capabilities |
-| 0x2 | TX_FRAME | one complete JL1 frame (protocol bytes) + speed byte |
-| 0x3 | TX_CHAT | dst identity, text — radio builds the JL1 frame (optional convenience) |
-| 0x4 | SET_FREQ | frequency Hz u32 (JL1 decoder/TX frequency) |
-| 0x5 | SET_CALLSIGN | identity string |
-| 0x6 | PING | — |
+## Honest limits
 
-Radio → app:
+- Not yet proven on hardware: GATT characteristic choice, pacing and
+  the session flow are built from the firmware source and protocol
+  tests (including firmware test vectors), not from a live radio yet.
+- Receiving works with today's firmware (event log is already there);
+  sending needs the firmware command above.
+- The JL1 decoder must be enabled on the radio (MENU 0 4 7) and the
+  radio decides frequency/slot — the app does not retune it.
+- Bluetooth throughput is low (~280 B/s resting rate); the console and
+  log pushes are sized for that.
 
-| Type | Name | Payload |
-|------|------|---------|
-| 0x1 | HELLO_ACK | firmware version, callsign, decoder state, frequency |
-| 0x2 | RX_FRAME | one decoded JL1 frame + SNR i8 + speed u8 |
-| 0x3 | TX_DONE | msgId u16, ok flag (frame actually transmitted) |
-| 0x4 | ACK_RX | acked msgId u16, bitmap u32, SNR i8 (mirrors JL1 ACK) |
-| 0x5 | STATUS | decoder on/off, channel busy, battery, last-heard callsign |
-| 0x6 | PONG | — |
-
-## Rules
-
-- The radio never transmits without an explicit app request (TX_FRAME /
-  TX_CHAT) or its own operator action on the radio; companion TX uses
-  the same no-busy-block, operator-responsible model as the JL1 tool.
-- Auto-ACK for directed JL1 traffic stays in the radio (it already does
-  this as background decoder); the app sees ACK_RX for display.
-- One companion connection at a time; disconnect leaves the decoder in
-  its previous state.
-- Received text is data only, never executed; callsigns are claims, not
-  authentication (same rule as JL1/BBS design).
-- Bounded queues both sides; STATUS at most 1/s; RX_FRAME dropped with a
-  counter rather than blocking the decoder.
-
-## Firmware work needed (later)
-
-1. BLE GATT endpoint in Ferrite/Monkey firmware wired to the JL1 task
-   (holder of slot C), exposing the characteristics above.
-2. TX queue from companion into the existing JL1 transmit path.
-3. RX_FRAME tap from the background decoder.
-4. Settings: companion on/off, pairing/bonding policy.
-
-Until that lands, acoustic mode is the supported path.
+Credits: DX Jungle / Dev-Monkey — https://dxjungle.nl

@@ -31,7 +31,10 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,10 +50,11 @@ import java.util.Map;
  * DX Jungle JL1 Chat — a simple MeshCore-style chat client for the JL1
  * radio protocol, in the Monkey Talkie / DX Jungle colours
  * (dark jungle green, bright green, amber accents).
- * v0.1 works acoustically: phone speaker + microphone next to a handheld
- * on 434.750 FM. Bluetooth to the Monkey Talkie is an experimental
- * explorer until the firmware grows a JL1 companion protocol
- * (docs/BT-COMPANION.md).
+ * Two connection modes (Settings): Audio (default) works acoustically,
+ * phone speaker + microphone next to a handheld on 434.750 FM.
+ * Monkey Talkie mode talks to the radio over Bluetooth using the
+ * Ferrite link protocol (docs/BT-COMPANION.md, experimental): the
+ * radio's own JL1 decoder feeds Chats, no audio involved.
  */
 public class MainActivity extends Activity {
     // Monkey Talkie palette — exact design tokens of the Monkey Talkie
@@ -101,6 +105,12 @@ public class MainActivity extends Activity {
     private Jl1Modem.StreamDecoder decoder;
     private AudioEngine audio;
     private BtManager bt;
+    private FerriteClient ferrite;
+    /** 0 = Audio (default), 1 = Monkey Talkie (Bluetooth). */
+    private int connectionMode;
+    private String btPin = "";
+    private TextView btStatusView;
+    private final Map<String, Msg> btLongMessages = new java.util.HashMap<>();
 
     private String callsign;
     private String grid;
@@ -156,6 +166,8 @@ public class MainActivity extends Activity {
                 prefs.getInt("audioSource", 0));
         rxTrimDb = Math.max(-24, Math.min(12, prefs.getInt("rxTrimDb", 0)));
         favourite = prefs.getInt("favourite", 1);
+        connectionMode = prefs.getInt("connectionMode", 0);
+        btPin = prefs.getString("btPin", "");
         chats.put(BROADCAST, new ArrayList<>());
 
         buildSession();
@@ -172,6 +184,11 @@ public class MainActivity extends Activity {
         }));
         psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
         bt = new BtManager(this, btListener);
+        ferrite = new FerriteClient(
+                bytes -> bt.write(bytes),
+                (ms, r) -> ui.postDelayed(r, ms),
+                ferriteListener);
+        ferrite.setPin(btPin);
         if (sendLocation != SendLocation.Mode.OFF) startLocationUpdates();
 
         FrameLayout rootFrame = new FrameLayout(this);
@@ -219,7 +236,8 @@ public class MainActivity extends Activity {
 
     private void requestPermissionsIfNeeded() {
         List<String> need = new ArrayList<>();
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+        if (connectionMode == 0
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.RECORD_AUDIO);
         }
@@ -235,8 +253,10 @@ public class MainActivity extends Activity {
         }
         if (!need.isEmpty()) {
             requestPermissions(need.toArray(new String[0]), 1);
-        } else {
+        } else if (connectionMode == 0) {
             startRx();
+        } else {
+            setStatus("Monkey Talkie mode — connect in Settings");
         }
     }
 
@@ -397,6 +417,11 @@ public class MainActivity extends Activity {
     }
 
     private void startRx() {
+        if (connectionMode != 0) {
+            rxOn = false;
+            setStatus("Monkey Talkie mode — audio RX/TX off");
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             setStatus("Microphone permission needed for acoustic RX");
@@ -441,6 +466,10 @@ public class MainActivity extends Activity {
     }
 
     private void sendText(String rawText, String dst) {
+        if (connectionMode == 1) {
+            sendTextViaMonkey(rawText, dst);
+            return;
+        }
         String text = withLocation(rawText);
         try {
             int msgId; synchronized (session) { msgId = session.sendChat(text, dst); }
@@ -453,6 +482,127 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             toast(e.getMessage());
         }
+    }
+
+    /**
+     * Send through the Monkey Talkie decoder/transmitter over Bluetooth
+     * (experimental): the proposed terminal command from
+     * docs/BT-COMPANION.md. Current firmware has no jl1 command yet, so
+     * a refusal is shown in the chat status and console, never faked.
+     */
+    private void sendTextViaMonkey(String rawText, String dst) {
+        String text = withLocation(rawText);
+        String command = BROADCAST.equals(dst)
+                ? "jl1 cq " + text
+                : "jl1 send " + dst + " " + text;
+        Msg m = new Msg();
+        m.from = callsign; m.dst = dst; m.text = text;
+        m.at = System.currentTimeMillis(); m.mine = true;
+        if (!bt.isReady()) {
+            m.status = "not sent — Monkey Talkie not connected (Settings)";
+            chatFor(dst).add(m);
+            if (currentTab == 0) refreshChat();
+            toast("Connect the Monkey Talkie in Settings first");
+            return;
+        }
+        m.status = "via Monkey Talkie · experimental — waiting for radio…";
+        chatFor(dst).add(m);
+        if (currentTab == 0) refreshChat();
+        btConsole("> " + command);
+        ferrite.command(command, (status, output) -> ui.post(() -> {
+            if (status == FerriteLink.STATUS_OK) {
+                m.status = "radio accepted the jl1 command (experimental)";
+                btConsole(output.trim().isEmpty()
+                        ? "jl1: accepted" : output.trim());
+            } else {
+                m.status = "radio refused: " + output.trim()
+                        + " — firmware jl1 command needed (experimental)";
+                btConsole("jl1 refused (" + FerriteLink.statusName(status)
+                        + "): " + output.trim());
+            }
+            if (currentTab == 0) refreshChat();
+        }));
+    }
+
+    private void btConsole(String line) {
+        if (line == null || line.isEmpty()) return;
+        for (String part : line.split("\n")) {
+            if (!part.trim().isEmpty()) btLog.add(part);
+        }
+        while (btLog.size() > 200) btLog.remove(0);
+        if (btLogView != null) btLogView.setText(joinLog());
+    }
+
+    private final FerriteClient.Listener ferriteListener =
+            new FerriteClient.Listener() {
+        @Override public void onConsole(String line) {
+            ui.post(() -> btConsole(line));
+        }
+        @Override public void onStatus(String status) {
+            ui.post(() -> {
+                setStatus(status);
+                if (btStatusView != null) btStatusView.setText(status);
+            });
+        }
+        @Override public void onReady(FerriteLink.Hello hello) {
+            ui.post(() -> {
+                if (btStatusView != null) {
+                    btStatusView.setText("Connected · Ferrite "
+                            + (hello == null ? "" : hello.firmwareVersion)
+                            + " · JL1 via radio decoder (experimental)");
+                }
+                if (currentTab == 3) showTab(3);
+            });
+        }
+        @Override public void onAuthNeeded() {
+            ui.post(() -> {
+                setStatus("Monkey Talkie asks for its PIN (Settings)");
+                if (btStatusView != null) {
+                    btStatusView.setText("PIN needed — enter the radio PIN "
+                            + "below and reconnect");
+                }
+            });
+        }
+        @Override public void onJl1Log(FerriteLink.LogRecord record,
+                                       FerriteLink.Jl1Log jl1) {
+            ui.post(() -> handleBtJl1(record, jl1));
+        }
+        @Override public void onOtherLog(FerriteLink.LogRecord record) {
+            ui.post(() -> btConsole("[log] " + record.name + ": "
+                    + record.text));
+        }
+    };
+
+    /** A JL1 message the radio decoded, from its event log. */
+    private void handleBtJl1(FerriteLink.LogRecord record,
+                             FerriteLink.Jl1Log jl1) {
+        btConsole("[JL1 " + String.format(Locale.US, "%.3f MHz",
+                record.freqMHz()) + "] " + jl1.from
+                + (jl1.broadcast ? "" : " > " + jl1.dst) + ": " + jl1.text);
+        if (record.isPart()) {
+            Msg head = btLongMessages.get(jl1.from + "/" + record.id);
+            if (head != null) {
+                head.text = head.text + jl1.text;
+                if (currentTab == 0) refreshChat();
+                return;
+            }
+        }
+        if (jl1.ack) {
+            setStatus("JL1 ACK via Monkey Talkie: " + jl1.text);
+            return;
+        }
+        int before = chatFor(BROADCAST).size()
+                + chatFor(jl1.from).size();
+        addIncoming(jl1.from, jl1.dst, jl1.broadcast, jl1.text, null);
+        if (record.isLongHead()) {
+            List<Msg> list = chatFor(
+                    (!jl1.broadcast && isForMe(jl1.dst)) ? jl1.from : BROADCAST);
+            if (!list.isEmpty()) {
+                btLongMessages.put(jl1.from + "/" + record.id,
+                        list.get(list.size() - 1));
+            }
+        }
+        if (before >= 0) setStatus("Heard " + jl1.from + " via Monkey Talkie");
     }
 
     // ------------------------------------------------------------ RX events
@@ -557,7 +707,7 @@ public class MainActivity extends Activity {
         // capture/playback paths so the decoder is never disturbed.
         scope = new AudioScopeView(this);
         LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(216));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
         scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
         root.addView(scope, scopeLp);
 
@@ -768,11 +918,23 @@ public class MainActivity extends Activity {
             page.addView(row);
         }
         Button hello = actionButton("Send HELLO (broadcast)");
-        hello.setOnClickListener(v -> { synchronized (session) { session.hello("JL1 Chat Android",
-                            sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); } });
+        hello.setOnClickListener(v -> {
+            if (connectionMode == 1) {
+                sendTextViaMonkey("HELLO " + callsign, BROADCAST);
+            } else {
+                synchronized (session) { session.hello("JL1 Chat Android",
+                        sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); }
+            }
+        });
         page.addView(hello);
         Button cq = actionButton("Send CQ");
-        cq.setOnClickListener(v -> { synchronized (session) { session.cq(withLocation("CQ " + callsign)); } });
+        cq.setOnClickListener(v -> {
+            if (connectionMode == 1) {
+                sendTextViaMonkey("CQ " + callsign, BROADCAST);
+            } else {
+                synchronized (session) { session.cq(withLocation("CQ " + callsign)); }
+            }
+        });
         page.addView(cq);
         return scroll;
     }
@@ -864,6 +1026,33 @@ public class MainActivity extends Activity {
                 + "Your callsign and grid are only sent to PSK Reporter when "
                 + "reporting is on, below.", 13, MUTED));
 
+        page.addView(sectionTitle("Connection"));
+        page.addView(text("Audio (default) uses the phone microphone and "
+                + "speaker next to a radio. Monkey Talkie talks to the "
+                + "radio over Bluetooth (Ferrite link protocol, "
+                + "experimental): its own JL1 decoder feeds Chats and "
+                + "sending goes through the radio — no audio.", 14, MUTED));
+        page.addView(dropdown(
+                new String[]{"Audio (microphone / speaker)",
+                        "Monkey Talkie (Bluetooth)"},
+                connectionMode,
+                index -> {
+                    if (index == connectionMode) return;
+                    connectionMode = index;
+                    prefs.edit().putInt("connectionMode", index).apply();
+                    if (index == 1) {
+                        audio.stopRx();
+                        rxOn = false;
+                        setStatus("Monkey Talkie mode — connect below");
+                    } else {
+                        ferrite.onTransportDown();
+                        bt.disconnect();
+                        startRx();
+                    }
+                    showTab(3);
+                }));
+        if (connectionMode == 1) page.addView(buildMonkeyPanel());
+
         page.addView(sectionTitle("Send location"));
         page.addView(text("Like the Monkey Talkie (MENU 0 4 7 7): append your "
                 + "Maidenhead grid to CQ, Quick Send and messages. "
@@ -884,6 +1073,7 @@ public class MainActivity extends Activity {
         locationStatusView.setPadding(0, dp(6), 0, 0);
         page.addView(locationStatusView);
 
+        if (connectionMode == 0) {
         page.addView(sectionTitle("Modem"));
         page.addView(text("Speed (Robust is best for acoustic coupling)", 13, MUTED));
         LinearLayout speedRow = new LinearLayout(this);
@@ -926,6 +1116,7 @@ public class MainActivity extends Activity {
 
         page.addView(sectionTitle("Audio debug"));
         page.addView(buildAudioDebugPanel());
+        }
 
         page.addView(sectionTitle("PSK Reporter"));
         page.addView(text("Report heard JL1 stations to pskreporter.info "
@@ -943,53 +1134,27 @@ public class MainActivity extends Activity {
         });
         page.addView(pskToggle);
         page.addView(text("Preferred band", 13, MUTED));
-        LinearLayout bandRow = new LinearLayout(this);
-        for (PskReporter.Band band : PskReporter.Band.values()) {
-            Button b = chip(band.label + " · " + band.frequencyLabel, band == pskBand);
-            b.setOnClickListener(v -> {
-                pskBand = band;
-                prefs.edit().putString("pskBand", band.name()).apply();
-                psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
-                showTab(3);
-            });
-            bandRow.addView(b);
+        PskReporter.Band[] bands = PskReporter.Band.values();
+        String[] bandLabels = new String[bands.length];
+        int bandIndex = 0;
+        for (int i = 0; i < bands.length; i++) {
+            bandLabels[i] = bands[i].label + " · " + bands[i].frequencyLabel;
+            if (bands[i] == pskBand) bandIndex = i;
         }
-        page.addView(bandRow);
+        page.addView(dropdown(bandLabels, bandIndex, index -> {
+            pskBand = bands[index];
+            prefs.edit().putString("pskBand", pskBand.name()).apply();
+            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            if (pskStatusView != null) {
+                pskStatusView.setText("Status: " + psk.lastStatus());
+            }
+        }));
         pskStatusView = text("Status: " + psk.lastStatus(), 13, AMBER);
         pskStatusView.setPadding(0, dp(6), 0, 0);
         page.addView(pskStatusView);
         page.addView(text("Reports are batched and sent at most once every five "
                 + "minutes, as PSK Reporter asks. Nothing is reported while "
                 + "this is off.", 13, MUTED));
-
-        page.addView(sectionTitle("Monkey Talkie Bluetooth (experimental)"));
-        page.addView(text("BLE explorer for the RT-950 Pro module (ff31/ff32/ffe1). "
-                + "The firmware has no JL1 companion protocol yet, so this scans, "
-                + "connects and logs raw bytes. Acoustic mode is the working path.",
-                14, MUTED));
-        LinearLayout btRow = new LinearLayout(this);
-        Button scan = chip(bt.isScanning() ? "Stop scan" : "Scan BLE", false);
-        scan.setOnClickListener(v -> {
-            if (bt.isScanning()) bt.stopScan();
-            else { btDevices.clear(); refreshBtDevices(); bt.startScan(); }
-            showTab(3);
-        });
-        btRow.addView(scan);
-        if (bt.isConnected()) {
-            Button disc = chip("Disconnect", false);
-            disc.setOnClickListener(v -> { bt.disconnect(); showTab(3); });
-            btRow.addView(disc);
-        }
-        page.addView(btRow);
-        btDeviceList = new LinearLayout(this);
-        btDeviceList.setOrientation(LinearLayout.VERTICAL);
-        page.addView(btDeviceList);
-        refreshBtDevices();
-        btLogView = text(joinLog(), 12, MUTED);
-        btLogView.setTypeface(Typeface.MONOSPACE);
-        btLogView.setBackground(rounded(TILE, dp(10), LINE));
-        btLogView.setPadding(dp(10), dp(8), dp(10), dp(8));
-        page.addView(btLogView);
 
         page.addView(sectionTitle("Credits"));
         TextView creditsMark = new TextView(this);
@@ -1002,12 +1167,168 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.6 — a pure audio tool: phone "
-                + "microphone and speaker next to any radio. Audio scope for RX "
-                + "and TX, PSK Reporter reporting, Quick Send templates and "
-                + "directed chats with ACK, raw-audio capture and an audio "
-                + "debug panel with clipping alert.", 14, MUTED));
+        page.addView(text("DX Jungle JL1 Chat v0.2.7 — audio tool or Monkey Talkie "
+                + "Bluetooth companion (experimental). Audio scope + "
+                + "waterfall, PSK Reporter reporting, Quick Send templates "
+                + "and directed chats with ACK, raw-audio capture and an "
+                + "audio debug panel with clipping alert.", 14, MUTED));
         return scroll;
+    }
+
+    // ------------------------------------------------- Monkey Talkie panel
+    private View buildMonkeyPanel() {
+        LinearLayout panel = card();
+        panel.addView(text("Monkey Talkie Bluetooth (experimental) — "
+                + "Ferrite link protocol, no audio. Received JL1 comes "
+                + "from the radio decoder into Chats. Sending uses the "
+                + "proposed jl1 terminal command; until the firmware has "
+                + "it, the radio will refuse and you will see that here.",
+                14, MUTED));
+        btStatusView = text(bt.isReady()
+                ? "Connected · " + bt.connectedName()
+                : "Not connected", 13, AMBER);
+        btStatusView.setPadding(0, dp(6), 0, 0);
+        panel.addView(btStatusView);
+        LinearLayout btRow = new LinearLayout(this);
+        Button scan = chip(bt.isScanning() ? "Stop scan" : "Scan BLE", false);
+        scan.setOnClickListener(v -> {
+            if (bt.isScanning()) bt.stopScan();
+            else { btDevices.clear(); refreshBtDevices(); bt.startScan(); }
+            showTab(3);
+        });
+        btRow.addView(scan);
+        if (bt.isConnected()) {
+            Button disc = chip("Disconnect", false);
+            disc.setOnClickListener(v -> {
+                ferrite.onTransportDown();
+                bt.disconnect();
+                showTab(3);
+            });
+            btRow.addView(disc);
+        }
+        panel.addView(btRow);
+        btDeviceList = new LinearLayout(this);
+        btDeviceList.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(btDeviceList);
+        refreshBtDevices();
+
+        panel.addView(text("Radio PIN (only if a PIN lock is set on the "
+                + "radio; 4-6 digits)", 13, MUTED));
+        EditText pinInput = new EditText(this);
+        pinInput.setText(btPin);
+        pinInput.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        pinInput.setTextColor(TEXT);
+        pinInput.setBackground(rounded(TILE, dp(10), LINE));
+        pinInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        panel.addView(pinInput);
+        Button savePin = actionButton("Save PIN");
+        savePin.setOnClickListener(v -> {
+            btPin = pinInput.getText().toString().trim();
+            prefs.edit().putString("btPin", btPin).apply();
+            ferrite.setPin(btPin);
+            ferrite.retryAuth();
+            toast(btPin.isEmpty() ? "PIN cleared" : "PIN saved");
+        });
+        panel.addView(savePin);
+
+        panel.addView(text("Terminal (Ferrite CMD) — try: help, slot, ui",
+                13, MUTED));
+        EditText cmdInput = new EditText(this);
+        cmdInput.setHint("terminal command…");
+        cmdInput.setTextColor(TEXT);
+        cmdInput.setHintTextColor(MUTED);
+        cmdInput.setTypeface(Typeface.MONOSPACE);
+        cmdInput.setBackground(rounded(TILE, dp(10), LINE));
+        cmdInput.setPadding(dp(12), dp(10), dp(12), dp(10));
+        panel.addView(cmdInput);
+        Button runCmd = actionButton("Run command");
+        runCmd.setOnClickListener(v -> {
+            String line = cmdInput.getText().toString().trim();
+            if (line.isEmpty()) return;
+            cmdInput.setText("");
+            btConsole("> " + line);
+            if (!bt.isReady()) {
+                btConsole("Not connected.");
+                return;
+            }
+            ferrite.command(line, (status, output) -> ui.post(() -> {
+                if (!output.trim().isEmpty()) btConsole(output.trim());
+                btConsole("[" + FerriteLink.statusName(status) + "]");
+            }));
+        });
+        panel.addView(runCmd);
+        btLogView = text(joinLog(), 12, MUTED);
+        btLogView.setTypeface(Typeface.MONOSPACE);
+        btLogView.setBackground(rounded(TILE, dp(10), LINE));
+        btLogView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        logLp.topMargin = dp(8);
+        btLogView.setLayoutParams(logLp);
+        panel.addView(btLogView);
+        Button copyConsole = actionButton("Copy console");
+        copyConsole.setOnClickListener(v -> {
+            ClipboardManager clipboard = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText(
+                        "JL1 Chat Monkey Talkie console", joinLog()));
+                toast("Console copied");
+            }
+        });
+        panel.addView(copyConsole);
+        return panel;
+    }
+
+    /** Monkey Talkie-styled dropdown (Spinner). */
+    private Spinner dropdown(String[] labels, int selected,
+                             java.util.function.IntConsumer onPick) {
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                this, android.R.layout.simple_spinner_item, labels) {
+            @Override public View getView(int pos, View convert,
+                                          ViewGroup parent) {
+                TextView v = (TextView) super.getView(pos, convert, parent);
+                v.setTextColor(TEXT);
+                v.setTextSize(15);
+                v.setPadding(dp(12), dp(10), dp(12), dp(10));
+                return v;
+            }
+            @Override public View getDropDownView(int pos, View convert,
+                                                  ViewGroup parent) {
+                TextView v = (TextView) super.getDropDownView(
+                        pos, convert, parent);
+                v.setTextColor(TEXT);
+                v.setBackgroundColor(PANEL);
+                v.setTextSize(15);
+                v.setPadding(dp(12), dp(12), dp(12), dp(12));
+                return v;
+            }
+        };
+        adapter.setDropDownViewResource(
+                android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(selected);
+        spinner.setBackground(rounded(TILE, dp(10), LINE));
+        spinner.setPopupBackgroundDrawable(rounded(PANEL, dp(10), LINE));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        spinner.setLayoutParams(lp);
+        final boolean[] first = {true};
+        spinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent,
+                    View view, int pos, long id) {
+                if (first[0]) { first[0] = false; return; }
+                onPick.accept(pos);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+        return spinner;
     }
 
     // -------------------------------------------------------- audio debug
@@ -1146,7 +1467,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.6\n"
+                + "App: v0.2.7\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -1178,7 +1499,7 @@ public class MainActivity extends Activity {
     }
 
     private String joinLog() {
-        if (btLog.isEmpty()) return "BLE log is empty.";
+        if (btLog.isEmpty()) return "Terminal console is empty.";
         StringBuilder sb = new StringBuilder();
         for (String line : btLog) sb.append(line).append('\n');
         return sb.toString();
@@ -1202,17 +1523,30 @@ public class MainActivity extends Activity {
             });
         }
         @Override public void onLog(String line) {
-            ui.post(() -> {
-                btLog.add(line);
-                while (btLog.size() > 80) btLog.remove(0);
-                if (btLogView != null) btLogView.setText(joinLog());
-            });
+            ui.post(() -> btConsole(line));
         }
         @Override public void onConnected(String name) {
-            ui.post(() -> setStatus("BLE connected: " + name + " (experimental)"));
+            ui.post(() -> setStatus("BLE connected: " + name));
+        }
+        @Override public void onReady(String writeCharacteristic) {
+            ui.post(() -> {
+                ferrite.setPin(btPin);
+                ferrite.onTransportReady();
+                if (currentTab == 3) showTab(3);
+            });
+        }
+        @Override public void onBytes(byte[] data) {
+            ferrite.feed(data);
         }
         @Override public void onDisconnected() {
-            ui.post(() -> setStatus("BLE disconnected"));
+            ui.post(() -> {
+                ferrite.onTransportDown();
+                setStatus("Monkey Talkie disconnected");
+                if (btStatusView != null) {
+                    btStatusView.setText("Not connected");
+                }
+                if (currentTab == 3 && connectionMode == 1) showTab(3);
+            });
         }
     };
 

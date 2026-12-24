@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 606 KB)
+- ± 1 MB vrije ruimte (de app is 622 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.6.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk)**
+**[JL1Chat-v0.2.7.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.6 is
-`6b2ed76627abad0936033ad0ddda7842afa3ade601bc4d88881132723d6bd804`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.7 is
+`24c9c772a964ecaea38317722e8bd012b58032258665a130bec3321716251146`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.6.apk`.
+  `JL1Chat-v0.2.7.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -91,7 +91,7 @@ Protect" tijdelijk uit, installeer JL1 Chat, en zet het daarna weer aan.
    - **Locatie** — alleen als je *Send location* op Grid of Grid+GPS zet
      (standaard uit). Dan gaat je grid (en bij Grid+GPS je coördinaten)
      mee in je berichten, zichtbaar voor iedereen die je hoort.
-   - **Bluetooth** — alleen voor de experimentele BLE-verkenner in
+   - **Bluetooth** — alleen voor de experimentele Monkey Talkie-modus in
      Settings. Voor normaal gebruik niet nodig.
    - **Internet** — alleen als je PSK Reporter aanzet (standaard uit).
 
@@ -145,8 +145,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.6.apk` heet en volledig is gedownload
-(606 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.7.apk` heet en volledig is gedownload
+(622 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download

@@ -1,0 +1,513 @@
+package nl.dxjungle.jl1;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Pure-Java codec for the Ferrite link protocol v1 (Monkey Talkie /
+ * Ferrite firmware, crates/ferrite-core/src/link.rs), as carried by the
+ * radio's Bluetooth module UART. By DX Jungle — dxjungle.nl.
+ *
+ * Wire format: a frame body is {@code type, seq, payload..., crc16}
+ * (CRC-16/CCITT-FALSE, poly 0x1021, init 0xFFFF, little-endian),
+ * COBS-encoded and terminated by a 0x00 delimiter. Requests are types
+ * 0x01-0x7F; the radio answers each with type|0x80, the same seq, and a
+ * payload starting with a status byte. EVENT frames (0x51) are pushed
+ * unasked after SUBSCRIBE.
+ */
+public final class FerriteLink {
+    private FerriteLink() { }
+
+    public static final int PROTOCOL = 1;
+    public static final int MAX_PAYLOAD = 240;
+    public static final int ANSWER = 0x80;
+
+    // Request types (ferrite_core::link::msg).
+    public static final int HELLO = 0x01;
+    public static final int INFO = 0x02;
+    public static final int AUTH = 0x04;
+    public static final int CMD = 0x31;
+    public static final int MORE = 0x32;
+    public static final int LOG_READ = 0x40;
+    public static final int SUBSCRIBE = 0x50;
+    public static final int EVENT = 0x51;
+
+    // Status bytes (first payload byte of every answer).
+    public static final int STATUS_OK = 0;
+    public static final int STATUS_BAD_FRAME = 1;
+    public static final int STATUS_UNKNOWN_TYPE = 2;
+    public static final int STATUS_BAD_ARG = 3;
+    public static final int STATUS_REFUSED = 4;
+    public static final int STATUS_NOT_AUTHORISED = 5;
+    public static final int STATUS_BUSY = 7;
+    public static final int STATUS_NOT_FOUND = 8;
+    public static final int STATUS_INVALID = 9;
+    public static final int STATUS_CANCELLED = 10;
+
+    // HELLO capability bits.
+    public static final int CAP_LZ = 1;
+    public static final int CAP_AUDIO = 2;
+    public static final int CAP_LINE_CMDS = 4;
+
+    // SUBSCRIBE mask / EVENT kinds.
+    public static final int SUB_LOG = 8;
+    public static final int EVENT_LOG = 5;
+
+    // Event-log record (LOG_FIXED = 23 bytes, then optional position,
+    // then name and text, each length-prefixed).
+    public static final int LOG_FIXED = 23;
+    public static final int LOG_UNREAD = 1;
+    public static final int LOG_POS = 2;
+    public static final int LOG_LONG = 4;
+    public static final int LOG_PART = 8;
+    public static final int LOG_PART_SHIFT = 4;
+    /** Event source byte for JL1 (Src::Jl1, last in Src::ALL). */
+    public static final int SRC_JL1 = 9;
+
+    public static String statusName(int status) {
+        switch (status) {
+            case STATUS_OK: return "ok";
+            case STATUS_BAD_FRAME: return "bad frame";
+            case STATUS_UNKNOWN_TYPE: return "unknown type";
+            case STATUS_BAD_ARG: return "bad argument";
+            case STATUS_REFUSED: return "refused";
+            case STATUS_NOT_AUTHORISED: return "not authorised (PIN?)";
+            case STATUS_BUSY: return "busy";
+            case STATUS_NOT_FOUND: return "not found";
+            case STATUS_INVALID: return "invalid";
+            case STATUS_CANCELLED: return "cancelled";
+            default: return "status " + status;
+        }
+    }
+
+    // ------------------------------------------------------------ framing
+
+    /** CRC-16/CCITT-FALSE (check value for "123456789" is 0x29B1). */
+    public static int crc16(byte[] data, int off, int len) {
+        int crc = 0xFFFF;
+        for (int i = off; i < off + len; i++) {
+            crc ^= (data[i] & 0xFF) << 8;
+            for (int bit = 0; bit < 8; bit++) {
+                crc = (crc & 0x8000) != 0 ? (crc << 1) ^ 0x1021 : crc << 1;
+                crc &= 0xFFFF;
+            }
+        }
+        return crc;
+    }
+
+    public static byte[] cobsEncode(byte[] src) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(src.length + 2);
+        int codeAt = 0;
+        out.write(0); // placeholder for the first code byte
+        int code = 1;
+        for (byte b : src) {
+            if (b == 0) {
+                byte[] cur = out.toByteArray();
+                cur[codeAt] = (byte) code;
+                out.reset();
+                out.write(cur, 0, cur.length);
+                codeAt = out.size();
+                out.write(0);
+                code = 1;
+            } else {
+                out.write(b);
+                code++;
+                if (code == 0xFF) {
+                    byte[] cur = out.toByteArray();
+                    cur[codeAt] = (byte) code;
+                    out.reset();
+                    out.write(cur, 0, cur.length);
+                    codeAt = out.size();
+                    out.write(0);
+                    code = 1;
+                }
+            }
+        }
+        byte[] result = out.toByteArray();
+        result[codeAt] = (byte) code;
+        return result;
+    }
+
+    /** COBS-decode one frame's bytes (no delimiter); null if malformed. */
+    public static byte[] cobsDecode(byte[] buf, int off, int len) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(len);
+        int i = off;
+        int end = off + len;
+        while (i < end) {
+            int code = buf[i] & 0xFF;
+            if (code == 0 || i + code > end) return null;
+            for (int k = 1; k < code; k++) out.write(buf[i + k]);
+            i += code;
+            if (code < 0xFF && i < end) out.write(0);
+        }
+        return out.toByteArray();
+    }
+
+    /** One frame on the wire: COBS body + 0x00 delimiter. */
+    public static byte[] buildFrame(int type, int seq, byte[] payload) {
+        if (payload.length > MAX_PAYLOAD) {
+            throw new IllegalArgumentException("payload too long: " + payload.length);
+        }
+        byte[] body = new byte[2 + payload.length + 2];
+        body[0] = (byte) type;
+        body[1] = (byte) seq;
+        System.arraycopy(payload, 0, body, 2, payload.length);
+        int crc = crc16(body, 0, 2 + payload.length);
+        body[2 + payload.length] = (byte) crc;
+        body[3 + payload.length] = (byte) (crc >>> 8);
+        byte[] encoded = cobsEncode(body);
+        byte[] wire = new byte[encoded.length + 1];
+        System.arraycopy(encoded, 0, wire, 0, encoded.length);
+        wire[encoded.length] = 0;
+        return wire;
+    }
+
+    public static final class Frame {
+        public final int type;
+        public final int seq;
+        /** Payload; for answers the first byte is the status. */
+        public final byte[] payload;
+
+        Frame(int type, int seq, byte[] payload) {
+            this.type = type;
+            this.seq = seq;
+            this.payload = payload;
+        }
+
+        public int status() {
+            return payload.length > 0 ? payload[0] & 0xFF : -1;
+        }
+    }
+
+    /**
+     * Streaming parser: feed raw Bluetooth bytes in any chunking, get
+     * whole CRC-checked frames back. Bytes before the first delimiter
+     * that don't decode are dropped (module noise / partial frames).
+     */
+    public static final class Parser {
+        private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
+        private int dropped;
+
+        public int droppedFrames() { return dropped; }
+
+        public List<Frame> feed(byte[] data) {
+            List<Frame> frames = new ArrayList<>();
+            for (byte b : data) {
+                if (b != 0) {
+                    pending.write(b);
+                    if (pending.size() > MAX_PAYLOAD + 16) {
+                        // Runaway without a delimiter: resync.
+                        pending.reset();
+                        dropped++;
+                    }
+                    continue;
+                }
+                if (pending.size() == 0) continue;
+                byte[] raw = pending.toByteArray();
+                pending.reset();
+                Frame frame = parseOne(raw);
+                if (frame != null) frames.add(frame);
+                else dropped++;
+            }
+            return frames;
+        }
+
+        private static Frame parseOne(byte[] raw) {
+            byte[] body = cobsDecode(raw, 0, raw.length);
+            if (body == null || body.length < 4 || body.length > MAX_PAYLOAD + 4) {
+                return null;
+            }
+            int n = body.length;
+            int crc = (body[n - 2] & 0xFF) | ((body[n - 1] & 0xFF) << 8);
+            if (crc16(body, 0, n - 2) != crc) return null;
+            byte[] payload = new byte[n - 4];
+            System.arraycopy(body, 2, payload, 0, payload.length);
+            return new Frame(body[0] & 0xFF, body[1] & 0xFF, payload);
+        }
+    }
+
+    // ------------------------------------------------------------ requests
+
+    /**
+     * HELLO payload: protocol version, 8 reserved bytes (bit 0 of the
+     * first asks for compression — we don't), then the client name.
+     * Firmware test vector: [1, 0,0,0,0,0,0,0,0, 'p','c'].
+     */
+    public static byte[] helloPayload(String clientName) {
+        byte[] name = clientName.getBytes(StandardCharsets.US_ASCII);
+        byte[] p = new byte[9 + name.length];
+        p[0] = PROTOCOL;
+        System.arraycopy(name, 0, p, 9, name.length);
+        return p;
+    }
+
+    /** AUTH payload: the radio PIN as ASCII digits (4-6). */
+    public static byte[] authPayload(String pin) {
+        return pin.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** CMD payload: one terminal command line, no newline. */
+    public static byte[] cmdPayload(String line) {
+        byte[] p = line.getBytes(StandardCharsets.UTF_8);
+        if (p.length > MAX_PAYLOAD) {
+            throw new IllegalArgumentException("command too long");
+        }
+        return p;
+    }
+
+    /** SUBSCRIBE payload: event mask (SUB_LOG for event-log pushes). */
+    public static byte[] subscribePayload(int mask) {
+        return new byte[]{(byte) mask};
+    }
+
+    /**
+     * LOG_READ payload: records with a sequence number below
+     * {@code before} (0xFFFFFFFF = from the newest), at most
+     * {@code most} of them.
+     */
+    public static byte[] logReadPayload(long before, int most) {
+        return new byte[]{
+                (byte) before, (byte) (before >>> 8),
+                (byte) (before >>> 16), (byte) (before >>> 24),
+                (byte) most};
+    }
+
+    // ------------------------------------------------------------ answers
+
+    public static final class Hello {
+        public int protocol;
+        public int maxPayload;
+        /** False: send AUTH (PIN) first. */
+        public boolean mayGoOn;
+        public String firmwareVersion = "";
+        public int build;
+        public int caps;
+
+        public boolean hasLineCmds() { return (caps & CAP_LINE_CMDS) != 0; }
+    }
+
+    /**
+     * Parse a HELLO answer payload (status byte first): protocol, max
+     * payload, may-go-on, length-prefixed firmware version, build byte,
+     * capability byte, then layout/list bytes we don't need.
+     */
+    public static Hello parseHello(byte[] payload) {
+        if (payload.length < 4 || payload[0] != STATUS_OK) return null;
+        Hello h = new Hello();
+        h.protocol = payload[1] & 0xFF;
+        h.maxPayload = payload[2] & 0xFF;
+        h.mayGoOn = payload[3] != 0;
+        int i = 4;
+        if (i < payload.length) {
+            int len = payload[i] & 0xFF;
+            i++;
+            int take = Math.min(len, payload.length - i);
+            h.firmwareVersion = new String(payload, i, take, StandardCharsets.UTF_8);
+            i += len;
+        }
+        if (i < payload.length) h.build = payload[i++] & 0xFF;
+        if (i < payload.length) h.caps = payload[i] & 0xFF;
+        return h;
+    }
+
+    /** CMD/MORE answer: status, more-flag, then output text. */
+    public static final class CmdAnswer {
+        public int status;
+        public boolean more;
+        public String text = "";
+    }
+
+    public static CmdAnswer parseCmdAnswer(byte[] payload) {
+        CmdAnswer a = new CmdAnswer();
+        if (payload.length == 0) {
+            a.status = -1;
+            return a;
+        }
+        a.status = payload[0] & 0xFF;
+        if (a.status == STATUS_OK) {
+            a.more = payload.length > 1 && payload[1] != 0;
+            if (payload.length > 2) {
+                a.text = new String(payload, 2, payload.length - 2,
+                        StandardCharsets.UTF_8);
+            }
+        } else if (payload.length > 1) {
+            // Refusals carry the terminal's reason as text.
+            a.text = new String(payload, 1, payload.length - 1,
+                    StandardCharsets.UTF_8);
+        }
+        return a;
+    }
+
+    // ------------------------------------------------------------ event log
+
+    public static final class LogRecord {
+        public long seq;
+        public long agoSeconds;
+        public int src;
+        public int slot;
+        public int flags;
+        /** Frequency in 10 Hz units, as the firmware stores it. */
+        public long freq10Hz;
+        public long id;
+        public int x;
+        public int y;
+        public boolean hasPos;
+        public double lat;
+        public double lon;
+        public String name = "";
+        public String text = "";
+        /** Offset just past this record in the parsed buffer. */
+        public int nextOffset;
+
+        public boolean isJl1() { return src == SRC_JL1; }
+        public boolean isLongHead() { return (flags & LOG_LONG) != 0; }
+        public boolean isPart() { return (flags & LOG_PART) != 0; }
+        public int partNumber() { return (flags >>> LOG_PART_SHIFT) & 3; }
+        public double freqMHz() { return freq10Hz * 10.0 / 1_000_000.0; }
+    }
+
+    private static long u32(byte[] b, int off) {
+        return (b[off] & 0xFFL) | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16) | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    private static int i32(byte[] b, int off) {
+        return (int) u32(b, off);
+    }
+
+    private static int u16(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    /**
+     * Parse one event-log record at {@code off} (as LOG_READ and the
+     * SUB_LOG EVENT give it); null if it doesn't fit / is malformed.
+     */
+    public static LogRecord parseLogRecord(byte[] b, int off) {
+        if (off < 0 || off + LOG_FIXED > b.length) return null;
+        LogRecord r = new LogRecord();
+        r.seq = u32(b, off);
+        r.agoSeconds = u32(b, off + 4);
+        r.src = b[off + 8] & 0xFF;
+        r.slot = b[off + 9] & 0xFF;
+        r.flags = b[off + 10] & 0xFF;
+        r.freq10Hz = u32(b, off + 11);
+        r.id = u32(b, off + 15);
+        r.x = u16(b, off + 19);
+        r.y = u16(b, off + 21);
+        int i = off + LOG_FIXED;
+        r.hasPos = (r.flags & LOG_POS) != 0;
+        if (r.hasPos) {
+            if (i + 8 > b.length) return null;
+            r.lat = i32(b, i) / 1e7;
+            r.lon = i32(b, i + 4) / 1e7;
+            i += 8;
+        }
+        if (i >= b.length) return null;
+        int nameLen = b[i++] & 0xFF;
+        if (i + nameLen > b.length) return null;
+        r.name = new String(b, i, nameLen, StandardCharsets.UTF_8);
+        i += nameLen;
+        if (i >= b.length) return null;
+        int textLen = b[i++] & 0xFF;
+        if (i + textLen > b.length) return null;
+        r.text = new String(b, i, textLen, StandardCharsets.UTF_8);
+        i += textLen;
+        r.nextOffset = i;
+        return r;
+    }
+
+    public static final class LogRead {
+        public int status;
+        /** Next sequence number (newest + 1; 0 when the log is empty). */
+        public long topSeq;
+        public int kept;
+        public final List<LogRecord> records = new ArrayList<>();
+    }
+
+    /**
+     * Parse a LOG_READ answer payload (status first): next seq (u32),
+     * records held (u16), count (u8), then that many records,
+     * newest first.
+     */
+    public static LogRead parseLogRead(byte[] payload) {
+        LogRead out = new LogRead();
+        if (payload.length == 0) {
+            out.status = -1;
+            return out;
+        }
+        out.status = payload[0] & 0xFF;
+        if (out.status != STATUS_OK || payload.length < 8) return out;
+        out.topSeq = u32(payload, 1);
+        out.kept = u16(payload, 5);
+        int count = payload[7] & 0xFF;
+        int off = 8;
+        for (int n = 0; n < count; n++) {
+            LogRecord r = parseLogRecord(payload, off);
+            if (r == null) break;
+            out.records.add(r);
+            off = r.nextOffset;
+        }
+        return out;
+    }
+
+    /**
+     * Parse an EVENT frame payload; returns the log record for a
+     * SUB_LOG event (kind 5, then one record), else null.
+     */
+    public static LogRecord parseEventLog(byte[] payload) {
+        if (payload.length < 1 + LOG_FIXED || payload[0] != EVENT_LOG) {
+            return null;
+        }
+        return parseLogRecord(payload, 1);
+    }
+
+    // ------------------------------------------------------------ JL1 in the log
+
+    /**
+     * A JL1 message as the radio's event log carries it: name is the
+     * sender identity; text is the display text the firmware built —
+     * directed chat as "SRC &gt; DST: text", CQ as "CQ text", HELLO as
+     * "HELLO text", ACK as "ACK SRC &gt; DST msg N", broadcast chat as
+     * the plain text. Long texts continue in LOG_PART records.
+     */
+    public static final class Jl1Log {
+        public String from = "";
+        /** "*" for broadcast/CQ/HELLO, else the addressed station. */
+        public String dst = "*";
+        public boolean broadcast = true;
+        public String text = "";
+        public boolean ack;
+    }
+
+    public static Jl1Log parseJl1Log(LogRecord r) {
+        if (r == null || !r.isJl1()) return null;
+        Jl1Log j = new Jl1Log();
+        j.from = r.name;
+        String text = r.text;
+        // "[Part i/n] " prefix on multi-fragment messages.
+        if (text.startsWith("[Part ") && text.length() > 13
+                && text.charAt(12) == ' ') {
+            text = text.substring(13);
+        }
+        String directedPrefix = r.name + " > ";
+        if (text.startsWith(directedPrefix)) {
+            int colon = text.indexOf(": ", directedPrefix.length());
+            if (colon > directedPrefix.length()) {
+                j.dst = text.substring(directedPrefix.length(), colon);
+                j.broadcast = false;
+                j.text = text.substring(colon + 2);
+                return j;
+            }
+        }
+        if (text.startsWith("ACK ")) {
+            j.ack = true;
+            j.text = text;
+            return j;
+        }
+        j.text = text;
+        return j;
+    }
+}

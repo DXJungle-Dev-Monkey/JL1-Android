@@ -12,9 +12,10 @@ import android.graphics.Shader;
 import android.view.View;
 
 /**
- * Professional audio scope for the acoustic path: top half FFT spectrum
- * with peak hold and a thin waveform strip, bottom half a scrolling
- * waterfall of the same FFT in the Monkey Talkie CW-decoder heat
+ * Professional audio scope for the acoustic path: FFT spectrum with
+ * peak hold and a thin waveform strip on top (about two thirds), a
+ * scrolling waterfall of the same FFT below it (about one third) in
+ * the Monkey Talkie CW-decoder heat
  * colours, plus a level meter. Fed from
  * the existing capture/playback paths (12 kHz samples) — it never opens
  * the microphone itself, so it cannot disturb the JL1 decoder. Shows RX
@@ -55,8 +56,8 @@ public class AudioScopeView extends View {
     // older rows sink down. Pixels live in a reused array + bitmap, so
     // onDraw never allocates for the waterfall.
     private static final int WATERFALL_COLS = 144;
-    private static final int WATERFALL_ROWS = 96;
-    private static final long WATERFALL_ROW_MS = 90;
+    private static final int WATERFALL_ROWS = 48;
+    private static final long WATERFALL_ROW_MS = 180;
     private final int[] waterfallPixels = new int[WATERFALL_COLS * WATERFALL_ROWS];
     private final Bitmap waterfallBitmap = Bitmap.createBitmap(
             WATERFALL_COLS, WATERFALL_ROWS, Bitmap.Config.ARGB_8888);
@@ -226,11 +227,12 @@ public class AudioScopeView extends View {
         float pad = 10 * density;
         float meterW = 16 * density;
         float labelH = 16 * density;
-        // Top half spectrum, thin waveform strip, bottom half waterfall.
+        // Spectrum about two thirds, thin waveform strip, waterfall
+        // about one third (panel is 150 dp since v0.2.7).
         float specTop = pad + labelH;
-        float specBottom = h * 0.46f;
-        float waveH = h * 0.09f;
-        float waterfallTop = specBottom + labelH + waveH + 6 * density;
+        float specBottom = h * 0.52f;
+        float waveH = h * 0.07f;
+        float waterfallTop = specBottom + labelH + waveH + 4 * density;
         float waterfallBottom = h - pad;
         float specLeft = pad;
         float specRight = w - pad - meterW - 8 * density;

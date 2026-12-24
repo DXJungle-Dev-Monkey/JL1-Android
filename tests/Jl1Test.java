@@ -8,6 +8,8 @@
 //     app/src/main/java/nl/dxjungle/jl1/Distance.java \
 //     app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
 //     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
+//     app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
+//     app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -23,6 +25,8 @@ import java.io.File;
 import nl.dxjungle.jl1.PskReporter;
 import nl.dxjungle.jl1.AudioLevels;
 import nl.dxjungle.jl1.WaterfallPalette;
+import nl.dxjungle.jl1.FerriteLink;
+import nl.dxjungle.jl1.FerriteClient;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1089,6 +1093,215 @@ public class Jl1Test {
                 WaterfallPalette.colorForDb(-120f, -90f, -6f) == 0xFF0F2A45, "");
     }
 
+
+    private static byte[] logRecordBytes(long seq, int src, int flags,
+                                         String name, String text) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        java.util.function.LongConsumer u32 = v -> {
+            out.write((int) v); out.write((int) (v >>> 8));
+            out.write((int) (v >>> 16)); out.write((int) (v >>> 24));
+        };
+        u32.accept(seq); u32.accept(12); // seq, ago
+        out.write(src); out.write(2); out.write(flags);
+        u32.accept(43_475_000L); // 434.750 MHz in 10 Hz
+        u32.accept(7); // id
+        out.write(0); out.write(0); out.write(0); out.write(0); // x, y
+        byte[] n = name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] t = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        out.write(n.length); out.write(n, 0, n.length);
+        out.write(t.length); out.write(t, 0, t.length);
+        return out.toByteArray();
+    }
+
+    private static void ferriteLinkTests() {
+        // Firmware vectors (ferrite-core link.rs tests).
+        check("ferrite crc check value",
+                FerriteLink.crc16("123456789".getBytes(
+                        java.nio.charset.StandardCharsets.US_ASCII), 0, 9)
+                        == 0x29B1, "");
+        byte[] hello = FerriteLink.helloPayload("pc");
+        check("ferrite hello payload vector",
+                java.util.Arrays.equals(hello,
+                        new byte[]{1, 0, 0, 0, 0, 0, 0, 0, 0, 'p', 'c'}),
+                java.util.Arrays.toString(hello));
+        // Frame round-trip through the streaming parser, split chunks.
+        byte[] wire = FerriteLink.buildFrame(FerriteLink.CMD, 7,
+                FerriteLink.cmdPayload("slot"));
+        FerriteLink.Parser parser = new FerriteLink.Parser();
+        java.util.List<FerriteLink.Frame> frames = new java.util.ArrayList<>();
+        frames.addAll(parser.feed(java.util.Arrays.copyOfRange(wire, 0, 3)));
+        frames.addAll(parser.feed(
+                java.util.Arrays.copyOfRange(wire, 3, wire.length)));
+        check("ferrite frame round trip",
+                frames.size() == 1 && frames.get(0).type == FerriteLink.CMD
+                        && frames.get(0).seq == 7
+                        && new String(frames.get(0).payload,
+                                java.nio.charset.StandardCharsets.UTF_8)
+                                .equals("slot"), "");
+        // Damaged frame is dropped, next good frame still parses.
+        byte[] bad = wire.clone();
+        bad[3] ^= 0x40;
+        FerriteLink.Parser p2 = new FerriteLink.Parser();
+        java.util.List<FerriteLink.Frame> f2 = new java.util.ArrayList<>();
+        f2.addAll(p2.feed(bad));
+        f2.addAll(p2.feed(wire));
+        check("ferrite damaged frame dropped",
+                f2.size() == 1 && p2.droppedFrames() == 1, "");
+        // COBS with embedded zeros.
+        byte[] zeros = {0x11, 0, 0x22, 0, 0};
+        byte[] enc = FerriteLink.cobsEncode(zeros);
+        check("ferrite cobs zeros",
+                java.util.Arrays.equals(
+                        FerriteLink.cobsDecode(enc, 0, enc.length), zeros), "");
+        // HELLO answer: ok, protocol 1, max 240, may go, version, build, caps.
+        byte[] helloAns = {0, 1, (byte) 240, 1, 6, '0', '.', '9', '.', '1', '8',
+                1, FerriteLink.CAP_LINE_CMDS, 3, 3, 0, 0, 0, 0};
+        FerriteLink.Hello h = FerriteLink.parseHello(helloAns);
+        check("ferrite hello answer",
+                h != null && h.mayGoOn && h.hasLineCmds()
+                        && h.firmwareVersion.equals("0.9.18"), "");
+        helloAns[3] = 0;
+        check("ferrite hello pin needed",
+                !FerriteLink.parseHello(helloAns).mayGoOn, "");
+        // CMD answer with more-flag and refusal text.
+        FerriteLink.CmdAnswer ca = FerriteLink.parseCmdAnswer(
+                new byte[]{0, 1, 'a', '\n'});
+        check("ferrite cmd more", ca.status == 0 && ca.more
+                && ca.text.equals("a\n"), "");
+        FerriteLink.CmdAnswer refused = FerriteLink.parseCmdAnswer(
+                ("	unknown command").getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        check("ferrite cmd refusal text",
+                refused.status == FerriteLink.STATUS_INVALID
+                        && refused.text.equals("unknown command"), "");
+        // LOG_READ answer with a JL1 directed record.
+        byte[] rec = logRecordBytes(41, FerriteLink.SRC_JL1, 1,
+                "PD1XYZ", "PD1XYZ > 19XX01: QRV JL1 JO22NC");
+        java.io.ByteArrayOutputStream lr = new java.io.ByteArrayOutputStream();
+        lr.write(0); // status
+        lr.write(42); lr.write(0); lr.write(0); lr.write(0); // top seq
+        lr.write(5); lr.write(0); // kept
+        lr.write(1); // count
+        lr.write(rec, 0, rec.length);
+        FerriteLink.LogRead read = FerriteLink.parseLogRead(lr.toByteArray());
+        check("ferrite log read",
+                read.status == 0 && read.topSeq == 42 && read.kept == 5
+                        && read.records.size() == 1
+                        && read.records.get(0).isJl1()
+                        && Math.abs(read.records.get(0).freqMHz() - 434.750) < 0.001,
+                "");
+        FerriteLink.Jl1Log jl1 = FerriteLink.parseJl1Log(read.records.get(0));
+        check("ferrite jl1 directed log",
+                jl1 != null && jl1.from.equals("PD1XYZ")
+                        && jl1.dst.equals("19XX01") && !jl1.broadcast
+                        && jl1.text.equals("QRV JL1 JO22NC"), "");
+        // Broadcast, CQ and ACK log texts.
+        FerriteLink.LogRecord bcast = FerriteLink.parseLogRecord(
+                logRecordBytes(42, 9, 0, "19XX01", "CQ 19XX01 JO22NC"), 0);
+        FerriteLink.Jl1Log bj = FerriteLink.parseJl1Log(bcast);
+        check("ferrite jl1 broadcast log",
+                bj != null && bj.broadcast && bj.dst.equals("*"), "");
+        FerriteLink.LogRecord ack = FerriteLink.parseLogRecord(
+                logRecordBytes(43, 9, 0, "19XX01", "ACK 19XX01 > PD1XYZ msg 7"), 0);
+        check("ferrite jl1 ack log", FerriteLink.parseJl1Log(ack).ack, "");
+        // Non-JL1 source is not a JL1 log.
+        FerriteLink.LogRecord p2000 = FerriteLink.parseLogRecord(
+                logRecordBytes(44, 8, 0, "1234567", "page text"), 0);
+        check("ferrite non-jl1 log", FerriteLink.parseJl1Log(p2000) == null, "");
+        // EVENT frame carrying a log record.
+        byte[] event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        FerriteLink.LogRecord ev = FerriteLink.parseEventLog(event);
+        check("ferrite event log", ev != null && ev.seq == 41, "");
+        // LOG_READ request payload.
+        check("ferrite log read payload",
+                java.util.Arrays.equals(
+                        FerriteLink.logReadPayload(0xFFFFFFFFL, 8),
+                        new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF,
+                                (byte) 0xFF, 8}), "");
+    }
+
+    private static void ferriteClientTests() {
+        // Fake radio: answer HELLO (may go), LOG_READ seed, SUBSCRIBE,
+        // then push a JL1 event; CMD jl1 gets refused like today's
+        // firmware (no jl1 terminal command yet).
+        final java.util.List<byte[]> sent = new java.util.ArrayList<>();
+        final java.util.List<String> console = new java.util.ArrayList<>();
+        final java.util.List<FerriteLink.Jl1Log> heard = new java.util.ArrayList<>();
+        final boolean[] ready = {false};
+        FerriteClient[] clientBox = new FerriteClient[1];
+        FerriteClient.Listener listener = new FerriteClient.Listener() {
+            @Override public void onConsole(String line) { console.add(line); }
+            @Override public void onStatus(String status) { }
+            @Override public void onReady(FerriteLink.Hello hello) {
+                ready[0] = true;
+            }
+            @Override public void onAuthNeeded() { }
+            @Override public void onJl1Log(FerriteLink.LogRecord r,
+                                            FerriteLink.Jl1Log j) {
+                heard.add(j);
+            }
+            @Override public void onOtherLog(FerriteLink.LogRecord r) { }
+        };
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    sent.add(bytes);
+                    // Decode the request and answer it.
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        byte[] payload;
+                        switch (req.type) {
+                            case FerriteLink.HELLO:
+                                payload = new byte[]{0, 1, (byte) 240, 1,
+                                        6, '0', '.', '9', '.', '1', '8',
+                                        1, FerriteLink.CAP_LINE_CMDS};
+                                break;
+                            case FerriteLink.LOG_READ:
+                                payload = new byte[]{0, 10, 0, 0, 0, 3, 0, 0};
+                                break;
+                            case FerriteLink.SUBSCRIBE:
+                                payload = new byte[]{0, FerriteLink.SUB_LOG, 1};
+                                break;
+                            case FerriteLink.CMD:
+                                payload = ("	unknown command: jl1")
+                                        .getBytes(java.nio.charset
+                                                .StandardCharsets.UTF_8);
+                                break;
+                            default:
+                                payload = new byte[]{0};
+                        }
+                        clientBox[0].feed(FerriteLink.buildFrame(
+                                req.type | FerriteLink.ANSWER, req.seq, payload));
+                    }
+                },
+                (ms, r) -> { }, // timers never fire in the test
+                listener);
+        clientBox[0] = client;
+        client.onTransportReady();
+        check("ferrite client ready after hello+subscribe", ready[0], "");
+        // Push a JL1 event-log entry (seq 10, after the seed top of 10).
+        byte[] rec = logRecordBytes(10, FerriteLink.SRC_JL1, 1,
+                "PD1XYZ", "PD1XYZ QRV JL1");
+        byte[] event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 1, event));
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 2, event));
+        check("ferrite client jl1 event once (dedupe)",
+                heard.size() == 1 && heard.get(0).from.equals("PD1XYZ"), "");
+        // jl1 command refused honestly.
+        final int[] cmdStatus = {-99};
+        final String[] cmdText = {""};
+        client.command("jl1 cq PD1XYZ QRV JL1", (status, text) -> {
+            cmdStatus[0] = status;
+            cmdText[0] = text;
+        });
+        check("ferrite client jl1 refused",
+                cmdStatus[0] == FerriteLink.STATUS_INVALID
+                        && cmdText[0].contains("unknown command"), cmdText[0]);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -1100,6 +1313,8 @@ public class Jl1Test {
         distanceTests();
         audioLevelsTests();
         waterfallPaletteTests();
+        ferriteLinkTests();
+        ferriteClientTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

@@ -3,6 +3,30 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.7 — 2026-12-24
+
+- **Connection choice: Audio / Monkey Talkie (Bluetooth)** — Settings
+  now starts with a Connection dropdown. Audio (default) is the
+  existing acoustic path. Monkey Talkie mode (experimental) turns the
+  microphone/speaker off and speaks the real Ferrite link protocol v1
+  to the radio over BLE: HELLO, PIN AUTH when the radio asks,
+  SUBSCRIBE to event-log pushes plus LOG_READ seeding/polling, and a
+  terminal console (CMD/MORE) with copyable output. JL1 messages the
+  radio decoded appear in Chats with sender/text (directed traffic
+  keeps its "SRC > DST" routing, long messages reassemble from log
+  parts). Sending is wired to the proposed `jl1 send` / `jl1 cq`
+  terminal command (docs/BT-COMPANION.md); current firmware does not
+  have it yet, so refusals are shown honestly in chat status and
+  console. Not yet proven on hardware.
+- **Preferred band is a dropdown** — PSK Reporter band (11 m 27.250 /
+  10 m 29.600 / 70 cm 434.750) is now a proper dropdown in Settings
+  instead of chips; still persistent and applied immediately.
+- **Smaller waterfall** — scope panel back from 216 dp to 150 dp:
+  spectrum about two thirds, waterfall about one third, same
+  CW-decoder colours, clipping alert and level meter unchanged.
+- 187 JVM tests green (19 new for the Ferrite link codec/client,
+  including firmware test vectors).
+
 ## v0.2.6 — 2026-12-24
 
 - **Scope + waterfall** — the audio scope is now split in two: top half
