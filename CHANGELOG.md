@@ -3,6 +3,39 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.11 — 2026-12-24
+
+Field reports the same morning: messages from a station that had
+not been added by hand did not show in All messages and did not
+land under that station's chat; plus a request for a sound when a
+message is received.
+
+- **Directed messages always group under the sender** — routing
+  used to require DST to equal the app callsign exactly; a message
+  addressed to the radio's callsign (or with an identity@grid
+  suffix, or while the app still said NOCALL) landed only in
+  Channel and the sender's chat never appeared. Now every received
+  message goes to All messages, a directed message groups under
+  the peer (chat + station auto-created, picker chip included),
+  and traffic not addressed to the app callsign also stays visible
+  in Channel with a "to DST" label. The Ferrite HELLO does not
+  carry the radio's identity, so this generous rule is deliberate:
+  no received message can silently disappear.
+- **Log parsing hardened** — "SRC > DST: text" no longer requires
+  SRC to match the record name byte-for-byte (case, @suffix,
+  truncation, empty name), plain broadcast text containing " > "
+  stays broadcast, and ACK log entries keep their SRC/DST and now
+  also appear in All messages and the peer chat.
+- **Sound on received message** — short notification sound for
+  live received messages in Audio and Monkey Talkie mode, also
+  with the screen off (foreground service). Settings toggle
+  "Sound on received message", default on; silent/vibrate ringer
+  mode and Do Not Disturb (total silence / alarms only) are
+  respected, own messages and ACKs stay quiet, and a catch-up
+  batch after reconnect beeps at most once.
+- 231 JVM tests green (12 new: chat routing incl. directed-to-radio
+  and NOCALL, robust JL1 log parsing).
+
 ## v0.2.10 — 2026-12-24
 
 Regression fix + auto-connect, from a field report the same morning:

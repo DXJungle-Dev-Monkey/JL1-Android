@@ -34,7 +34,13 @@ public class FerriteClient {
         /** Session is authorised (or needed no PIN) and subscribed. */
         void onReady(FerriteLink.Hello hello);
         void onAuthNeeded();
-        void onJl1Log(FerriteLink.LogRecord record, FerriteLink.Jl1Log jl1);
+        /**
+         * A JL1 log entry. {@code live} is false for the seed
+         * catch-up batch after (re)connect, true for EVENT pushes
+         * and poll finds — the UI sounds at most once for a batch.
+         */
+        void onJl1Log(FerriteLink.LogRecord record,
+                      FerriteLink.Jl1Log jl1, boolean live);
         void onOtherLog(FerriteLink.LogRecord record);
     }
 
@@ -227,7 +233,7 @@ public class FerriteClient {
             FerriteLink.LogRecord record =
                     FerriteLink.parseEventLog(frame.payload);
             if (record != null) {
-                deliverLog(record, false);
+                deliverLog(record, true);
             } else if (frame.payload.length > 0
                     && FerriteLink.isKnownEventKind(frame.payload[0] & 0xFF)) {
                 // Known push we did not subscribe to (STATE, HEARD,
@@ -423,7 +429,7 @@ public class FerriteClient {
             int before = (int) Math.max(0,
                     read.topSeq - missedFrom);
             for (int i = read.records.size() - 1; i >= 0; i--) {
-                deliverLog(read.records.get(i), true);
+                deliverLog(read.records.get(i), false);
             }
             if (before > 0) {
                 listener.onConsole("Event log: caught up on "
@@ -448,7 +454,7 @@ public class FerriteClient {
         if (read.topSeq > logTopSeq) logTopSeq = read.topSeq;
     }
 
-    private void deliverLog(FerriteLink.LogRecord record, boolean fromPoll) {
+    private void deliverLog(FerriteLink.LogRecord record, boolean live) {
         if (record.seq <= lastDeliveredSeq) {
             // Already shown in an earlier session/push: never twice.
             seenLogSeq.add(record.seq);
@@ -466,7 +472,7 @@ public class FerriteClient {
             lastDeliveredSeq = record.seq;
         }
         FerriteLink.Jl1Log jl1 = FerriteLink.parseJl1Log(record);
-        if (jl1 != null) listener.onJl1Log(record, jl1);
+        if (jl1 != null) listener.onJl1Log(record, jl1, live);
         else listener.onOtherLog(record);
     }
 

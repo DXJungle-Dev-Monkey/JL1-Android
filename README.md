@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk"><strong>⬇ Download JL1 Chat v0.2.10 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk"><strong>⬇ Download JL1 Chat v0.2.11 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)
+- **Direct APK:** [JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.10 release APK:
+SHA-256 of the v0.2.11 release APK:
 
 ```
-ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e
+64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.10)
+## Features (v0.2.11)
 
 - **Chats + All messages** — a chronological **All messages** overview
   (every broadcast and directed message, received and sent, in Audio
@@ -82,7 +82,14 @@ audio scope receiving a CQ.
   chat. A red unread dot with count appears on the Chats tab, the
   overview and the chat itself when new traffic arrives elsewhere.
   Traffic addressed to other stations stays visible in the channel,
-  exactly like on the Monkey Talkie.
+  exactly like on the Monkey Talkie. A directed message always groups
+  under the sender's chat (auto-created, station included) — also when
+  it is addressed to the radio's callsign instead of the app callsign —
+  so no received message can silently disappear.
+- **Sound on received message** — a short notification sound when a
+  JL1 message comes in (Audio or Monkey Talkie mode, also with the
+  screen off), on by default, toggle in Settings. Silent mode and
+  Do Not Disturb are respected; own messages and ACKs stay quiet.
 - **Stations** — heard stations with last-heard time and SNR; send HELLO
   or CQ; tap a station to open a directed chat.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
@@ -252,7 +259,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.10 (versionCode 13).
+target SDK 34, version 0.2.11 (versionCode 14).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

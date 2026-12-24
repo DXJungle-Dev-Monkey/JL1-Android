@@ -21,7 +21,7 @@ the Monkey Talkie 950 Pro.
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)**
+**[JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.10 is
-`ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.11 is
+`64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.10.apk`.
+  `JL1Chat-v0.2.11.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -142,6 +142,15 @@ growing pauses (2 s up to 60 s); the status shows in Settings and on
 the notification. Disconnect in Settings or from the notification
 stops everything for this app session.
 
+**Every message visible + sound (v0.2.11):** a directed message
+always lands in All messages and under the sender's chat (created
+automatically, station included) — also when it is addressed to the
+radio's callsign instead of the callsign in the app; traffic for
+other stations also stays visible in Channel. A short notification
+sound plays when a message comes in (also with the screen off);
+turn it off under Settings → Received messages. Silent mode and
+Do Not Disturb are respected.
+
 **Remembered radio + catch-up (v0.2.10):** your Monkey Talkie is
 remembered after the first connect, and starting the app in Monkey
 Talkie mode reconnects it automatically — no trip to Settings
@@ -175,7 +184,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.10.apk` and downloaded completely (630 KB) —
+really called `JL1Chat-v0.2.11.apk` and downloaded completely (630 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

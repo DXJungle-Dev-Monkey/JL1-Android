@@ -12,6 +12,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
 //     app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
 //     app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java \
+//     app/src/main/java/nl/dxjungle/jl1/ChatRouting.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -31,6 +32,7 @@ import nl.dxjungle.jl1.FerriteLink;
 import nl.dxjungle.jl1.FerriteClient;
 import nl.dxjungle.jl1.UnreadChats;
 import nl.dxjungle.jl1.ReconnectBackoff;
+import nl.dxjungle.jl1.ChatRouting;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1270,7 +1272,8 @@ public class Jl1Test {
             }
             @Override public void onAuthNeeded() { }
             @Override public void onJl1Log(FerriteLink.LogRecord r,
-                                            FerriteLink.Jl1Log j) {
+                                            FerriteLink.Jl1Log j,
+                                            boolean live) {
                 heard.add(j);
             }
             @Override public void onOtherLog(FerriteLink.LogRecord r) { }
@@ -1385,7 +1388,8 @@ public class Jl1Test {
             @Override public void onReady(FerriteLink.Hello hello) { }
             @Override public void onAuthNeeded() { }
             @Override public void onJl1Log(FerriteLink.LogRecord r,
-                                            FerriteLink.Jl1Log j) {
+                                            FerriteLink.Jl1Log j,
+                                            boolean live) {
                 heard.add(j);
             }
             @Override public void onOtherLog(FerriteLink.LogRecord r) { }
@@ -1542,7 +1546,8 @@ public class Jl1Test {
             @Override public void onReady(FerriteLink.Hello hello) { }
             @Override public void onAuthNeeded() { }
             @Override public void onJl1Log(FerriteLink.LogRecord r,
-                                            FerriteLink.Jl1Log j) { }
+                                            FerriteLink.Jl1Log j,
+                                            boolean live) { }
             @Override public void onOtherLog(FerriteLink.LogRecord r) { }
         };
         FerriteClient client = new FerriteClient(
@@ -1592,6 +1597,79 @@ public class Jl1Test {
         check("manual refusal blocks again", client.isAutoAuthBlocked(), "");
     }
 
+
+    private static void chatRoutingTests() {
+        // Field bug 2026-12-24: directed to the radio's callsign
+        // (19XX01) while the app callsign differs (PD1XYZ): the
+        // message must group under the sender and also show in
+        // Channel, never vanish.
+        ChatRouting.Route r = ChatRouting.route(
+                "19XX02", "19XX01", false, "PD1XYZ");
+        check("routing directed to radio groups under sender",
+                r.chatKey.equals("19XX02") && r.alsoChannel && !r.forMe
+                        && r.status.equals("to 19XX01"), r.chatKey);
+        // Directed to the app callsign: peer chat only.
+        r = ChatRouting.route("19XX02", "PD1XYZ", false, "PD1XYZ");
+        check("routing directed to me",
+                r.chatKey.equals("19XX02") && !r.alsoChannel && r.forMe, "");
+        // identity@grid and case differences still count as me.
+        r = ChatRouting.route("19XX02", "pd1xyz@JO22NC", false, "PD1XYZ");
+        check("routing identity suffix tolerant", r.forMe, "");
+        // Broadcast/CQ: Channel.
+        r = ChatRouting.route("19XX02", "*", true, "PD1XYZ");
+        check("routing broadcast channel",
+                r.chatKey.equals("*") && !r.alsoChannel, "");
+        // Our own callsign in the radio log groups under the peer.
+        r = ChatRouting.route("PD1XYZ", "19XX02", false, "PD1XYZ");
+        check("routing own callsign groups under dst",
+                r.chatKey.equals("19XX02") && r.fromMe && r.alsoChannel, "");
+        // Unknown/empty sender still gets a visible chat key.
+        r = ChatRouting.route("", "19XX01", false, "PD1XYZ");
+        check("routing unknown sender visible",
+                r.chatKey.equals("?") && r.alsoChannel, "");
+        // NOCALL default: directed traffic still groups under sender.
+        r = ChatRouting.route("19XX02", "19XX01", false, "NOCALL");
+        check("routing nocall still groups",
+                r.chatKey.equals("19XX02") && r.alsoChannel, "");
+    }
+
+    private static void jl1LogParseRobustTests() {
+        // Name with identity suffix, SRC plain: still directed.
+        FerriteLink.Jl1Log j = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(logRecordBytes(50, 9, 0,
+                        "19XX02@JO22NC", "19XX02 > 19XX01: hallo"), 0));
+        check("log directed identity suffix",
+                j != null && !j.broadcast && j.dst.equals("19XX01")
+                        && j.text.equals("hallo"), "");
+        // Case difference between name and SRC.
+        j = FerriteLink.parseJl1Log(FerriteLink.parseLogRecord(
+                logRecordBytes(51, 9, 0, "19xx02",
+                        "19XX02 > PD1XYZ: hallo"), 0));
+        check("log directed case tolerant",
+                j != null && !j.broadcast && j.dst.equals("PD1XYZ"), "");
+        // Empty record name: SRC fills the sender.
+        j = FerriteLink.parseJl1Log(FerriteLink.parseLogRecord(
+                logRecordBytes(52, 9, 0, "",
+                        "19XX02 > 19XX01: hallo"), 0));
+        check("log directed empty name",
+                j != null && j.from.equals("19XX02")
+                        && j.dst.equals("19XX01"), "");
+        // Plain broadcast containing " > " stays broadcast.
+        j = FerriteLink.parseJl1Log(FerriteLink.parseLogRecord(
+                logRecordBytes(53, 9, 0, "19XX02",
+                        "signal > noise: all ok"), 0));
+        check("log broadcast arrow stays broadcast",
+                j != null && j.broadcast
+                        && j.text.equals("signal > noise: all ok"), "");
+        // ACK keeps SRC/DST for routing into All + peer chat.
+        j = FerriteLink.parseJl1Log(FerriteLink.parseLogRecord(
+                logRecordBytes(54, 9, 0, "19XX01",
+                        "ACK 19XX01 > 19XX02 msg 7"), 0));
+        check("log ack route parsed",
+                j != null && j.ack && j.from.equals("19XX01")
+                        && j.dst.equals("19XX02") && !j.broadcast, "");
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -1609,6 +1687,8 @@ public class Jl1Test {
         ferriteReconnectCatchUpTests();
         reconnectBackoffTests();
         ferritePinRetryTests();
+        chatRoutingTests();
+        jl1LogParseRobustTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

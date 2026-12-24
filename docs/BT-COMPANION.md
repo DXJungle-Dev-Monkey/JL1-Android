@@ -115,6 +115,22 @@ the app away can still kill the background link — reconnect from
 Settings then. Keeping the link open costs some battery (CPU mostly
 idle, BLE low-rate); Disconnect stops it completely.
 
+## Message routing + received sound (v0.2.11)
+
+The Ferrite HELLO does not carry the radio's callsign, so the app
+cannot tell "directed to my radio" from "directed to a third
+station" when DST differs from the app callsign. Routing is
+therefore generous by design: every JL1 log entry lands in All
+messages; a directed message groups under the sender's chat
+(auto-created with its station and picker chip); traffic not
+addressed to the app callsign also appears in Channel labelled
+"to DST". ACK entries appear in All messages and the peer chat
+too. A short notification sound plays for received messages
+(Settings toggle, default on; silent mode / Do Not Disturb
+respected; ACKs and own callsign quiet; catch-up batch beeps at
+most once), including with the screen off while the foreground
+service holds the connection.
+
 ## Auto-connect + catch-up (v0.2.10)
 
 The last connected Monkey Talkie is remembered (name + address in

@@ -603,29 +603,92 @@ public final class FerriteLink {
     public static Jl1Log parseJl1Log(LogRecord r) {
         if (r == null || !r.isJl1()) return null;
         Jl1Log j = new Jl1Log();
-        j.from = r.name;
-        String text = r.text;
+        j.from = r.name == null ? "" : r.name.trim();
+        String text = r.text == null ? "" : r.text;
         // "[Part i/n] " prefix on multi-fragment messages.
         if (text.startsWith("[Part ") && text.length() > 13
                 && text.charAt(12) == ' ') {
             text = text.substring(13);
         }
-        String directedPrefix = r.name + " > ";
-        if (text.startsWith(directedPrefix)) {
-            int colon = text.indexOf(": ", directedPrefix.length());
-            if (colon > directedPrefix.length()) {
-                j.dst = text.substring(directedPrefix.length(), colon);
+        // ACK first: "ACK SRC > DST msg N" also matches the directed
+        // shape below, and its SRC/DST are worth keeping.
+        if (text.startsWith("ACK ")) {
+            j.ack = true;
+            j.text = text;
+            String[] route = splitRoute(text.substring(4));
+            if (route != null) {
+                if (j.from.isEmpty()) j.from = route[0];
+                j.dst = route[1];
+                j.broadcast = false;
+            }
+            return j;
+        }
+        // Directed: "SRC > DST: text". Do not require SRC to equal
+        // the record name byte-for-byte (case, identity@grid suffix
+        // or a truncated name must not demote a directed message to
+        // anonymous broadcast — field bug 2026-12-24). The record
+        // name stays the sender when present; SRC fills an empty one.
+        String[] route = splitRoute(text);
+        if (route != null && senderMatches(route[0], j.from)) {
+            int colon = text.indexOf(": ", route[2].length());
+            if (colon >= 0) {
+                if (j.from.isEmpty()) j.from = route[0];
+                j.dst = route[1];
                 j.broadcast = false;
                 j.text = text.substring(colon + 2);
                 return j;
             }
         }
-        if (text.startsWith("ACK ")) {
-            j.ack = true;
-            j.text = text;
-            return j;
-        }
+        if (j.from.isEmpty()) j.from = "?";
         j.text = text;
         return j;
+    }
+
+    /**
+     * Split "SRC > DST: rest" (or "SRC > DST msg N") into
+     * {src, dst, prefixUpToDst}; null when the shape does not fit.
+     * Identities are single tokens without spaces or colons.
+     */
+    private static String[] splitRoute(String text) {
+        int arrow = text.indexOf(" > ");
+        if (arrow <= 0) return null;
+        String src = text.substring(0, arrow).trim();
+        if (!isIdentityToken(src)) return null;
+        int dstStart = arrow + 3;
+        int dstEnd = dstStart;
+        while (dstEnd < text.length()) {
+            char c = text.charAt(dstEnd);
+            if (c == ':' || c == ' ') break;
+            dstEnd++;
+        }
+        if (dstEnd == dstStart) return null;
+        String dst = text.substring(dstStart, dstEnd);
+        if (!isIdentityToken(dst)) return null;
+        return new String[]{src, dst, text.substring(0, dstEnd)};
+    }
+
+    /**
+     * The SRC token in the display text versus the record name:
+     * equal ignoring case and @suffix, one a truncation of the
+     * other, or no name at all. Anything else is plain broadcast
+     * text that merely contains " > " and stays broadcast.
+     */
+    private static boolean senderMatches(String src, String name) {
+        if (name.isEmpty()) return true;
+        String a = ChatRouting.callsignOf(src);
+        String b = ChatRouting.callsignOf(name);
+        return a.equals(b) || a.startsWith(b) || b.startsWith(a);
+    }
+
+    private static boolean isIdentityToken(String s) {
+        if (s.isEmpty() || s.length() > 32) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '@' || c == '.'
+                    || c == '-' || c == '_' || c == '/' || c == '*';
+            if (!ok) return false;
+        }
+        return true;
     }
 }

@@ -11,6 +11,12 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.app.NotificationManager;
+import android.media.AudioAttributes;
+import android.media.AudioManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.content.Intent;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -145,6 +151,8 @@ public class MainActivity extends Activity {
     private TextView locationStatusView;
     private static final int LOCATION_PERMISSION_REQUEST = 2;
     private boolean pskEnabled;
+    private boolean rxSound = true;
+    private long lastRxSoundAt;
     private PskReporter.Band pskBand;
     private PskReporter psk;
     private AudioScopeView scope;
@@ -186,6 +194,7 @@ public class MainActivity extends Activity {
         grid = prefs.getString("grid", "");
         sendLocation = SendLocation.Mode.fromOrdinal(prefs.getInt("sendLocation", 0));
         pskEnabled = prefs.getBoolean("pskEnabled", false);
+        rxSound = prefs.getBoolean("rxSound", true);
         pskBand = PskReporter.Band.fromName(prefs.getString("pskBand", "BAND_70CM"));
         speed = prefs.getInt("speed", 0);
         txLevel = prefs.getInt("txLevel", 70);
@@ -254,7 +263,7 @@ public class MainActivity extends Activity {
         session = new Jl1Protocol.Session(callsign, this::transmitFrame, new Jl1Protocol.Session.Events() {
             @Override public void onChat(String from, String dst, boolean broadcast,
                                          String text, int msgId, Double snr) {
-                ui.post(() -> addIncoming(from, dst, broadcast, text, snr));
+                ui.post(() -> { addIncoming(from, dst, broadcast, text, snr); playRxSound(); });
             }
             @Override public void onAck(String from, int msgId, int bitmap, Double snr) {
                 ui.post(() -> markAck(msgId));
@@ -267,12 +276,14 @@ public class MainActivity extends Activity {
                 ui.post(() -> noteStation(identity, snr, grid));
             }
             @Override public void onCq(String from, String text, Double snr) {
-                ui.post(() -> addIncoming(from, BROADCAST, true, "CQ: " + text, snr));
+                ui.post(() -> { addIncoming(from, BROADCAST, true, "CQ: " + text, snr);
+                        playRxSound(); });
             }
             @Override public void onHello(String from, String grid, String info) {
-                ui.post(() -> addIncoming(from, BROADCAST, true,
+                ui.post(() -> { addIncoming(from, BROADCAST, true,
                         "HELLO" + (grid == null || grid.isEmpty() ? "" : " " + grid)
-                                + (info.isEmpty() ? "" : " — " + info), null));
+                                + (info.isEmpty() ? "" : " — " + info), null);
+                        playRxSound(); });
             }
         });
     }
@@ -661,10 +672,11 @@ public class MainActivity extends Activity {
             });
         }
         @Override public void onJl1Log(FerriteLink.LogRecord record,
-                                       FerriteLink.Jl1Log jl1) {
+                                       FerriteLink.Jl1Log jl1,
+                                       boolean live) {
             ui.post(() -> {
                 persistLogSeq(record.seq);
-                handleBtJl1(record, jl1);
+                handleBtJl1(record, jl1, live);
             });
         }
         @Override public void onOtherLog(FerriteLink.LogRecord record) {
@@ -677,7 +689,7 @@ public class MainActivity extends Activity {
 
     /** A JL1 message the radio decoded, from its event log. */
     private void handleBtJl1(FerriteLink.LogRecord record,
-                             FerriteLink.Jl1Log jl1) {
+                             FerriteLink.Jl1Log jl1, boolean live) {
         btConsole("[JL1 " + String.format(Locale.US, "%.3f MHz",
                 record.freqMHz()) + "] " + jl1.from
                 + (jl1.broadcast ? "" : " > " + jl1.dst) + ": " + jl1.text);
@@ -688,23 +700,22 @@ public class MainActivity extends Activity {
                 if (currentTab == 0) refreshChat();
                 return;
             }
+            // Head never seen (app started mid-message): fall through
+            // and show the fragment rather than dropping it.
         }
-        if (jl1.ack) {
-            setStatus("JL1 ACK via Monkey Talkie: " + jl1.text);
-            return;
-        }
-        int before = chatFor(BROADCAST).size()
-                + chatFor(jl1.from).size();
-        addIncoming(jl1.from, jl1.dst, jl1.broadcast, jl1.text, null);
+        Msg m = addIncoming(jl1.from, jl1.dst, jl1.broadcast, jl1.text,
+                null, jl1.ack ? "ACK" : null);
         if (record.isLongHead()) {
-            List<Msg> list = chatFor(
-                    (!jl1.broadcast && isForMe(jl1.dst)) ? jl1.from : BROADCAST);
-            if (!list.isEmpty()) {
-                btLongMessages.put(jl1.from + "/" + record.id,
-                        list.get(list.size() - 1));
-            }
+            btLongMessages.put(jl1.from + "/" + record.id, m);
         }
-        if (before >= 0) setStatus("Heard " + jl1.from + " via Monkey Talkie");
+        // Sound for received messages, never for ACKs or our own
+        // callsign. The 2.5 s throttle in playRxSound makes a
+        // catch-up batch (live == false) beep at most once; seed
+        // history is never delivered, so it never beeps.
+        if (!jl1.ack && !ChatRouting.sameStation(jl1.from, callsign)) {
+            playRxSound();
+        }
+        setStatus("Heard " + jl1.from + " via Monkey Talkie");
     }
 
     // ------------------------------------------------------------ RX events
@@ -751,46 +762,106 @@ public class MainActivity extends Activity {
         showTab(0);
     }
 
-    private void addIncoming(String from, String dst, boolean broadcast,
-                             String text, Double snr) {
+    private Msg addIncoming(String from, String dst, boolean broadcast,
+                            String text, Double snr) {
+        return addIncoming(from, dst, broadcast, text, snr, null);
+    }
+
+    /**
+     * Every received message lands in All messages; directed ones
+     * group under the peer (auto-created, chip included) and, when
+     * not addressed to the app callsign, also in Channel — see
+     * ChatRouting. An unknown sender can never silently vanish.
+     */
+    private Msg addIncoming(String from, String dst, boolean broadcast,
+                            String text, Double snr, String statusOverride) {
+        ChatRouting.Route route =
+                ChatRouting.route(from, dst, broadcast, callsign);
         Msg m = new Msg();
-        m.from = from; m.dst = dst; m.text = text;
+        m.from = from == null || from.trim().isEmpty() ? "?" : from;
+        m.dst = dst; m.text = text;
         m.at = System.currentTimeMillis(); m.snr = snr; m.mine = false;
-        m.status = broadcast ? "broadcast"
-                : (isForMe(dst) ? "directed to you · ACK sent" : "to " + dst);
-        // Directed chats group by peer; everything else lands in the
-        // channel so traffic for others stays visible too.
-        String key = (!broadcast && isForMe(dst)) ? from : BROADCAST;
-        m.chatKey = key;
-        chatFor(key).add(m);
+        m.status = statusOverride != null ? statusOverride
+                : route.status + (route.forMe && connectionMode == 0
+                        ? " · ACK sent" : "");
+        m.chatKey = route.chatKey;
+        chatFor(route.chatKey).add(m);
+        if (route.alsoChannel) chatFor(BROADCAST).add(m);
         allMessages.add(m);
-        // A directed chat that did not exist yet gets its chip right
-        // away, so the message is findable without switching tabs.
-        if (currentTab == 0 && chatPickerLayout != null
-                && !chatPickerButtons.containsKey(key)) {
-            Button chip = chip(chatChipLabel(key), key.equals(currentChat));
-            chip.setOnClickListener(v -> openChat(key));
-            chatPickerButtons.put(key, chip);
-            int at = Math.max(0, chatPickerLayout.getChildCount() - 1);
-            chatPickerLayout.addView(chip, at);
-        }
+        ensureChatChip(route.chatKey);
         boolean visible = activityResumed && currentTab == 0
-                && (key.equals(currentChat)
-                        || UnreadChats.ALL.equals(currentChat));
-        unread.incoming(key, visible);
+                && (route.chatKey.equals(currentChat)
+                        || UnreadChats.ALL.equals(currentChat)
+                        || (route.alsoChannel
+                                && BROADCAST.equals(currentChat)));
+        unread.incoming(route.chatKey, visible);
         updateUnreadBadges();
         // A grid sent with the message also places the station (and
-        // feeds PSK Reporter), not just the distance label.
+        // feeds PSK Reporter), not just the distance label. The
+        // station is auto-created: no manual adding needed.
         Distance.Parsed heard = Distance.parse(text);
-        noteStation(from, snr, heard == null ? "" : heard.grid);
+        noteStation(m.from, snr, heard == null ? "" : heard.grid);
         if (currentTab == 0) refreshChat();
-        setStatus("Heard " + from + (snr != null
+        setStatus("Heard " + m.from + (snr != null
                 ? " · SNR " + String.format(Locale.US, "%.0f", snr) + " dB" : ""));
+        return m;
+    }
+
+    /** Picker chip for a chat that just appeared, if the picker is up. */
+    private void ensureChatChip(String key) {
+        if (chatPickerLayout == null
+                || chatPickerButtons.containsKey(key)) return;
+        Button chip = chip(chatChipLabel(key), key.equals(currentChat));
+        chip.setOnClickListener(v -> openChat(key));
+        chatPickerButtons.put(key, chip);
+        int at = Math.max(0, chatPickerLayout.getChildCount() - 1);
+        chatPickerLayout.addView(chip, at);
+    }
+
+    /**
+     * Short notification sound for a received message (Settings
+     * toggle, default on). Respects silent/vibrate ringer mode and
+     * Do Not Disturb (total silence / alarms only); throttled so a
+     * catch-up batch or a burst beeps at most once per 2.5 s. Works
+     * with the screen off in Monkey Talkie mode, where the
+     * foreground service keeps the process alive.
+     */
+    private void playRxSound() {
+        if (!rxSound) return;
+        long now = System.currentTimeMillis();
+        if (now - lastRxSoundAt < 2500) return;
+        try {
+            AudioManager am = (AudioManager)
+                    getSystemService(Context.AUDIO_SERVICE);
+            if (am != null && am.getRingerMode()
+                    != AudioManager.RINGER_MODE_NORMAL) return;
+            NotificationManager nm = (NotificationManager)
+                    getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                int filter = nm.getCurrentInterruptionFilter();
+                if (filter == NotificationManager
+                                .INTERRUPTION_FILTER_NONE
+                        || filter == NotificationManager
+                                .INTERRUPTION_FILTER_ALARMS) return;
+            }
+            Uri uri = RingtoneManager.getDefaultUri(
+                    RingtoneManager.TYPE_NOTIFICATION);
+            if (uri == null) return;
+            Ringtone ringtone = RingtoneManager.getRingtone(this, uri);
+            if (ringtone == null) return;
+            ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build());
+            lastRxSoundAt = now;
+            ringtone.play();
+        } catch (Exception ignored) {
+            // No sound must never break receiving.
+        }
     }
 
     private boolean isForMe(String dst) {
-        return dst.equalsIgnoreCase(callsign)
-                || dst.toUpperCase(Locale.US).startsWith(callsign.toUpperCase(Locale.US) + "@");
+        return ChatRouting.sameStation(dst, callsign);
     }
 
     private void markAck(int msgId) {
@@ -1303,6 +1374,23 @@ public class MainActivity extends Activity {
         page.addView(buildAudioDebugPanel());
         }
 
+        page.addView(sectionTitle("Received messages"));
+        page.addView(text("A short notification sound when a JL1 "
+                + "message comes in (audio or Monkey Talkie), also "
+                + "with the screen off. Silent mode and Do Not "
+                + "Disturb are respected; your own messages and ACKs "
+                + "stay quiet.", 14, MUTED));
+        Button soundToggle = actionButton(rxSound
+                ? "Sound on received message: ON — tap to turn off"
+                : "Sound on received message: OFF — tap to turn on");
+        soundToggle.setOnClickListener(v -> {
+            rxSound = !rxSound;
+            prefs.edit().putBoolean("rxSound", rxSound).apply();
+            if (rxSound) { lastRxSoundAt = 0; playRxSound(); }
+            showTab(3);
+        });
+        page.addView(soundToggle);
+
         page.addView(sectionTitle("PSK Reporter"));
         page.addView(text("Report heard JL1 stations to pskreporter.info "
                 + "(mode JL1), like JungleLink Studio does. The app only hears "
@@ -1352,7 +1440,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.10 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.11 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). Audio scope + "
                 + "waterfall, PSK Reporter reporting, Quick Send templates "
                 + "and directed chats with ACK, raw-audio capture and an "

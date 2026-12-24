@@ -21,7 +21,7 @@ Talkie 950 Pro.
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)**
+**[JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.10 is
-`ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.11 is
+`64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.10.apk`.
+  `JL1Chat-v0.2.11.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -144,6 +144,15 @@ verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
 status staat in Settings en op de notificatie. Verbreken in Settings
 of via de notificatie stopt alles voor deze app-sessie.
 
+**Elk bericht zichtbaar + geluid (v0.2.11):** een gericht bericht
+landt altijd in All messages en onder de chat van de afzender
+(automatisch aangemaakt, station erbij) — ook als het aan de
+callsign van de porto gericht is in plaats van de callsign in de
+app; verkeer voor andere stations blijft ook in Channel zichtbaar.
+Er klinkt een kort notificatiegeluid als er een bericht binnenkomt
+(ook met het scherm uit); uitzetten kan onder Settings → Received
+messages. Stille modus en Niet storen worden gerespecteerd.
+
 **Onthouden porto + inhalen (v0.2.10):** je Monkey Talkie wordt na
 de eerste keer verbinden onthouden, en als de app start in Monkey
 Talkie-modus verbindt hij vanzelf opnieuw — niet meer eerst naar
@@ -180,7 +189,7 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.10.apk` heet en volledig is gedownload
+het bestand echt `JL1Chat-v0.2.11.apk` heet en volledig is gedownload
 (630 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
