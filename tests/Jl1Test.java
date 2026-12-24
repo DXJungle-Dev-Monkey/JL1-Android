@@ -7,6 +7,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
 //     app/src/main/java/nl/dxjungle/jl1/Distance.java \
 //     app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
+//     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -21,6 +22,7 @@
 import java.io.File;
 import nl.dxjungle.jl1.PskReporter;
 import nl.dxjungle.jl1.AudioLevels;
+import nl.dxjungle.jl1.WaterfallPalette;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1052,6 +1054,41 @@ public class Jl1Test {
         check("clip window reset", window.clipCountLast10s(20_100) == 0, "");
     }
 
+    private static void waterfallPaletteTests() {
+        // CW-decoder heat stops, exact at their positions.
+        check("waterfall floor is deep blue",
+                WaterfallPalette.colorForFraction(0f) == 0xFF0F2A45, "");
+        check("waterfall blue stop",
+                WaterfallPalette.colorForFraction(0.35f) == 0xFF1A5580, "");
+        check("waterfall teal stop",
+                WaterfallPalette.colorForFraction(0.55f) == 0xFF2A9DA8, "");
+        check("waterfall green stop",
+                WaterfallPalette.colorForFraction(0.75f) == 0xFF5CD09A, "");
+        check("waterfall amber top",
+                WaterfallPalette.colorForFraction(1f) == 0xFFE8BC60, "");
+        // Clamping outside the scale.
+        check("waterfall clamps below",
+                WaterfallPalette.colorForFraction(-2f) == 0xFF0F2A45, "");
+        check("waterfall clamps above",
+                WaterfallPalette.colorForFraction(3f) == 0xFFE8BC60, "");
+        // Interpolation halfway between deep blue and blue.
+        int mid = WaterfallPalette.colorForFraction(0.175f);
+        check("waterfall interpolates",
+                ((mid >>> 16) & 0xFF) == 0x15 && ((mid >>> 8) & 0xFF) == 0x40
+                        && (mid & 0xFF) == 0x63,
+                Integer.toHexString(mid));
+        // dB mapping on the scope scale (-90..-6): floor dark, ceiling amber,
+        // a solid -27 dB tone lands on the green stop.
+        check("waterfall db floor",
+                WaterfallPalette.colorForDb(-90f, -90f, -6f) == 0xFF0F2A45, "");
+        check("waterfall db ceiling",
+                WaterfallPalette.colorForDb(-6f, -90f, -6f) == 0xFFE8BC60, "");
+        check("waterfall db tone is green",
+                WaterfallPalette.colorForDb(-27f, -90f, -6f) == 0xFF5CD09A, "");
+        check("waterfall db below floor clamps",
+                WaterfallPalette.colorForDb(-120f, -90f, -6f) == 0xFF0F2A45, "");
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -1062,6 +1099,7 @@ public class Jl1Test {
         sendLocationTests();
         distanceTests();
         audioLevelsTests();
+        waterfallPaletteTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

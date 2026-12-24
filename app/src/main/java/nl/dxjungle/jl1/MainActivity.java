@@ -557,7 +557,7 @@ public class MainActivity extends Activity {
         // capture/playback paths so the decoder is never disturbed.
         scope = new AudioScopeView(this);
         LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(168));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(216));
         scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
         root.addView(scope, scopeLp);
 
@@ -1002,7 +1002,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.5 — a pure audio tool: phone "
+        page.addView(text("DX Jungle JL1 Chat v0.2.6 — a pure audio tool: phone "
                 + "microphone and speaker next to any radio. Audio scope for RX "
                 + "and TX, PSK Reporter reporting, Quick Send templates and "
                 + "directed chats with ACK, raw-audio capture and an audio "
@@ -1146,7 +1146,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.5\n"
+                + "App: v0.2.6\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

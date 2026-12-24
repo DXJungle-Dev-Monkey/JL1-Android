@@ -3,6 +3,18 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.6 — 2026-12-24
+
+- **Scope + waterfall** — the audio scope is now split in two: top half
+  the FFT spectrum with peak hold and a thin waveform strip, bottom
+  half a scrolling waterfall of the same FFT (newest row on top,
+  frequency-aligned with the spectrum). Waterfall colours are the
+  Monkey Talkie CW-decoder heat palette (deep blue → blue → teal →
+  green → amber), so weak noise stays dark and strong JL1 tones light
+  up. Level meter and the CLIPPING/HOT alert are unchanged. The scope
+  panel is a bit taller (216 dp) to give both halves room.
+- 168 JVM tests green (12 new for the waterfall palette).
+
 ## v0.2.5 — 2026-12-23
 
 - **Manual grid fixed** — saving a manual grid appeared to do nothing:

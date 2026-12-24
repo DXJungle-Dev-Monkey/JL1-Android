@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk"><strong>⬇ Download JL1 Chat v0.2.5 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk"><strong>⬇ Download JL1 Chat v0.2.6 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.5.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.5.apk)
+- **Direct APK:** [JL1Chat-v0.2.6.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.6.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.5 release APK:
+SHA-256 of the v0.2.6 release APK:
 
 ```
-517ed799dedb65e8c021b595032267a6a403640c8ff91c261f3943a5558d0ca1
+6b2ed76627abad0936033ad0ddda7842afa3ade601bc4d88881132723d6bd804
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ SHA-256 of the v0.2.5 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.5)
+## Features (v0.2.6)
 
 - **Chats** — broadcast channel plus directed chats per callsign, chat
   bubbles with sender, time, SNR and ACK status (sent / ACK received /
@@ -83,8 +83,11 @@ audio scope receiving a CQ.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
   sent with your callsign in front, with a persistent favourite. The same
   templates as the Monkey Talkie firmware.
-- **Audio scope** — a professional FFT spectrum with peak hold, waveform
-  strip and level meter, always visible for RX and TX audio, so you can
+- **Audio scope + waterfall** — top half a professional FFT spectrum
+  with peak hold and a thin waveform strip, bottom half a scrolling
+  waterfall of the same FFT in the Monkey Talkie CW-decoder heat
+  colours (deep blue → teal → green → amber), plus a level meter.
+  Always visible for RX and TX audio, so you can
   *see* the analogue audio arriving at / leaving the phone. Fed from the
   existing capture/playback paths; it never opens the microphone itself.
   A red **CLIPPING — TOO LOUD** border/banner (amber HOT from -6 dBFS)
@@ -193,7 +196,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.5 (versionCode 8).
+target SDK 34, version 0.2.6 (versionCode 9).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

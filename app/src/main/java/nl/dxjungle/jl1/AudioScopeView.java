@@ -1,6 +1,7 @@
 package nl.dxjungle.jl1;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -11,8 +12,10 @@ import android.graphics.Shader;
 import android.view.View;
 
 /**
- * Professional audio scope for the acoustic path: FFT spectrum with peak
- * hold, waveform strip and level meter, in DX Jungle colours. Fed from
+ * Professional audio scope for the acoustic path: top half FFT spectrum
+ * with peak hold and a thin waveform strip, bottom half a scrolling
+ * waterfall of the same FFT in the Monkey Talkie CW-decoder heat
+ * colours, plus a level meter. Fed from
  * the existing capture/playback paths (12 kHz samples) — it never opens
  * the microphone itself, so it cannot disturb the JL1 decoder. Shows RX
  * audio coming in and TX audio going out, so you can see the analogue
@@ -44,11 +47,27 @@ public class AudioScopeView extends View {
     private volatile boolean alertTx;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint waterfallPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Path path = new Path();
+    private final RectF waterfallRect = new RectF();
+
+    // Waterfall history: one row per ~90 ms of FFT data, newest on top,
+    // older rows sink down. Pixels live in a reused array + bitmap, so
+    // onDraw never allocates for the waterfall.
+    private static final int WATERFALL_COLS = 144;
+    private static final int WATERFALL_ROWS = 96;
+    private static final long WATERFALL_ROW_MS = 90;
+    private final int[] waterfallPixels = new int[WATERFALL_COLS * WATERFALL_ROWS];
+    private final Bitmap waterfallBitmap = Bitmap.createBitmap(
+            WATERFALL_COLS, WATERFALL_ROWS, Bitmap.Config.ARGB_8888);
+    private long lastWaterfallAt;
 
     public AudioScopeView(Context context) {
         super(context);
         for (int i = 0; i < BINS; i++) { spectrumDb[i] = DB_FLOOR; peakDb[i] = DB_FLOOR; }
+        java.util.Arrays.fill(waterfallPixels, WaterfallPalette.colorForFraction(0f));
+        waterfallBitmap.setPixels(waterfallPixels, 0, WATERFALL_COLS,
+                0, 0, WATERFALL_COLS, WATERFALL_ROWS);
     }
 
     public void setMode(Mode m) {
@@ -102,6 +121,7 @@ public class AudioScopeView extends View {
         setLevelAlert(AudioLevels.analyze(samples, samples.length),
                 sampleMode == Mode.TX);
         computeSpectrum();
+        maybeAddWaterfallRow();
         float rms = 0f;
         for (float s : samples) rms += s * s;
         rms = (float) Math.sqrt(rms / samples.length);
@@ -138,6 +158,34 @@ public class AudioScopeView extends View {
             if (spectrumDb[bin] > peakDb[bin]) peakDb[bin] = spectrumDb[bin];
             else peakDb[bin] = Math.max(spectrumDb[bin], peakDb[bin] - 0.35f);
         }
+    }
+
+    /**
+     * Scroll the waterfall by one row when fresh FFT data arrives
+     * (throttled so the history covers several seconds). Columns use
+     * the same log-frequency mapping as the spectrum bars above, so a
+     * tone lines up vertically between scope and waterfall.
+     */
+    private void maybeAddWaterfallRow() {
+        long now = System.currentTimeMillis();
+        if (now - lastWaterfallAt < WATERFALL_ROW_MS) return;
+        lastWaterfallAt = now;
+        // Older rows sink one step down.
+        System.arraycopy(waterfallPixels, 0, waterfallPixels,
+                WATERFALL_COLS, WATERFALL_COLS * (WATERFALL_ROWS - 1));
+        for (int col = 0; col < WATERFALL_COLS; col++) {
+            double f0 = 80 * Math.pow(6000.0 / 80, (double) col / WATERFALL_COLS);
+            double f1 = 80 * Math.pow(6000.0 / 80, (double) (col + 1) / WATERFALL_COLS);
+            int bin0 = Math.max(1, (int) (f0 / SAMPLE_RATE * FFT_SIZE));
+            int bin1 = Math.max(bin0 + 1, (int) (f1 / SAMPLE_RATE * FFT_SIZE));
+            float db = DB_FLOOR;
+            for (int bin = bin0; bin < Math.min(bin1, BINS); bin++) {
+                db = Math.max(db, spectrumDb[bin]);
+            }
+            waterfallPixels[col] = WaterfallPalette.colorForDb(db, DB_FLOOR, DB_CEIL);
+        }
+        waterfallBitmap.setPixels(waterfallPixels, 0, WATERFALL_COLS,
+                0, 0, WATERFALL_COLS, WATERFALL_ROWS);
     }
 
     /** Iterative radix-2 FFT. */
@@ -178,9 +226,12 @@ public class AudioScopeView extends View {
         float pad = 10 * density;
         float meterW = 16 * density;
         float labelH = 16 * density;
-        float waveH = h * 0.20f;
+        // Top half spectrum, thin waveform strip, bottom half waterfall.
         float specTop = pad + labelH;
-        float specBottom = h - waveH - labelH - pad;
+        float specBottom = h * 0.46f;
+        float waveH = h * 0.09f;
+        float waterfallTop = specBottom + labelH + waveH + 6 * density;
+        float waterfallBottom = h - pad;
         float specLeft = pad;
         float specRight = w - pad - meterW - 8 * density;
 
@@ -280,9 +331,19 @@ public class AudioScopeView extends View {
         canvas.drawPath(path, paint);
         paint.setStyle(Paint.Style.FILL);
 
+        // Waterfall: scrolling FFT history, newest row at the top,
+        // frequency-aligned with the spectrum above it.
+        waterfallRect.set(specLeft, waterfallTop, specRight, waterfallBottom);
+        canvas.drawBitmap(waterfallBitmap, null, waterfallRect, waterfallPaint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(1f);
+        paint.setColor(Color.argb(70, 165, 183, 165));
+        canvas.drawRect(waterfallRect, paint);
+        paint.setStyle(Paint.Style.FILL);
+
         // Level meter with peak marker.
         float meterLeft = specRight + 8 * density;
-        float meterTop = specTop, meterBottom = waveTop + waveH;
+        float meterTop = specTop, meterBottom = waterfallBottom;
         paint.setColor(Color.argb(50, 165, 183, 165));
         canvas.drawRoundRect(new RectF(meterLeft, meterTop, meterLeft + meterW, meterBottom),
                 4 * density, 4 * density, paint);

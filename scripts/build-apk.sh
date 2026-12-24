@@ -25,8 +25,8 @@ sed 's/<manifest /<manifest package="nl.dxjungle.jl1" /' \
     --java "$OUT/gen" \
     --min-sdk-version 24 \
     --target-sdk-version 34 \
-    --version-code 8 \
-    --version-name 0.2.5
+    --version-code 9 \
+    --version-name 0.2.6
 
 echo "== Java =="
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
