@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 622 KB)
+- ± 1 MB vrije ruimte (de app is 630 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.8.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk)**
+**[JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.8 is
-`acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.9 is
+`06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.8.apk`.
+  `JL1Chat-v0.2.9.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -93,6 +93,10 @@ Protect" tijdelijk uit, installeer JL1 Chat, en zet het daarna weer aan.
      mee in je berichten, zichtbaar voor iedereen die je hoort.
    - **Bluetooth** — alleen voor de experimentele Monkey Talkie-modus in
      Settings. Voor normaal gebruik niet nodig.
+   - **Notificaties** — alleen in Monkey Talkie-modus: een stille
+     notificatie (geen geluid) houdt de Bluetooth-verbinding open als
+     het telefoonscherm in slaapstand gaat en toont het aantal
+     ongelezen berichten. Je kunt er ook mee verbreken.
    - **Internet** — alleen als je PSK Reporter aanzet (standaard uit).
 
 ## Stap 6 — Eerste test
@@ -127,6 +131,27 @@ de luidspreker/microfoon.
 Luister eerst, en zend alleen waar je vergunning en de lokale regels dat
 toestaan.
 
+### Monkey Talkie via Bluetooth, scherm uit
+
+Settings → Connection → **Monkey Talkie (Bluetooth)**, scan en tik op je
+porto (JL1-decoder aan: MENU 0 4 7; Bluetooth aan: MENU 0 9 2 1).
+Zolang je verbonden bent houdt een stille notificatie — *"JL1 Chat —
+Monkey Talkie connected"* — de verbinding open als het telefoonscherm
+in slaapstand gaat, zodat JL1-berichten blijven binnenkomen in Chats en
+All messages, met het rode unread-bolletje en een ongelezen-teller op
+de notificatie (geen geluid). Gaat de porto buiten bereik of uit, dan
+verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
+status staat in Settings en op de notificatie. Verbreken in Settings
+of via de notificatie stopt alles.
+
+**Batterij-tip:** zonder JL1 Chat uit van batterij-optimalisatie voor
+de betrouwbaarste verbinding met het scherm uit. Settings → Monkey
+Talkie toont of de app al is uitgezonderd en heeft een knop naar de
+systeem-batterijinstellingen — kies daar JL1 Chat en *Onbeperkt* /
+*Niet optimaliseren*. Sommige telefoons stoppen achtergrond-apps
+alsnog; is de verbinding met het scherm uit toch weggevallen, verbind
+dan gewoon opnieuw.
+
 ## Updaten
 
 Download de nieuwe APK van de releases-pagina en open hem zoals hierboven.
@@ -145,8 +170,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.8.apk` heet en volledig is gedownload
-(622 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.9.apk` heet en volledig is gedownload
+(630 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download

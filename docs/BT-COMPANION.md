@@ -84,6 +84,37 @@ traffic (directed-to-you opens the peer chat, everything else lands in
 the channel), feeds PSK Reporter, and logs every record raw in the
 console. Note the radio itself ACKs directed JL1; the app does not.
 
+## Screen off: foreground service + auto-reconnect (v0.2.9)
+
+Connecting starts a foreground service (type `connectedDevice`,
+started from the user's tap in the foreground) with a quiet
+persistent notification: ape icon, *"JL1 Chat — Monkey Talkie
+connected"*, status, unread count, tap opens the app, **Disconnect**
+action. It keeps the process — and with it the BLE connection and
+Ferrite session — alive while the phone screen is asleep. A partial
+wake lock is held only while connected: the SUBSCRIBE renew must run
+every 8 s (pushes stop after 10 s of silence) and Doze would defer
+that timer past expiry, silently missing messages. The lock is
+released on disconnect, mode switch, or closing the app. Audio mode
+never starts the service.
+
+If the link drops unexpectedly (radio off, out of range) the app
+reconnects by itself with backoff (2 s, 5 s, 10 s, 20 s, 30 s, then
+60 s), status visible in Settings and on the notification. It only
+reconnects a link that was once ready, never after a manual
+disconnect, and a refused radio PIN is never retried automatically
+(only the user saving a PIN tries once — lockout protection). New
+messages while the screen is off update the unread badge and the
+notification count, without sound.
+
+Battery optimisation: Settings → Monkey Talkie shows whether JL1
+Chat is exempt and links to the system battery settings (the list,
+no special permission). Honest limits: Doze is handled by the wake
+lock, but aggressive OEM battery killers, force-stop, or swiping
+the app away can still kill the background link — reconnect from
+Settings then. Keeping the link open costs some battery (CPU mostly
+idle, BLE low-rate); Disconnect stops it completely.
+
 ## Sending: proposed firmware `jl1` terminal command
 
 The firmware terminal has **no JL1 command yet** (verified in

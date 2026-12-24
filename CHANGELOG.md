@@ -3,6 +3,38 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.9 — 2026-12-24
+
+- **Monkey Talkie link stays open with the screen off** — connecting
+  in Monkey Talkie mode now starts a foreground service (type
+  `connectedDevice`, started from your tap) with a quiet persistent
+  notification (ape icon, "JL1 Chat — Monkey Talkie connected",
+  status, unread count, tap opens the app, Disconnect action). The
+  BLE connection and Ferrite session — including the 8 s SUBSCRIBE
+  renew the radio needs before its 10 s push expiry — keep running
+  while the phone screen is asleep; a partial wake lock is held
+  only while connected (Doze would otherwise defer the renew and
+  silently miss messages) and released on disconnect. Audio mode
+  never starts the service.
+- **Auto-reconnect with backoff** — if the link drops (radio off,
+  out of range) the app reconnects by itself after 2 s, 5 s, 10 s,
+  20 s, 30 s, then every 60 s, with the status in Settings and on
+  the notification. Only a link that was once ready reconnects;
+  manual disconnect (Settings or notification) stops everything,
+  and a refused radio PIN is never retried automatically (only
+  saving a PIN in Settings tries once — lockout protection).
+- **Unread while asleep** — messages arriving with the screen off
+  count as unread (red badge + quiet count on the notification, no
+  sound) even if that chat was open when the screen went dark;
+  opening the app/chat clears it.
+- **Battery-optimisation helper** — Settings → Monkey Talkie
+  explains the screen-off link, shows whether JL1 Chat is exempt
+  from battery optimisation, and links to the system battery
+  settings. Honest limit: aggressive OEM battery killers or
+  force-stopping the app can still break the background link.
+- 213 JVM tests green (17 new: reconnect backoff ladder/policy,
+  PIN never auto-retried after reconnect).
+
 ## v0.2.8 — 2026-12-24
 
 Hardware test (2026-12-24): Bluetooth connecting to the Monkey Talkie

@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 622 KB)
+- About 1 MB of free space (the app is 630 KB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.8.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk)**
+**[JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.8 is
-`acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.9 is
+`06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.8.apk`.
+  `JL1Chat-v0.2.9.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -92,6 +92,9 @@ with Play Protect", install JL1 Chat, then turn it back on.
      goes out with your messages, visible to everyone who hears you.
    - **Bluetooth** — only for the experimental Monkey Talkie mode in Settings.
      Not needed for normal use.
+   - **Notifications** — only in Monkey Talkie mode: a quiet notification
+     (no sound) keeps the Bluetooth link open while the phone screen is
+     asleep and shows the unread count. You can disconnect from it.
    - **Internet** — only if you turn on PSK Reporter (off by default).
 
 ## Step 6 — First test
@@ -126,6 +129,26 @@ the speaker/microphone.
 Listen first, and only transmit where your licence and local rules allow
 it.
 
+### Monkey Talkie via Bluetooth, screen off
+
+Settings → Connection → **Monkey Talkie (Bluetooth)**, scan and tap your
+radio (JL1 decoder on: MENU 0 4 7; Bluetooth on: MENU 0 9 2 1). While
+connected, a quiet notification — *"JL1 Chat — Monkey Talkie connected"*
+— keeps the link open when the phone screen goes to sleep, so JL1
+messages keep arriving in Chats and All messages with the red unread
+badge and an unread count on the notification (no sound). If the radio
+goes out of range or is switched off, the app reconnects by itself with
+growing pauses (2 s up to 60 s); the status shows in Settings and on
+the notification. Disconnect in Settings or from the notification
+stops everything.
+
+**Battery tip:** for the most reliable screen-off connection, exempt
+JL1 Chat from battery optimisation. Settings → Monkey Talkie shows
+whether the app is exempt and has a button to the system battery
+settings — pick JL1 Chat there and choose *Unrestricted* / *Don't
+optimise*. Some phones' battery killers can still stop background apps;
+if the link died while the screen was off, just reconnect.
+
 ## Updating
 
 Download the new APK from the releases page and open it as above. Because
@@ -143,7 +166,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.8.apk` and downloaded completely (622 KB) —
+really called `JL1Chat-v0.2.9.apk` and downloaded completely (630 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

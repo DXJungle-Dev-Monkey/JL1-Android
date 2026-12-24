@@ -61,6 +61,10 @@ public class FerriteClient {
     private boolean authNeeded;
     private FerriteLink.Hello hello;
     private String pin = "";
+    // A refused PIN is never retried automatically (auto-reconnect
+    // must not walk into the radio's lockout); only the user saving
+    // a PIN in Settings re-arms one manual attempt.
+    private boolean autoAuthBlocked;
     private long logTopSeq = -1; // next seq on the radio; -1 unknown
     private long seedTopSeq = -1; // log position at connect; older = history
     private int generation; // invalidates timers after disconnect
@@ -88,11 +92,15 @@ public class FerriteClient {
 
     public void setPin(String pin) {
         this.pin = pin == null ? "" : pin.trim();
+        autoAuthBlocked = false;
     }
+
+    public boolean isAutoAuthBlocked() { return autoAuthBlocked; }
 
     /** Re-try AUTH after the user saved a PIN while connected. */
     public void retryAuth() {
         if (!connected || !authNeeded || pin.isEmpty()) return;
+        autoAuthBlocked = false; // explicit user action: one attempt
         listener.onConsole("Sending AUTH with the saved PIN…");
         enqueue(new Request(FerriteLink.AUTH,
                 FerriteLink.authPayload(pin), null));
@@ -286,10 +294,17 @@ public class FerriteClient {
         finish(request, FerriteLink.STATUS_OK, "");
         if (hello.mayGoOn) {
             startSession();
-        } else if (!pin.isEmpty()) {
+        } else if (!pin.isEmpty() && !autoAuthBlocked) {
             listener.onConsole("Radio asks for its PIN — sending AUTH…");
             enqueue(new Request(FerriteLink.AUTH,
                     FerriteLink.authPayload(pin), null));
+        } else if (!pin.isEmpty()) {
+            authNeeded = true;
+            listener.onConsole("Radio asks for its PIN, but the saved "
+                    + "PIN was refused before — not retrying it "
+                    + "automatically (lockout). Check the PIN in "
+                    + "Settings → Monkey Talkie and save it to try once.");
+            listener.onAuthNeeded();
         } else {
             authNeeded = true;
             listener.onConsole("Radio asks for its PIN — enter it in "
@@ -303,10 +318,12 @@ public class FerriteClient {
         finish(request, status, "");
         if (status == FerriteLink.STATUS_OK) {
             authNeeded = false;
+            autoAuthBlocked = false;
             listener.onConsole("PIN accepted.");
             startSession();
         } else {
             authNeeded = true;
+            autoAuthBlocked = true;
             listener.onConsole("PIN " + FerriteLink.statusName(status)
                     + " — check the PIN in Settings (wrong PINs count "
                     + "toward the radio's lockout).");

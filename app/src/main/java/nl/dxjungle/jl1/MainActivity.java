@@ -11,6 +11,9 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.content.Intent;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -112,6 +115,17 @@ public class MainActivity extends Activity {
     private int connectionMode;
     private String btPin = "";
     private TextView btStatusView;
+    // Screen-off Monkey Talkie link (v0.2.9): foreground service +
+    // auto-reconnect state. The service keeps the process alive;
+    // BtManager/FerriteClient stay owned here.
+    private boolean activityResumed;
+    private boolean btManualDisconnect = true;
+    private boolean btEverReady;
+    private String btAddress = "";
+    private String btName = "";
+    private String btStatusText = "Not connected";
+    private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
+    private Runnable reconnectRunnable;
     private final Map<String, Msg> btLongMessages = new java.util.HashMap<>();
 
     private String callsign;
@@ -174,6 +188,8 @@ public class MainActivity extends Activity {
         favourite = prefs.getInt("favourite", 1);
         connectionMode = prefs.getInt("connectionMode", 0);
         btPin = prefs.getString("btPin", "");
+        btAddress = prefs.getString("btAddress", "");
+        btName = prefs.getString("btName", "");
         chats.put(BROADCAST, new ArrayList<>());
 
         buildSession();
@@ -195,6 +211,8 @@ public class MainActivity extends Activity {
                 (ms, r) -> ui.postDelayed(r, ms),
                 ferriteListener);
         ferrite.setPin(btPin);
+        BtForegroundService.setDisconnectCallback(
+                () -> ui.post(this::disconnectMonkey));
         if (sendLocation != SendLocation.Mode.OFF) startLocationUpdates();
 
         FrameLayout rootFrame = new FrameLayout(this);
@@ -204,6 +222,24 @@ public class MainActivity extends Activity {
         showTab(0);
         requestPermissionsIfNeeded();
         ui.postDelayed(this::tickLoop, 1000);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        // Whatever arrived with the screen off is seen now.
+        if (currentTab == 0) unread.openChat(currentChat);
+        updateUnreadBadges();
+    }
+
+    @Override protected void onPause() {
+        activityResumed = false;
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        if (isFinishing()) disconnectMonkey();
+        super.onDestroy();
     }
 
     private void buildSession() {
@@ -245,6 +281,11 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             need.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (connectionMode == 1 && Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            need.add(Manifest.permission.POST_NOTIFICATIONS);
         }
         if (Build.VERSION.SDK_INT >= 31) {
             if (checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN)
@@ -546,26 +587,32 @@ public class MainActivity extends Activity {
         @Override public void onStatus(String status) {
             ui.post(() -> {
                 setStatus(status);
+                btStatusText = status;
                 if (btStatusView != null) btStatusView.setText(status);
+                BtForegroundService.updateStatus(MainActivity.this, status);
             });
         }
         @Override public void onReady(FerriteLink.Hello hello) {
             ui.post(() -> {
-                if (btStatusView != null) {
-                    btStatusView.setText("Connected · Ferrite "
-                            + (hello == null ? "" : hello.firmwareVersion)
-                            + " · JL1 via radio decoder (experimental)");
-                }
+                btEverReady = true;
+                reconnectBackoff.reset();
+                btStatusText = "Connected · Ferrite "
+                        + (hello == null ? "" : hello.firmwareVersion)
+                        + " · JL1 via radio decoder (experimental)";
+                if (btStatusView != null) btStatusView.setText(btStatusText);
+                BtForegroundService.updateStatus(
+                        MainActivity.this, btStatusText);
                 if (currentTab == 3) showTab(3);
             });
         }
         @Override public void onAuthNeeded() {
             ui.post(() -> {
                 setStatus("Monkey Talkie asks for its PIN (Settings)");
-                if (btStatusView != null) {
-                    btStatusView.setText("PIN needed — enter the radio PIN "
-                            + "below and reconnect");
-                }
+                btStatusText = "PIN needed — enter the radio PIN "
+                        + "below and save it (never retried automatically)";
+                if (btStatusView != null) btStatusView.setText(btStatusText);
+                BtForegroundService.updateStatus(
+                        MainActivity.this, btStatusText);
             });
         }
         @Override public void onJl1Log(FerriteLink.LogRecord record,
@@ -643,6 +690,8 @@ public class MainActivity extends Activity {
         for (Map.Entry<String, Button> e : chatPickerButtons.entrySet()) {
             e.getValue().setText(chatChipLabel(e.getKey()));
         }
+        // Quiet count on the persistent notification (no sound).
+        BtForegroundService.updateUnread(this, unread.total());
     }
 
     /** Open a chat (or All messages) and clear its unread badge. */
@@ -665,7 +714,7 @@ public class MainActivity extends Activity {
         m.chatKey = key;
         chatFor(key).add(m);
         allMessages.add(m);
-        boolean visible = currentTab == 0
+        boolean visible = activityResumed && currentTab == 0
                 && (key.equals(currentChat)
                         || UnreadChats.ALL.equals(currentChat));
         unread.incoming(key, visible);
@@ -1119,8 +1168,7 @@ public class MainActivity extends Activity {
                         rxOn = false;
                         setStatus("Monkey Talkie mode — connect below");
                     } else {
-                        ferrite.onTransportDown();
-                        bt.disconnect();
+                        disconnectMonkey();
                         startRx();
                     }
                     showTab(3);
@@ -1241,7 +1289,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.8 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.9 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). Audio scope + "
                 + "waterfall, PSK Reporter reporting, Quick Send templates "
                 + "and directed chats with ACK, raw-audio capture and an "
@@ -1259,9 +1307,7 @@ public class MainActivity extends Activity {
                 + "proposed jl1 terminal command; until the firmware has "
                 + "it, the radio will refuse and you will see that here.",
                 14, MUTED));
-        btStatusView = text(bt.isReady()
-                ? "Connected · " + bt.connectedName()
-                : "Not connected", 13, AMBER);
+        btStatusView = text(btStatusText, 13, AMBER);
         btStatusView.setPadding(0, dp(6), 0, 0);
         panel.addView(btStatusView);
         LinearLayout btRow = new LinearLayout(this);
@@ -1275,8 +1321,7 @@ public class MainActivity extends Activity {
         if (bt.isConnected()) {
             Button disc = chip("Disconnect", false);
             disc.setOnClickListener(v -> {
-                ferrite.onTransportDown();
-                bt.disconnect();
+                disconnectMonkey();
                 showTab(3);
             });
             btRow.addView(disc);
@@ -1286,6 +1331,27 @@ public class MainActivity extends Activity {
         btDeviceList.setOrientation(LinearLayout.VERTICAL);
         panel.addView(btDeviceList);
         refreshBtDevices();
+
+        panel.addView(text("Screen off: while connected, a foreground "
+                + "service with a quiet notification keeps the Bluetooth "
+                + "link open when the phone screen goes to sleep, and the "
+                + "app reconnects by itself (with growing pauses) if the "
+                + "radio goes out of range or is switched off. New "
+                + "messages show as an unread count on that notification "
+                + "and the red badge — no sound. Disconnect here or from "
+                + "the notification stops all of it.", 14, MUTED));
+        boolean batteryExempt = isBatteryExempt();
+        panel.addView(text(batteryExempt
+                ? "Battery optimisation: JL1 Chat is exempt — good, "
+                        + "Android will not put the link to sleep."
+                : "Battery optimisation: JL1 Chat is NOT exempt yet. "
+                        + "Some phones (and Doze) can still kill the "
+                        + "background link; exempt JL1 Chat in the "
+                        + "system battery settings for the most reliable "
+                        + "screen-off connection.", 13, AMBER));
+        Button batteryButton = actionButton("Open battery settings");
+        batteryButton.setOnClickListener(v -> openBatterySettings());
+        panel.addView(batteryButton);
 
         panel.addView(text("Radio PIN (only if a PIN lock is set on the "
                 + "radio; 4-6 digits)", 13, MUTED));
@@ -1542,7 +1608,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.8\n"
+                + "App: v0.2.9\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -1585,8 +1651,95 @@ public class MainActivity extends Activity {
         btDeviceList.removeAllViews();
         for (String[] d : btDevices) {
             Button b = actionButton(d[0] + "  ·  " + d[1] + "  ·  " + d[2] + " dBm");
-            b.setOnClickListener(v -> bt.connect(d[1]));
+            b.setOnClickListener(v -> connectMonkey(d[0], d[1]));
             btDeviceList.addView(b);
+        }
+    }
+
+    // ------------------------------------- Monkey Talkie link control
+    /** User tapped a device: connect + start the screen-off service. */
+    private void connectMonkey(String name, String address) {
+        btManualDisconnect = false;
+        btEverReady = false;
+        reconnectBackoff.reset();
+        cancelReconnect();
+        btName = name;
+        btAddress = address;
+        prefs.edit().putString("btName", name)
+                .putString("btAddress", address).apply();
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, 3);
+        }
+        btStatusText = "Connecting to " + name + "…";
+        if (btStatusView != null) btStatusView.setText(btStatusText);
+        // Foreground start, from the user's tap (Android 14 rules):
+        // the quiet notification is how the user sees/stops the link
+        // while the screen is off.
+        BtForegroundService.start(this, btStatusText);
+        BtForegroundService.updateUnread(this, unread.total());
+        bt.connect(address);
+    }
+
+    /** Manual disconnect: no auto-reconnect, service stops. */
+    private void disconnectMonkey() {
+        btManualDisconnect = true;
+        btEverReady = false;
+        cancelReconnect();
+        ferrite.onTransportDown();
+        bt.disconnect();
+        BtForegroundService.stop(this);
+        btStatusText = "Not connected";
+        if (btStatusView != null) btStatusView.setText(btStatusText);
+    }
+
+    private void scheduleReconnect() {
+        long delay = reconnectBackoff.nextDelayMs();
+        btStatusText = "Connection lost — reconnecting to "
+                + (btName.isEmpty() ? "Monkey Talkie" : btName)
+                + " in " + ReconnectBackoff.label(delay)
+                + " (attempt " + reconnectBackoff.attempt() + ")…";
+        setStatus(btStatusText);
+        btConsole(btStatusText);
+        BtForegroundService.updateStatus(this, btStatusText);
+        cancelReconnect();
+        reconnectRunnable = () -> {
+            if (btManualDisconnect || connectionMode != 1) return;
+            btStatusText = "Reconnecting to "
+                    + (btName.isEmpty() ? "Monkey Talkie" : btName) + "…";
+            if (btStatusView != null) btStatusView.setText(btStatusText);
+            BtForegroundService.updateStatus(this, btStatusText);
+            bt.connect(btAddress);
+        };
+        ui.postDelayed(reconnectRunnable, delay);
+    }
+
+    private void cancelReconnect() {
+        if (reconnectRunnable != null) {
+            ui.removeCallbacks(reconnectRunnable);
+            reconnectRunnable = null;
+        }
+    }
+
+    private boolean isBatteryExempt() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null
+                && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void openBatterySettings() {
+        // The system list needs no special permission (unlike the
+        // direct exemption request): the user picks JL1 Chat there.
+        try {
+            startActivity(new Intent(
+                    Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_SETTINGS));
+            } catch (Exception ignored) { }
         }
     }
 
@@ -1601,7 +1754,14 @@ public class MainActivity extends Activity {
             ui.post(() -> btConsole(line));
         }
         @Override public void onConnected(String name) {
-            ui.post(() -> setStatus("BLE connected: " + name));
+            ui.post(() -> {
+                setStatus("BLE connected: " + name);
+                btStatusText = "BLE connected: " + name
+                        + " — starting Ferrite session…";
+                if (btStatusView != null) btStatusView.setText(btStatusText);
+                BtForegroundService.updateStatus(
+                        MainActivity.this, btStatusText);
+            });
         }
         @Override public void onReady(String writeCharacteristic) {
             ui.post(() -> {
@@ -1616,10 +1776,18 @@ public class MainActivity extends Activity {
         @Override public void onDisconnected() {
             ui.post(() -> {
                 ferrite.onTransportDown();
-                setStatus("Monkey Talkie disconnected");
-                if (btStatusView != null) {
-                    btStatusView.setText("Not connected");
+                if (ReconnectBackoff.shouldAutoReconnect(
+                        btManualDisconnect, btEverReady,
+                        connectionMode == 1, btAddress)) {
+                    scheduleReconnect();
+                } else if (!btManualDisconnect) {
+                    // Never became ready (wrong device / radio off):
+                    // do not retry forever, stop the service too.
+                    btStatusText = "Not connected";
+                    setStatus("Monkey Talkie disconnected");
+                    BtForegroundService.stop(MainActivity.this);
                 }
+                if (btStatusView != null) btStatusView.setText(btStatusText);
                 if (currentTab == 3 && connectionMode == 1) showTab(3);
             });
         }

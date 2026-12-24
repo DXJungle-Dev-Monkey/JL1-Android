@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk"><strong>⬇ Download JL1 Chat v0.2.8 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk"><strong>⬇ Download JL1 Chat v0.2.9 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 622 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 630 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.8.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk)
+- **Direct APK:** [JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.8 release APK:
+SHA-256 of the v0.2.9 release APK:
 
 ```
-acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a
+06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.8)
+## Features (v0.2.9)
 
 - **Chats + All messages** — a chronological **All messages** overview
   (every broadcast and directed message, received and sent, in Audio
@@ -127,7 +127,10 @@ audio scope receiving a CQ.
   mode there is no audio at all: the app speaks the Ferrite link
   protocol to the radio, received JL1 comes from the radio's own
   decoder into Chats and All messages, and a terminal console runs
-  Ferrite commands. Sending uses the proposed `jl1` terminal command —
+  Ferrite commands. While connected, a foreground service with a
+  quiet notification keeps the link open when the phone screen goes
+  to sleep (auto-reconnect with backoff, unread count on the
+  notification, Disconnect action). Sending uses the proposed `jl1` terminal command —
   current firmware does not have it yet, so the radio refuses for now
   and the app shows that honestly (see
   [docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
@@ -181,6 +184,7 @@ dxjungle.nl.
 | Microphone (`RECORD_AUDIO`) | Receiving JL1 audio | Asked on first use; the app cannot receive without it |
 | Location (coarse/fine) | Send location Grid / Grid+GPS, distance to heard stations | Only if you switch Send location on; default Off |
 | Bluetooth scan/connect | Monkey Talkie mode (Ferrite link over BLE) | Only when you choose Monkey Talkie in Settings → Connection |
+| Notifications / foreground service / wake lock | Keep the Monkey Talkie link open with the screen off | Only while connected in Monkey Talkie mode; quiet notification, no sound |
 | Internet / network state | PSK Reporter reporting | Only used when you switch PSK Reporter on (default off) |
 
 No account, no analytics, no tracking, no server of ours. Messages live
@@ -213,6 +217,22 @@ Details and the proposed command:
 hardware; sending still waits for the firmware command. Audio mode
 stays the default.
 
+While connected, a foreground service (type `connectedDevice`) with
+a quiet persistent notification — ape icon, status, unread count,
+Disconnect action — keeps the BLE link and Ferrite session alive
+when the phone screen goes to sleep, including the 8 s SUBSCRIBE
+renew the radio needs (a partial wake lock is held only while
+connected, because Doze would otherwise defer that renew past the
+radio's 10 s push expiry). If the link drops (radio off, out of
+range) the app reconnects by itself with backoff (2 s → 60 s);
+status shows in Settings and on the notification. A refused radio
+PIN is never retried automatically. For the most reliable
+screen-off link, exempt JL1 Chat from battery optimisation —
+Settings → Monkey Talkie shows whether it is exempt and links to
+the system battery settings. Honest limit: aggressive OEM battery
+killers and force-stopping the app can still break the background
+link; then reconnect from Settings.
+
 ## Build from source
 
 No Gradle, no Android Studio needed — plain `aapt2` / `javac` / `d8` /
@@ -223,7 +243,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.8 (versionCode 11).
+target SDK 34, version 0.2.9 (versionCode 12).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -238,7 +258,8 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
   app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
   app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
-  app/src/main/java/nl/dxjungle/jl1/UnreadChats.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
+  app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 

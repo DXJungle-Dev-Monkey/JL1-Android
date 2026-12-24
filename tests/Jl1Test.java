@@ -11,6 +11,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
 //     app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
 //     app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
+//     app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -29,6 +30,7 @@ import nl.dxjungle.jl1.WaterfallPalette;
 import nl.dxjungle.jl1.FerriteLink;
 import nl.dxjungle.jl1.FerriteClient;
 import nl.dxjungle.jl1.UnreadChats;
+import nl.dxjungle.jl1.ReconnectBackoff;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1361,6 +1363,104 @@ public class Jl1Test {
                 console.toString());
     }
 
+    private static void reconnectBackoffTests() {
+        ReconnectBackoff b = new ReconnectBackoff();
+        check("reconnect ladder starts fast",
+                b.nextDelayMs() == 2000 && b.nextDelayMs() == 5000
+                        && b.nextDelayMs() == 10000, "");
+        check("reconnect ladder grows",
+                b.nextDelayMs() == 20000 && b.nextDelayMs() == 30000, "");
+        check("reconnect ladder caps at 60 s",
+                b.nextDelayMs() == 60000 && b.nextDelayMs() == 60000
+                        && b.nextDelayMs() == 60000, "");
+        check("reconnect attempt count", b.attempt() == 8, "" + b.attempt());
+        b.reset();
+        check("reconnect reset after ready",
+                b.attempt() == 0 && b.nextDelayMs() == 2000, "");
+        check("reconnect label", ReconnectBackoff.label(2000).equals("2 s")
+                && ReconnectBackoff.label(60000).equals("60 s"), "");
+        // Policy: only a once-ready link in Monkey mode reconnects.
+        check("reconnect after unexpected drop",
+                ReconnectBackoff.shouldAutoReconnect(
+                        false, true, true, "AA:BB:CC:DD:EE:FF"), "");
+        check("no reconnect after manual disconnect",
+                !ReconnectBackoff.shouldAutoReconnect(
+                        true, true, true, "AA:BB:CC:DD:EE:FF"), "");
+        check("no reconnect when never ready",
+                !ReconnectBackoff.shouldAutoReconnect(
+                        false, false, true, "AA:BB:CC:DD:EE:FF"), "");
+        check("no reconnect in audio mode",
+                !ReconnectBackoff.shouldAutoReconnect(
+                        false, true, false, "AA:BB:CC:DD:EE:FF"), "");
+        check("no reconnect without address",
+                !ReconnectBackoff.shouldAutoReconnect(false, true, true, "")
+                        && !ReconnectBackoff.shouldAutoReconnect(
+                                false, true, true, null), "");
+    }
+
+    private static void ferritePinRetryTests() {
+        // Radio asks for a PIN and refuses it: after an auto-reconnect
+        // the saved PIN must NOT be sent again automatically (the
+        // radio counts wrong PINs toward its lockout). Only the user
+        // saving a PIN (retryAuth) may try once more.
+        final java.util.List<Integer> sentTypes = new java.util.ArrayList<>();
+        FerriteClient[] box = new FerriteClient[1];
+        FerriteClient.Listener listener = new FerriteClient.Listener() {
+            @Override public void onConsole(String line) { }
+            @Override public void onStatus(String status) { }
+            @Override public void onReady(FerriteLink.Hello hello) { }
+            @Override public void onAuthNeeded() { }
+            @Override public void onJl1Log(FerriteLink.LogRecord r,
+                                            FerriteLink.Jl1Log j) { }
+            @Override public void onOtherLog(FerriteLink.LogRecord r) { }
+        };
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        sentTypes.add(req.type);
+                        byte[] payload;
+                        if (req.type == FerriteLink.HELLO) {
+                            // mayGoOn = 0: PIN lock is on.
+                            payload = new byte[]{0, 1, (byte) 240, 0,
+                                    6, '0', '.', '9', '.', '1', '8',
+                                    1, FerriteLink.CAP_LINE_CMDS};
+                        } else if (req.type == FerriteLink.AUTH) {
+                            payload = new byte[]{
+                                    (byte) FerriteLink.STATUS_NOT_AUTHORISED};
+                        } else {
+                            payload = new byte[]{0};
+                        }
+                        box[0].feed(FerriteLink.buildFrame(
+                                req.type | FerriteLink.ANSWER, req.seq,
+                                payload));
+                    }
+                },
+                (ms, r) -> { },
+                listener);
+        box[0] = client;
+        client.setPin("1234");
+        client.onTransportReady();
+        long auths = sentTypes.stream()
+                .filter(t -> t == FerriteLink.AUTH).count();
+        check("saved pin tried once on connect", auths == 1, "" + sentTypes);
+        check("refused pin blocks auto auth", client.isAutoAuthBlocked(), "");
+        // Simulate auto-reconnect: HELLO again, PIN still saved.
+        client.onTransportDown();
+        client.onTransportReady();
+        auths = sentTypes.stream()
+                .filter(t -> t == FerriteLink.AUTH).count();
+        check("pin not retried after reconnect", auths == 1, "" + sentTypes);
+        check("auth still needed after reconnect",
+                client.isAuthNeeded(), "");
+        // User saves the PIN again: exactly one manual attempt.
+        client.retryAuth();
+        auths = sentTypes.stream()
+                .filter(t -> t == FerriteLink.AUTH).count();
+        check("manual pin save tries once", auths == 2, "" + sentTypes);
+        check("manual refusal blocks again", client.isAutoAuthBlocked(), "");
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -1375,6 +1475,8 @@ public class Jl1Test {
         unreadChatsTests();
         ferriteLinkTests();
         ferriteClientTests();
+        reconnectBackoffTests();
+        ferritePinRetryTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);
