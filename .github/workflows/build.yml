@@ -50,6 +50,7 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
             app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
             app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
+            app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
