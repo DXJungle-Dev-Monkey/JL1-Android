@@ -8,17 +8,19 @@ import java.util.Locale;
  * Field lesson (2026-12-24): a directed message whose DST is the
  * radio's callsign — not necessarily the callsign typed into the
  * app — used to land only in Channel, so the sender's chat never
- * appeared and the message looked lost. The app cannot know the
- * connected radio's identity (the Ferrite HELLO does not carry it),
- * so the rule is deliberately generous and no received message can
- * silently disappear:
+ * appeared and the message looked lost. Since v0.2.15 the radio
+ * reports its identity in the extended STATUS answer and the
+ * caller passes that as "my callsign" in Monkey Talkie mode
+ * (SendRouter.effectiveIdentity); the rule stays deliberately
+ * generous so no received message can silently disappear, also
+ * while the identity is still unknown (older firmware):
  *
  *   - every received message goes to All messages (caller's job);
  *   - broadcast/CQ/HELLO goes to Channel;
  *   - a directed message always groups under the peer (the sender,
  *     or the destination when the sender is our own callsign), and
  *     that chat/station is auto-created by the caller;
- *   - directed traffic that is not addressed to the app callsign
+ *   - directed traffic that is not addressed to our identity
  *     ALSO goes to Channel with a "to DST" label, so third-party
  *     traffic stays visible there too.
  *
@@ -32,7 +34,7 @@ public final class ChatRouting {
         public String chatKey = "*";
         /** Also show in Channel (directed, not addressed to us). */
         public boolean alsoChannel;
-        /** DST addresses the app callsign (identity@… tolerant). */
+        /** DST addresses our identity (identity@… tolerant). */
         public boolean forMe;
         /** Sender is our own callsign (e.g. our radio in the log). */
         public boolean fromMe;

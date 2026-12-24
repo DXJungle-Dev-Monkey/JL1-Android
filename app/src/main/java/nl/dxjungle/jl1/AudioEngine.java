@@ -66,6 +66,8 @@ public class AudioEngine {
     private volatile ScopeListener scopeListener;
     private volatile boolean running;
     private volatile boolean txActive;
+    private volatile boolean txStopRequested;
+    private volatile AudioTrack txTrack;
     private Thread rxThread;
     private AudioRecord record;
 
@@ -369,8 +371,23 @@ public class AudioEngine {
      * 48 kHz. Blocks until playback finished; call from a worker thread.
      * level is 0..1.
      */
+    /**
+     * Stop TX playback now (VOX/manual Stop button). The radio
+     * unkeys when the audio ends (VOX) or the operator releases
+     * PTT; RX stays muted until playTx returns.
+     */
+    public void stopTx() {
+        txStopRequested = true;
+        AudioTrack track = txTrack;
+        if (track != null) {
+            try { track.pause(); } catch (Exception ignored) { }
+            try { track.flush(); } catch (Exception ignored) { }
+        }
+    }
+
     public void playTx(float[] samples12k, float level) {
         txActive = true;
+        txStopRequested = false;
         AudioTrack track = null;
         try {
             int outLen = samples12k.length * 4;
@@ -401,12 +418,20 @@ public class AudioEngine {
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build();
             track.write(pcm, 0, pcm.length);
+            txTrack = track;
             track.play();
             startTxScopeFeed(samples12k, gain);
             long ms = (long) (samples12k.length * 1000.0 / Jl1Modem.SAMPLE_RATE) + 150;
-            Thread.sleep(ms);
+            // Sleep in slices so Stop takes effect immediately.
+            long waited = 0;
+            while (waited < ms && !txStopRequested) {
+                long slice = Math.min(50, ms - waited);
+                Thread.sleep(slice);
+                waited += slice;
+            }
         } catch (Exception ignored) {
         } finally {
+            txTrack = null;
             if (track != null) {
                 try { track.stop(); } catch (Exception ignored) { }
                 track.release();

@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 630 KB)
+- About 1 MB of free space (the app is 658 KB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)**
+**[JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.11 is
-`64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.15 is
+`cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.11.apk`.
+  `JL1Chat-v0.2.15.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -119,7 +119,12 @@ the speaker/microphone.
    decodes what comes in.
 3. To transmit: type your message, the app asks you to **hold the PTT**,
    then plays the JL1 audio through the phone speaker into the radio
-   microphone.
+   microphone. Prefer hands-free? Settings → Modem → **PTT mode: VOX**
+   (with VOX switched on at the radio): the app then plays immediately
+   with a lead-in tone (VOX delay 0–1000 ms, default 300 ms) and the
+   radio keys itself — ⚠ it will transmit automatically for every
+   message, ACK reply, CQ, HELLO/beacon and Quick Send. Manual PTT
+   stays the default; VOX does not apply in Monkey Talkie mode.
 4. Start with **Robust** and a modest TX level (Settings). Audio that is
    too loud gets distorted by the FM limiter and decodes poorly. Watch
    the audio scope: clean peaks, no clipping.
@@ -141,6 +146,47 @@ goes out of range or is switched off, the app reconnects by itself with
 growing pauses (2 s up to 60 s); the status shows in Settings and on
 the notification. Disconnect in Settings or from the notification
 stops everything for this app session.
+
+**Identity in the radio + ACK check (v0.2.15):** in Monkey
+Talkie mode the identity lives in the radio — there is no app
+callsign, grid or send-location setting in that mode (your
+Audio-mode settings are kept). Settings shows the radio
+identity read-only (callsign, grid, send-location mode);
+change it on the radio: callsign MENU 0 8 6 1, send location
+MENU 0 4 7 7, fixed position MENU 0 6 9. Older firmware shows
+"identity unknown — update radio firmware". The app sends
+plain text only ("CQ", "HELLO", your message, a Quick Send
+template) and the radio adds its own identity. An ACK is a
+green ✓ on your sent message bubble — never a separate bubble,
+unread badge or sound; while waiting it shows "… waiting ACK",
+and a refusal shows its reason on the bubble.
+
+**Sending via Bluetooth:** chat, CQ, HELLO, the 5-minute
+beacon (Stations tab toggle) and Quick Send in Monkey Talkie
+mode all send through the radio with the binary JL1 request
+(production firmware has no terminal commands); manual chat
+sending/receiving is confirmed on hardware. Every button shows
+queued/refusal feedback where you tapped (header status,
+toast, chat bubble) — Quick Send bubbles show the template
+only, because the radio prepends its own callsign. The scope
+panel is hidden in this mode and the microphone stays off.
+Retransmitted messages show once with a ×N count. Chat
+bubbles show only the message (`CQ PD1XYZ JO22NC` → `CQ`,
+Quick Send → the template); tap a bubble for callsign, grid,
+GPS, distance, time and ACK status, and tap a station (or
+station chip) to chat with it right away, composer focused.
+The text field and Send button move up above the keyboard.
+Older firmware without binary JL1 support still receives —
+update the Monkey Talkie firmware to send via Bluetooth.
+
+**Bluetooth write fix (v0.2.12):** connecting to the Monkey Talkie
+could fail because HELLO/CMD frames arrived garbled at the radio
+(it answered "bad-frame" and the app timed out), even though
+receiving worked. The app now writes serialised and paced (one
+chunk at a time, 60 ms gap, write-with-response where available,
+bounded retries) and retries HELLO if the radio still answers
+bad-frame. The console now also shows the write type, MTU and
+chunk size.
 
 **Every message visible + sound (v0.2.11):** a directed message
 always lands in All messages and under the sender's chat (created
@@ -184,7 +230,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.11.apk` and downloaded completely (630 KB) —
+really called `JL1Chat-v0.2.15.apk` and downloaded completely (658 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

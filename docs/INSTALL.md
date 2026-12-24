@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 630 KB)
+- ± 1 MB vrije ruimte (de app is 658 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)**
+**[JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.11 is
-`64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.15 is
+`cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.11.apk`.
+  `JL1Chat-v0.2.15.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -121,7 +121,12 @@ de luidspreker/microfoon.
    en decodeert wat er binnenkomt.
 3. Om te zenden: typ je bericht, de app vraagt je de **PTT ingedrukt te
    houden**, en speelt dan het JL1-audio via de telefoonspeaker de
-   porto-microfoon in.
+   porto-microfoon in. Liever handsfree? Settings → Modem → **PTT mode:
+   VOX** (met VOX aan op de porto): de app speelt dan meteen, met een
+   lead-in-toon (VOX delay 0–1000 ms, standaard 300 ms), en de porto
+   sleutelt zelf — ⚠ hij zendt dan automatisch bij elk bericht,
+   ACK-antwoord, CQ, HELLO/beacon en Quick Send. Manual PTT blijft de
+   standaard; VOX geldt niet in Monkey Talkie-modus.
 4. Begin met **Robust** en een bescheiden TX-niveau (Settings). Te hard
    audio wordt door de FM-limiter vervormd en decodeert slecht. Kijk naar
    de audio-scope: schone pieken, geen clipping.
@@ -143,6 +148,50 @@ de notificatie (geen geluid). Gaat de porto buiten bereik of uit, dan
 verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
 status staat in Settings en op de notificatie. Verbreken in Settings
 of via de notificatie stopt alles voor deze app-sessie.
+
+**Identiteit in de porto + ACK-vinkje (v0.2.15):** in Monkey
+Talkie-modus leeft de identiteit in de porto — er is in die
+modus geen app-callsign, grid of send-location-instelling (je
+Audio-instellingen blijven bewaard). Settings toont de
+porto-identiteit alleen-lezen (callsign, grid,
+send-location-modus); wijzig hem op de porto: callsign
+MENU 0 8 6 1, send location MENU 0 4 7 7, vaste positie
+MENU 0 6 9. Oudere firmware toont "identity unknown — update
+radio firmware". De app stuurt alleen platte tekst ("CQ",
+"HELLO", je bericht, een Quick Send-template) en de porto zet
+er zijn eigen identiteit bij. Een ACK is een groen ✓ op je
+verzonden berichtbubbel — nooit een aparte bubbel,
+unread-bolletje of geluid; tijdens het wachten staat er
+"… waiting ACK" en een weigering toont de reden op de bubbel.
+
+**Versturen via Bluetooth:** chat, CQ, HELLO, de beacon van
+5 minuten (schakelaar op de Stations-tab) en Quick Send in
+Monkey Talkie-modus versturen allemaal via de porto met het
+binaire JL1-verzoek (productiefirmware heeft geen
+terminalcommando's); handmatig chatten en ontvangen is
+bevestigd op hardware. Elke knop toont queued/weigering waar
+je tikte (headerstatus, toast, chatbubbel) — Quick
+Send-bubbels tonen alleen de template, want de porto zet er
+zijn eigen callsign voor. Het scopepaneel is in deze modus
+verborgen en de microfoon blijft uit. Herhaalde berichten
+verschijnen één keer met een ×N-teller. Chatbubbels tonen
+alleen het bericht (`CQ PD1XYZ JO22NC` → `CQ`, Quick Send →
+de template); tik op een bubbel voor callsign, grid, GPS,
+afstand, tijd en ACK-status, en tik op een station (of
+station-chip) om meteen te chatten, invoerveld gefocust.
+Invoerveld en Send-knop schuiven mee omhoog boven het
+toetsenbord. Oudere firmware zonder binaire
+JL1-ondersteuning ontvangt nog wel — update de Monkey
+Talkie-firmware om via Bluetooth te versturen.
+
+**Bluetooth-schrijffix (v0.2.12):** verbinden met de Monkey Talkie
+kon mislukken doordat HELLO/CMD-frames verminkt bij de porto
+aankwamen (de porto antwoordde "bad-frame" en de app liep in een
+timeout), terwijl ontvangen wel werkte. De app schrijft nu
+geserialiseerd en rustig (één chunk tegelijk, 60 ms pauze,
+write-with-response waar mogelijk, begrensde retries) en herhaalt
+HELLO als de porto toch bad-frame antwoordt. In de console zie je
+nu ook schrijftype, MTU en chunkgrootte.
 
 **Elk bericht zichtbaar + geluid (v0.2.11):** een gericht bericht
 landt altijd in All messages en onder de chat van de afzender
@@ -189,8 +238,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.11.apk` heet en volledig is gedownload
-(630 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.15.apk` heet en volledig is gedownload
+(658 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download

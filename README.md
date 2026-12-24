@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk"><strong>⬇ Download JL1 Chat v0.2.11 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk"><strong>⬇ Download JL1 Chat v0.2.15 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 630 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 658 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.11.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk)
+- **Direct APK:** [JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.11 release APK:
+SHA-256 of the v0.2.15 release APK:
 
 ```
-64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8
+cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2
 ```
 
 ## Screenshots
@@ -72,14 +72,103 @@ SHA-256 of the v0.2.11 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.11)
+## Features (v0.2.15)
+
+- **Identity in the radio (Monkey Talkie mode)** — the
+  connection is called **Monkey Talkie** everywhere in the app.
+  In that mode there is no app callsign, grid or send-location
+  setting: Settings shows the radio's identity read-only
+  (callsign, grid, send-location mode, position, from the
+  extended JL1 STATUS answer; older firmware shows "identity
+  unknown — update radio firmware"), and you change it on the
+  radio — callsign MENU 0 8 6 1, send location MENU 0 4 7 7,
+  fixed position MENU 0 6 9. Bluetooth sending carries plain
+  user text only ("CQ", "HELLO", your typed message, a Quick
+  Send template index); the radio composes the on-air text
+  from its own identity. Audio-mode identity settings are
+  kept untouched for the way back.
+- **ACK is a green check, not a bubble** — a sent directed
+  message shows "… waiting ACK", then a green ✓ on that same
+  bubble when the ACK lands (Bluetooth and Audio, directed
+  chat and All messages), or the refusal/failure reason on
+  the bubble. An ACK never gets its own bubble, unread badge
+  or sound; unknown/duplicate ACKs are console notes only.
+  Tap the bubble for ACK status and time. In Audio mode an
+  automatic ACK whose start is clipped by radio turnaround
+  still decodes (second-preamble sync fallback), and a late
+  ACK revives a "no ACK" bubble.
+- **Manual PTT or VOX (Audio mode)** — Settings → Modem → PTT
+  mode. Manual PTT (default) prompts per transmission; VOX
+  plays the audio immediately with a lead-in tone (VOX delay
+  0–1000 ms, default 300 ms) so the radio's VOX keys the
+  transmitter — for messages, ACK replies, CQ/HELLO/beacon
+  and Quick Send. ⚠ In VOX the radio transmits automatically;
+  Stop on the dialog halts it. VOX never applies in Monkey
+  Talkie (Bluetooth) mode.
+- **Quick Send / CQ / HELLO / beacon over Bluetooth, with
+  feedback** — after the hardware test where manual chat worked
+  but those buttons looked dead: every send entry point now goes
+  through one route (`SendRouter`) — binary JL1 sub-ops 1/2/3 in
+  Monkey Talkie mode, acoustic in Audio mode — and every send
+  shows queued/refusal feedback where you tapped (header status,
+  toast off the Chats tab, chat bubble). Quick Send bubbles show
+  the template only: the radio prepends its own callsign. New
+  **beacon** toggle on the Stations tab: HELLO now, then every
+  5 minutes; stops on toggle-off, disconnect or mode switch,
+  never double-sends.
+- **No scope panel in Bluetooth mode** — scope + waterfall are
+  hidden in Monkey Talkie mode (no microphone capture at all);
+  the space goes to chats/console. Audio mode keeps the panel.
+- **Retransmission dedupe** — identical received messages
+  (same sender/destination/text, or message id) within
+  10 minutes show once with a "×N (retransmitted)" count; ACKs
+  too, on both receive paths and in reconnect catch-up. Unread
+  badge and sound count once.
+- **Clean bubbles, details on tap** — bubbles show only the
+  message (`CQ PD1XYZ JO22NC` → `CQ`, `PD1XYZ QRV VOICE
+  JO22NC` → `QRV VOICE`; an ACK is the green ✓ on your sent
+  bubble, never a bubble itself); callsign, grid, GPS,
+  distance/bearing, time and ACK status sit behind a
+  tap/long-press, with Reply to the directed chat. The
+  callsign+grid stay in the protocol text for PSK Reporter
+  and distance. All messages keeps a small sender header
+  per group.
+- **Tap a station = chat** — Stations list and station chips
+  open the directed chat with the composer targeted and
+  focused, ready to send; long-press a station for details.
+- **Composer above the keyboard** — text field + Send move
+  up above the on-screen keyboard (`adjustResize` + IME
+  insets); no more dismissing the keyboard to press Send.
+
+- **Binary JL1 sending over Bluetooth** — in Monkey Talkie mode,
+  chat, CQ and Quick Send now go through the radio with the binary
+  JL1 request (Ferrite link type `0x65`, HELLO caps bit 8), because
+  production firmware has no terminal commands (LINE_CMDS is
+  bench-only). The radio answers queued + message id or a refusal
+  with its reason; the JL1 decoder status (state, frequency, heard
+  count, last heard) shows in the console after connect and via
+  the **JL1 status** button. Older firmware without the JL1 cap
+  still receives, and sending asks you to update the Monkey Talkie
+  firmware instead of failing obscurely. A HELLO that gets no
+  answer at all is now retried too (max 4 attempts).
+- **Bluetooth writes no longer garble frames** — connecting to the
+  Monkey Talkie could fail with the radio answering every HELLO/CMD
+  with a bad-frame reply (0x80) and the app timing out, even though
+  receiving worked. The write path now prefers write-with-response,
+  sends one chunk at a time (max 20 bytes, at most MTU-3) with a
+  60 ms quiet gap that new writes cannot bypass, retries refused or
+  failed chunks a bounded number of times, serialises MTU
+  negotiation, service discovery and notification setup before the
+  HELLO, and retries HELLO itself (max 4) when the radio answers
+  bad-frame. The console says plainly what happened.
 
 - **Chats + All messages** — a chronological **All messages** overview
   (every broadcast and directed message, received and sent, in Audio
   and Monkey Talkie mode) sits next to the broadcast channel and the
-  directed chats per callsign. Bubbles show sender > destination, time,
-  SNR and ACK status; tapping a message in All messages jumps to its
-  chat. A red unread dot with count appears on the Chats tab, the
+  directed chats per callsign. Bubbles show only the message;
+  sender, time, SNR, grid/GPS, distance and ACK status are one
+  tap away (with Reply), and All messages groups under a small
+  sender header. A red unread dot with count appears on the Chats tab, the
   overview and the chat itself when new traffic arrives elsewhere.
   Traffic addressed to other stations stays visible in the channel,
   exactly like on the Monkey Talkie. A directed message always groups
@@ -91,16 +180,19 @@ audio scope receiving a CQ.
   screen off), on by default, toggle in Settings. Silent mode and
   Do Not Disturb are respected; own messages and ACKs stay quiet.
 - **Stations** — heard stations with last-heard time and SNR; send HELLO
-  or CQ; tap a station to open a directed chat.
+  or CQ, toggle the 5-minute HELLO beacon; tap a station to chat
+  with it right away (composer focused), long-press for details.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
-  sent with your callsign in front, with a persistent favourite. The same
-  templates as the Monkey Talkie firmware.
+  with a persistent favourite. Audio mode sends your callsign in front;
+  Monkey Talkie mode sends the template index and the radio prepends
+  its own callsign. The same templates as the Monkey Talkie firmware.
 - **Audio scope + waterfall** — a professional FFT spectrum (about two
   thirds) with peak hold and a thin waveform strip, below it a smaller
   scrolling waterfall (about one third) of the same FFT in the Monkey
   Talkie CW-decoder heat
   colours (deep blue → teal → green → amber), plus a level meter.
-  Always visible for RX and TX audio, so you can
+  Visible in Audio mode for RX and TX audio (hidden in Monkey
+  Talkie mode), so you can
   *see* the analogue audio arriving at / leaving the phone. Fed from the
   existing capture/playback paths; it never opens the microphone itself.
   A red **CLIPPING — TOO LOUD** border/banner (amber HOT from -6 dBFS)
@@ -113,34 +205,37 @@ audio scope receiving a CQ.
   testers.
 - **Distance & bearing** — a received message that carries a grid (or GPS
   coordinates) shows how far that station is from you, with bearing
-  (📍 ≈114 km · SE), in the chat and in Stations. Measured from your
+  (📍 ≈114 km · SE), in the message details (tap a bubble) and in Stations. Measured from your
   saved manual grid when you set one, else from a fresh phone position;
   grid distances are rounded and honestly marked ≈.
-- **Send location** — Off (default) / Grid / Grid+GPS, like the Monkey
-  Talkie (MENU 0 4 7 7): your Maidenhead grid is appended to CQ, Quick Send
-  and messages (`CQ PD1XYZ JO22NC`), with coordinates after it in Grid+GPS
-  mode. Location permission is only asked when you choose Grid or Grid+GPS.
-  A saved manual grid always wins (clear it to use the phone position
-  again); Settings always shows which source is in use.
+- **Send location (Audio mode)** — Off (default) / Grid / Grid+GPS, like
+  the Monkey Talkie (MENU 0 4 7 7): your Maidenhead grid is appended to
+  CQ, Quick Send and messages (`CQ PD1XYZ JO22NC`), with coordinates
+  after it in Grid+GPS mode. Location permission is only asked when you
+  choose Grid or Grid+GPS. A saved manual grid always wins (clear it to
+  use the phone position again); Settings always shows which source is
+  in use. In Monkey Talkie mode the radio's own send-location setting
+  (MENU 0 4 7 7) applies instead.
 - **PSK Reporter** — opt-in (default off) reporting of heard JL1 stations
   to [pskreporter.info](https://pskreporter.info), mode JL1, like
   JungleLink Studio. Pick a preferred band from the dropdown in Settings (11 m 27.250 /
   10 m 29.600 / 70 cm 434.750); amateur and CB callsigns (19XX01) both
-  work, with your grid. Batched at most once per five minutes, as PSK
-  Reporter asks.
+  work, with your grid (in Monkey Talkie mode: the radio identity and
+  grid). Batched at most once per five minutes, as PSK Reporter asks.
 - **Connection choice** — Settings → Connection: **Audio** (default,
   phone microphone/speaker) or **Monkey Talkie (Bluetooth)**
-  (experimental; receiving confirmed on hardware). In Monkey Talkie
-  mode there is no audio at all: the app speaks the Ferrite link
-  protocol to the radio, received JL1 comes from the radio's own
-  decoder into Chats and All messages, and a terminal console runs
-  Ferrite commands. While connected, a foreground service with a
-  quiet notification keeps the link open when the phone screen goes
-  to sleep (auto-reconnect with backoff, unread count on the
-  notification, Disconnect action). Sending uses the proposed `jl1` terminal command —
-  current firmware does not have it yet, so the radio refuses for now
-  and the app shows that honestly (see
-  [docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
+  (experimental). In Monkey Talkie mode there is no audio at all:
+  the app talks to the radio over Bluetooth (the Ferrite link
+  protocol, see docs), the identity lives in the radio, received
+  JL1 comes from the radio's own decoder into Chats and All
+  messages, and sending (chat, CQ, Quick Send) uses the binary JL1
+  request — the radio queues it and answers with a message id or a
+  refusal reason. Firmware without binary JL1 support still
+  receives; update it to send (see
+  [docs/BT-COMPANION.md](docs/BT-COMPANION.md)). While connected, a
+  foreground service with a quiet notification keeps the link open
+  when the phone screen goes to sleep (auto-reconnect with
+  backoff, unread count on the notification, Disconnect action).
 - **No frequency in the main UI** — the radio decides the frequency.
   Settings only hints that 434.750 FM is what most JL1 stations use.
 - **Your callsign, not ours** — a fresh install starts as `NOCALL` until
@@ -163,7 +258,9 @@ The phone microphone and speaker couple to an old handheld radio:
    they destroy data audio). If the scope flashes CLIPPING, turn the
    radio volume down or move the phone further away.
 3. To send, the app shows a "hold PTT" prompt, then plays the modulated
-   audio through the phone speaker into the radio microphone.
+   audio through the phone speaker into the radio microphone. Or set
+   **PTT mode: VOX** in Settings (radio VOX on): the app then plays
+   immediately with a lead-in tone and the radio keys itself.
 4. Start with **Robust** speed and a modest TX level — FM limiters
    distort loud data audio. Watch the audio scope: clean peaks in the
    JL1 passband, no clipping.
@@ -209,20 +306,23 @@ from audio to the radio itself. The RT-950 Pro BLE module (`ff31`
 control, `ff32`/`ffe1` data, MTU 512) is a transparent UART bridge, and
 the app speaks the real **Ferrite link protocol v1** over it: HELLO,
 PIN AUTH when the radio's PIN lock is on, SUBSCRIBE to event-log
-pushes, LOG_READ seeding/polling, and CMD terminal commands with a
+pushes, LOG_READ seeding/polling, the binary JL1 request for
+sending, and CMD terminal commands (bench firmware builds) with a
 console in Settings. JL1 messages the radio decoded (event-log source
 JL1) appear in Chats and All messages with sender and text; no
 microphone or speaker is used. Connecting and receiving were
 confirmed on real hardware on 2026-12-24.
 
-Sending is prepared against a proposed terminal command
-(`jl1 send <dst> <text>`, `jl1 cq <text>`) that the firmware does not
-have yet — until it lands, the radio refuses and the app shows the
-refusal in the chat status and console instead of pretending success.
-Details and the proposed command:
-[docs/BT-COMPANION.md](docs/BT-COMPANION.md). Receiving is proven on
-hardware; sending still waits for the firmware command. Audio mode
-stays the default.
+Sending uses the binary JL1 request (type `0x65`, HELLO caps
+bit 8): directed chat, CQ and Quick Send templates are queued by
+the radio, which answers with a message id or a refusal reason
+shown in the chat status and console — never a faked success.
+Production firmware has no terminal commands (LINE_CMDS is
+bench-only), which is exactly why sending is binary. Older
+firmware without caps bit 8 still receives; the app then says
+"Update Monkey Talkie firmware to send via Bluetooth". Details:
+[docs/BT-COMPANION.md](docs/BT-COMPANION.md). Audio mode stays the
+default.
 
 While connected, a foreground service (type `connectedDevice`) with
 a quiet persistent notification — ape icon, status, unread count,
@@ -259,7 +359,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.11 (versionCode 14).
+target SDK 34, version 0.2.15 (versionCode 18).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -275,7 +375,17 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
   app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
   app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
-  app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java \
+  app/src/main/java/nl/dxjungle/jl1/ChatRouting.java \
+  app/src/main/java/nl/dxjungle/jl1/GattWriteQueue.java \
+  app/src/main/java/nl/dxjungle/jl1/SendRouter.java \
+  app/src/main/java/nl/dxjungle/jl1/BeaconController.java \
+  app/src/main/java/nl/dxjungle/jl1/MessageDedupe.java \
+  app/src/main/java/nl/dxjungle/jl1/MessageDisplay.java \
+  app/src/main/java/nl/dxjungle/jl1/StationTap.java \
+  app/src/main/java/nl/dxjungle/jl1/KeyboardInsets.java \
+  app/src/main/java/nl/dxjungle/jl1/AckTracker.java \
+  app/src/main/java/nl/dxjungle/jl1/PttSettings.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
@@ -307,7 +417,8 @@ so all three stay bit-compatible — details in
   broadcast fire-and-forget.
 - **`FerriteLink.java` / `FerriteClient.java`** — pure-Java codec and
   session client for the Ferrite link protocol v1 (COBS + CRC-16
-  framing, HELLO/AUTH, CMD/MORE terminal, SUBSCRIBE/LOG_READ event log)
+  framing, HELLO/AUTH, binary JL1 send/CQ/quick/status, CMD/MORE
+  terminal for bench builds, SUBSCRIBE/LOG_READ event log)
   used by Monkey Talkie Bluetooth mode.
 - **App** (`MainActivity`, `AudioEngine`, `AudioScopeView`,
   `BtManager`, `PskReporter`, `SendLocation`, `Distance`) — MeshCore-style
@@ -325,9 +436,13 @@ JL1 Chat is a working test build, not a finished product:
 - **Messages are in-memory only** and there is no background service: the
   app must stay open to receive. Settings do persist.
 - **Monkey Talkie Bluetooth mode is experimental** — connecting and
-  receiving JL1 from the radio decoder are confirmed on hardware
-  (2026-12-24), but sending still needs the proposed firmware `jl1`
-  terminal command
+  receiving JL1 from the radio decoder and manual binary JL1
+  chat sending are confirmed on hardware (2026-12-24, firmware
+  with HELLO caps bit 8); Quick Send/CQ/beacon feedback, scope
+  hiding, dedupe, clean bubbles, station tap, the
+  composer-above-keyboard fix (v0.2.14) and identity-in-the-radio
+  with the ACK check (v0.2.15, needs the matching firmware)
+  await their hardware round
   ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
 - Directed chat runs without a CONNECT handshake (incoming CONNECT is
   answered for Studio compatibility).
@@ -339,9 +454,9 @@ JL1 Chat is a working test build, not a finished product:
 
 1. On-air feedback from testers: acoustic levels, radio models, what
    breaks.
-2. Firmware `jl1` terminal command so Monkey Talkie mode can also send
-   (app side is ready — [docs/BT-COMPANION.md](docs/BT-COMPANION.md)),
-   then hardware testing of sending over Bluetooth.
+2. Hardware testing of binary JL1 sending over Bluetooth against
+   firmware with HELLO caps bit 8
+   ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
 3. Persistent message history / background receive, if testers want it.
 4. Jungle BBS gateway over radio (concept stage; protocol types are
    already reserved) — after the current version is proven on air.
@@ -354,7 +469,7 @@ JL1 Chat is a working test build, not a finished product:
   — the JL1 protocol, documented for other developers.
 - **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
   — handheld firmware (Ferrite-based) with the JL1 background decoder,
-  P2000 FLEX and more; JL1 Edition v1.0.11 is live in its web flash tool.
+  P2000 FLEX and more; JL1 Chat Edition v1.0.12 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 - **JL1 Chat** (this repo) — the Android client.
 
 ## Contributing

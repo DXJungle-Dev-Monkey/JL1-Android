@@ -781,7 +781,24 @@ public final class Jl1Modem {
     public static Result demodulate(float[] samples) {
         if (samples == null || samples.length < SYMBOL_SAMPLES * 6) return null;
         Sync coarse = schmidlCox(samples);
-        if (coarse == null) return null;
+        if (coarse != null) {
+            Result primary = demodulateCoarse(samples, coarse);
+            if (primary != null) return primary;
+        }
+        // Fallback sync on the known second preamble symbol. The
+        // Schmidl-Cox path needs the repeated-carrier first preamble
+        // symbol intact; an automatic ACK (Monkey Talkie / Studio
+        // answering at once) can lose its first ~50 ms to radio
+        // turnaround and squelch opening while the operator is still
+        // releasing PTT, which killed exactly those short packets
+        // while manually started chat arrived fine (field report
+        // 2026-12-24). The second preamble symbol is a known 320
+        // samples, so a normalized template scan finds the packet
+        // even with the first symbol clipped away.
+        return demodulateTemplateScan(samples);
+    }
+
+    private static Result demodulateCoarse(float[] samples, Sync coarse) {
         float[] p2Template = PREAMBLE[1];
         // Normalize template scale to the received packet scale is
         // unnecessary: correlation below is normalized.
@@ -795,44 +812,154 @@ public final class Jl1Modem {
             int searchTo = coarse.start + SYMBOL_SAMPLES + 192;
             Match match = correlateTemplate(corrected, p2Template, searchFrom, searchTo);
             if (match.pos < 0) continue;
-            int packetStart = match.pos - SYMBOL_SAMPLES;
-            if (packetStart < 0) continue;
-            int headerStart = match.pos + SYMBOL_SAMPLES;
-            if (headerStart + 3 * SYMBOL_SAMPLES > corrected.length) continue;
-            BlockResult header = decodeBlock(corrected, headerStart, 3, 0, 40, 0, 0);
-            byte[] headerBytes = bitsToBytes(header.infoBits, 5);
-            if ((headerBytes[0] & 0xff) != 0x4a) continue;
-            int speed = (headerBytes[1] & 0xff) >> 6;
-            int length = (((headerBytes[1] & 0xff) & 0x3f) << 6)
-                    | ((headerBytes[2] & 0xff) >> 2);
-            int crc = ((headerBytes[3] & 0xff) << 8) | (headerBytes[4] & 0xff);
-            if (speed > 2 || length < 1 || length > MAX_PACKET_BYTES) continue;
-            if (crc16(headerBytes, 0, 3) != crc) continue;
-            int payloadSymbols = ((length * 8 + 6) * 2 + bitsPerSymbol(speed) - 1)
-                    / bitsPerSymbol(speed);
-            int payloadStart = headerStart + 3 * SYMBOL_SAMPLES;
-            int endSample = payloadStart + payloadSymbols * SYMBOL_SAMPLES;
-            if (endSample > corrected.length) {
-                Result incomplete = new Result();
-                incomplete.incomplete = true;
-                incomplete.neededSamples = endSample;
-                incomplete.startSample = packetStart;
-                return incomplete;
-            }
-            BlockResult payload = decodeBlock(
-                    corrected, payloadStart, payloadSymbols, speed, length * 8, 3, 0);
-            Result result = new Result();
-            result.bytes = bitsToBytes(payload.infoBits, length);
-            result.speed = speed;
-            result.snrDb = payload.snrDb;
-            result.freqOffsetHz = cfo;
-            result.startSample = packetStart;
-            result.endSample = endSample;
-            result.syncQuality = match.value;
+            Result result = decodeAtPreamble2(corrected, match.pos, cfo, match.value);
+            if (result == null) continue;
+            if (result.incomplete) return result;
             if (best == null || result.syncQuality > best.syncQuality) best = result;
             if (best != null) break;
         }
         return best;
+    }
+
+    /**
+     * Decode with the second preamble symbol at {@code preamble2Pos}
+     * in {@code corrected}. Returns null when the header check fails,
+     * an incomplete result when the payload is not fully buffered.
+     */
+    private static Result decodeAtPreamble2(float[] corrected, int preamble2Pos,
+                                            double cfo, double syncQuality) {
+        int packetStart = preamble2Pos - SYMBOL_SAMPLES;
+        int headerStart = preamble2Pos + SYMBOL_SAMPLES;
+        if (headerStart + 3 * SYMBOL_SAMPLES > corrected.length) return null;
+        BlockResult header = decodeBlock(corrected, headerStart, 3, 0, 40, 0, 0);
+        byte[] headerBytes = bitsToBytes(header.infoBits, 5);
+        if ((headerBytes[0] & 0xff) != 0x4a) return null;
+        int speed = (headerBytes[1] & 0xff) >> 6;
+        int length = (((headerBytes[1] & 0xff) & 0x3f) << 6)
+                | ((headerBytes[2] & 0xff) >> 2);
+        int crc = ((headerBytes[3] & 0xff) << 8) | (headerBytes[4] & 0xff);
+        if (speed > 2 || length < 1 || length > MAX_PACKET_BYTES) return null;
+        if (crc16(headerBytes, 0, 3) != crc) return null;
+        int payloadSymbols = ((length * 8 + 6) * 2 + bitsPerSymbol(speed) - 1)
+                / bitsPerSymbol(speed);
+        int payloadStart = headerStart + 3 * SYMBOL_SAMPLES;
+        int endSample = payloadStart + payloadSymbols * SYMBOL_SAMPLES;
+        if (endSample > corrected.length) {
+            Result incomplete = new Result();
+            incomplete.incomplete = true;
+            incomplete.neededSamples = endSample;
+            // The first preamble symbol may be clipped away, so the
+            // packet can start before the buffer; never negative.
+            incomplete.startSample = Math.max(0, packetStart);
+            return incomplete;
+        }
+        BlockResult payload = decodeBlock(
+                corrected, payloadStart, payloadSymbols, speed, length * 8, 3, 0);
+        Result result = new Result();
+        result.bytes = bitsToBytes(payload.infoBits, length);
+        result.speed = speed;
+        result.snrDb = payload.snrDb;
+        result.freqOffsetHz = cfo;
+        result.startSample = Math.max(0, packetStart);
+        result.endSample = endSample;
+        result.syncQuality = syncQuality;
+        return result;
+    }
+
+    /**
+     * Template-scan fallback: normalized correlation with the known
+     * second preamble symbol over the whole buffer (coarse step,
+     * then refine), trying the strongest well-separated peaks.
+     * Only runs when the Schmidl-Cox path found no valid header,
+     * so the common case costs nothing extra. A peak still has to
+     * pass the header CRC16 (and the frame CRC32 downstream), so
+     * noise alone does not produce packets.
+     */
+    private static Result demodulateTemplateScan(float[] samples) {
+        float[] template = PREAMBLE[1];
+        double templateEnergy = 0;
+        for (float value : template) templateEnergy += (double) value * value;
+        int lastPos = samples.length - SYMBOL_SAMPLES;
+        if (lastPos < 0) return null;
+        // Prefix energies make the normalization O(1) per position.
+        double[] energyPrefix = new double[samples.length + 1];
+        for (int i = 0; i < samples.length; i++) {
+            energyPrefix[i + 1] = energyPrefix[i]
+                    + (double) samples[i] * samples[i];
+        }
+        if (energyPrefix[samples.length] <= 1e-12) return null;
+        // Strongest peaks at a coarse step; the cyclic prefix gives
+        // ~64 samples of timing tolerance and the refine pass below
+        // finds the exact peak, so a step of 4 cannot skip it.
+        final int step = 4;
+        final int maxPeaks = 6;
+        int[] peakPos = new int[maxPeaks];
+        double[] peakVal = new double[maxPeaks];
+        for (int pos = 0; pos <= lastPos; pos += step) {
+            double energy = energyPrefix[pos + SYMBOL_SAMPLES]
+                    - energyPrefix[pos];
+            if (energy <= 1e-12) continue;
+            double dot = 0;
+            for (int i = 0; i < SYMBOL_SAMPLES; i++) {
+                dot += (double) samples[pos + i] * template[i];
+            }
+            double value = dot / Math.sqrt(energy * templateEnergy);
+            if (value < 0.45) continue;
+            // Keep the best peaks, at least one symbol apart: a
+            // neighbour of a kept peak only replaces that peak, a
+            // new peak only replaces the weakest kept one.
+            int weakest = 0;
+            boolean neighbour = false;
+            for (int k = 0; k < maxPeaks; k++) {
+                if (peakVal[k] < peakVal[weakest]) weakest = k;
+                if (peakVal[k] > 0
+                        && Math.abs(peakPos[k] - pos) < SYMBOL_SAMPLES) {
+                    if (value > peakVal[k]) {
+                        peakPos[k] = pos;
+                        peakVal[k] = value;
+                    }
+                    neighbour = true;
+                    break;
+                }
+            }
+            if (!neighbour && value > peakVal[weakest]) {
+                peakPos[weakest] = pos;
+                peakVal[weakest] = value;
+            }
+        }
+        // Try peaks strongest first.
+        for (int tried = 0; tried < maxPeaks; tried++) {
+            int best = -1;
+            for (int k = 0; k < maxPeaks; k++) {
+                if (peakVal[k] > 0
+                        && (best < 0 || peakVal[k] > peakVal[best])) best = k;
+            }
+            if (best < 0) return null;
+            int pos = peakPos[best];
+            peakVal[best] = 0;
+            Match match = correlateTemplate(samples, template,
+                    pos - step, pos + step);
+            if (match.pos < 0) continue;
+            Result result = decodeAtPreamble2(samples, match.pos, 0, match.value);
+            if (result != null) return result;
+            // Frequency offset can defeat the raw template decode;
+            // estimate it from the first preamble symbol position
+            // (clipped or not, the estimate degrades to ~0) and retry.
+            double estimated = estimateCfo(samples,
+                    Math.max(0, match.pos - SYMBOL_SAMPLES));
+            if (Math.abs(estimated) > 3) {
+                float[] corrected = derotate(samples, estimated,
+                        Math.max(0, match.pos - SYMBOL_SAMPLES));
+                Match retry = correlateTemplate(corrected, template,
+                        match.pos - 64, match.pos + 64);
+                if (retry.pos >= 0) {
+                    result = decodeAtPreamble2(corrected, retry.pos,
+                            estimated, retry.value);
+                    if (result != null) return result;
+                }
+            }
+        }
+        return null;
     }
 
     /**

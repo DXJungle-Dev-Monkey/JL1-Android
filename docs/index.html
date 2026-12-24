@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.11 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.15 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk">
-      ⬇ Download JL1 Chat v0.2.11
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk">
+      ⬇ Download JL1 Chat v0.2.15
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.11</strong></li>
+      <li>Version <strong>0.2.15</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>630 KB</strong></li>
+      <li>Size <strong>658 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -247,8 +247,12 @@
       <li><strong>💬 Chats, All messages &amp; Stations</strong>
         A chronological All messages overview (broadcast + directed,
         received + sent) next to the channel and directed chats per
-        callsign, with ACK status and a red unread dot when new traffic
-        arrives elsewhere. Heard stations with time and signal strength.
+        callsign, with a red unread dot when new traffic
+        arrives elsewhere. Bubbles show only the message — callsign,
+        grid, GPS, distance, time and ACK status are one tap away.
+        Tap a station to chat with it right away (composer focused);
+        the text field and Send button move up above the keyboard.
+        Heard stations with time and signal strength.
         A directed message always lands under the sender's chat
         (auto-created) — also when addressed to the radio's callsign —
         and a short sound plays when a message comes in (Settings
@@ -266,24 +270,47 @@
         Settings → Connection can switch from Audio to the radio itself
         over Bluetooth: received JL1 comes from the Monkey Talkie's own
         decoder into Chats (receiving confirmed on hardware), with a
-        Ferrite terminal console. While connected, a quiet
+        terminal console. While connected, a quiet
         notification keeps the link open when the phone screen goes
         to sleep, with auto-reconnect and an unread count. Your
         Monkey Talkie is remembered and reconnects by itself when the
         app starts, and messages logged while disconnected are caught
-        up on reconnect. Sending
-        still needs a firmware jl1 command — refusals are shown
-        honestly. Audio stays the default.</li>
+        up on reconnect. Chat, CQ, HELLO, the 5-minute beacon
+        (Stations tab) and Quick Send send through the radio with
+        the binary JL1 request (production firmware has no
+        terminal commands) — manual chat sending is confirmed on
+        hardware, and since v0.2.14 every button shows
+        queued/refused feedback where you tapped, the scope panel
+        is hidden in this mode (no audio, no microphone), and
+        retransmitted messages show once with a ×N count. Since
+        v0.2.15 the identity lives in the radio in this mode: no
+        app callsign/grid settings, Settings shows the radio
+        identity read-only (change it on the radio: callsign
+        MENU 0 8 6 1, send location MENU 0 4 7 7, fixed position
+        MENU 0 6 9), the app sends plain text and the radio adds
+        its own identity — and an ACK is a green ✓ on your sent
+        message, never a separate bubble. Older
+        firmware without binary JL1 still receives; update the
+        Monkey Talkie firmware to send via Bluetooth. Audio stays
+        the default.</li>
       <li><strong>🎙️ Raw audio + debug</strong>
         The app captures raw microphone audio (no AGC, noise suppression or
         echo cancellation mangling the data) and shows live peak/RMS and
         clipping counts in Settings → Audio debug, with a copyable report.</li>
+      <li><strong>📡 Manual PTT or VOX (Audio mode)</strong>
+        Settings → Modem → PTT mode: Manual PTT (default) prompts per
+        transmission, or VOX plays immediately with a lead-in tone
+        (VOX delay 0–1000 ms, default 300 ms) so the radio's VOX keys
+        the transmitter — ⚠ it then transmits automatically. Received
+        ACKs whose start is clipped by radio turnaround still decode
+        and put the green ✓ on your sent message.</li>
       <li><strong>📍 Distance &amp; bearing</strong>
         Messages carrying a grid or GPS position show how far away that
-        station is, with compass bearing.</li>
+        station is, with compass bearing — tap the bubble for details.</li>
       <li><strong>🛰️ Send location</strong>
         Off (default), Grid, or Grid+GPS — just like the Monkey Talkie.
-        You decide what goes out with your messages.</li>
+        You decide what goes out with your messages (Audio mode;
+        in Monkey Talkie mode the radio's own setting applies).</li>
       <li><strong>🌍 PSK Reporter</strong>
         Optional (off by default): report heard JL1 stations to
         pskreporter.info, mode JL1, on a band you choose.</li>
@@ -303,13 +330,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.11.apk</code> (630 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.15.apk</code> (658 KB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.11.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.15.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -373,7 +400,10 @@
     <p>Radio on <strong>434.750 FM</strong>, squelch open if possible, volume
       moderate, phone next to the speaker: the app listens continuously.
       To transmit, the app asks you to <strong>hold the PTT</strong> and plays
-      the JL1 audio into the radio microphone. Start with Robust and a modest
+      the JL1 audio into the radio microphone — or set PTT mode to
+      <strong>VOX</strong> in Settings (VOX on at the radio) and it plays
+      immediately with a lead-in tone while the radio keys itself.
+      Start with Robust and a modest
       TX level — audio that is too loud gets distorted by the FM limiter.
       A Monkey Talkie with the JL1 decoder on (MENU 0 4 7) will hear your CQ,
       and its Quick Send will appear in the app.</p>
@@ -429,8 +459,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.11.apk</code>
-        and downloaded completely (630 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.15.apk</code>
+        and downloaded completely (658 KB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -483,9 +513,9 @@
         <strong>JL1 Chat on GitHub</strong>
         <span>Source code, releases and documentation for this app. Open source (GPL-3.0).</span>
       </a>
-      <a href="https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro">
-        <strong>Monkey Talkie 950 Pro</strong>
-        <span>Handheld firmware with a JL1 background decoder, P2000 and more. JL1 Edition in the web flasher.</span>
+      <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
+        <strong>Monkey Talkie 950 Pro — web flash tool</strong>
+        <span>Flash the JL1 Chat Edition firmware (Bluetooth companion for this app) with the DX Jungle web flasher. JL1 background decoder, P2000 and more.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>
@@ -515,18 +545,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.11.apk">
-      ⬇ Download JL1 Chat v0.2.11
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk">
+      ⬇ Download JL1 Chat v0.2.15
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.11</strong></li>
+      <li>Versie <strong>0.2.15</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>630 KB</strong></li>
+      <li>Grootte <strong>658 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>64683d15cec8c037375d39518769cf382c878e5278dcbd435f5c1beee66cb1e8</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -556,9 +586,13 @@
       <li><strong>💬 Chats, All messages &amp; Stations</strong>
         Chronologisch totaaloverzicht van alle berichten (broadcast +
         gericht, ontvangen + verzonden) naast het kanaal en de gerichte
-        chats per callsign, met ACK-status en een rood unread-bolletje
-        als er elders nieuwe berichten binnenkomen. Gehoorde stations
-        met tijd en signaalsterkte. Een gericht bericht landt altijd
+        chats per callsign, met een rood unread-bolletje
+        als er elders nieuwe berichten binnenkomen. Bubbels tonen
+        alleen het bericht — callsign, grid, GPS, afstand, tijd en
+        ACK-status zitten achter één tik. Tik op een station om
+        meteen te chatten (invoerveld gefocust); invoerveld en
+        Send-knop schuiven mee omhoog boven het toetsenbord.
+        Gehoorde stations met tijd en signaalsterkte. Een gericht bericht landt altijd
         onder de chat van de afzender (automatisch aangemaakt) — ook
         als het aan de callsign van de porto gericht is — en er klinkt
         een kort geluid bij een nieuw bericht (schakelaar in Settings,
@@ -576,26 +610,49 @@
         Settings → Connection kan omschakelen van Audio naar de porto
         zelf via Bluetooth: ontvangen JL1 komt uit de decoder van de
         Monkey Talkie in Chats (ontvangst bevestigd op hardware), met
-        een Ferrite-terminalconsole. Zolang je verbonden bent houdt
+        een terminalconsole. Zolang je verbonden bent houdt
         een stille notificatie de verbinding open als het
         telefoonscherm in slaapstand gaat, met automatisch opnieuw
         verbinden en een ongelezen-teller. Je Monkey Talkie wordt
         onthouden en verbindt vanzelf opnieuw als de app start, en
         berichten die tijdens een onderbreking op de porto zijn
         gelogd worden bij opnieuw verbinden alsnog opgehaald.
-        Versturen heeft nog een jl1-commando in de firmware nodig —
-        weigeringen worden eerlijk getoond. Audio blijft de
-        standaard.</li>
+        Chat, CQ, HELLO, de beacon van 5 minuten (Stations-tab)
+        en Quick Send versturen via de porto met het binaire
+        JL1-verzoek (productiefirmware heeft geen
+        terminalcommando's) — handmatig chatten is bevestigd op
+        hardware, en sinds v0.2.14 toont elke knop
+        queued/weigering waar je tikte, is het scopepaneel in
+        deze modus verborgen (geen audio, geen microfoon) en
+        verschijnen herhaalde berichten één keer met een
+        ×N-teller. Sinds v0.2.15 leeft de identiteit in deze
+        modus in de porto: geen app-callsign/grid-instellingen,
+        Settings toont de porto-identiteit alleen-lezen (wijzig
+        hem op de porto: callsign MENU 0 8 6 1, send location
+        MENU 0 4 7 7, vaste positie MENU 0 6 9), de app stuurt
+        platte tekst en de porto zet er zijn eigen identiteit
+        bij — en een ACK is een groen ✓ op je verzonden bericht,
+        nooit een aparte bubbel. Oudere firmware zonder binaire JL1 ontvangt
+        nog wel; update de Monkey Talkie-firmware om via
+        Bluetooth te versturen. Audio blijft de standaard.</li>
       <li><strong>🎙️ Raw audio + debug</strong>
         De app pakt rauwe microfoonaudio op (geen AGC, ruis- of
         echo-onderdrukking die de data sloopt) en toont live peak/RMS en
         clipping-teller in Settings → Audio debug, met kopieerbaar rapport.</li>
+      <li><strong>📡 Manual PTT of VOX (Audio-modus)</strong>
+        Settings → Modem → PTT mode: Manual PTT (standaard) vraagt per
+        uitzending, of VOX speelt meteen met een lead-in-toon
+        (VOX delay 0–1000 ms, standaard 300 ms) zodat de VOX van de
+        porto sleutelt — ⚠ hij zendt dan automatisch. Ontvangen ACK's
+        waarvan het begin door porto-turnaround is afgeknipt decoderen
+        toch en zetten het groene ✓ op je verzonden bericht.</li>
       <li><strong>📍 Afstand &amp; richting</strong>
         Berichten met grid of GPS tonen hoe ver dat station van je is, met
-        kompasrichting erbij.</li>
+        kompasrichting erbij — tik op de bubbel voor details.</li>
       <li><strong>🛰️ Send location</strong>
         Uit (standaard), Grid, of Grid+GPS — net als op de Monkey Talkie.
-        Jij bepaalt wat er meegaat in je berichten.</li>
+        Jij bepaalt wat er meegaat in je berichten (Audio-modus;
+        in Monkey Talkie-modus geldt de instelling van de porto).</li>
       <li><strong>🌍 PSK Reporter</strong>
         Optioneel (standaard uit): gehoorde JL1-stations rapporteren aan
         pskreporter.info, mode JL1, band naar keuze.</li>
@@ -615,13 +672,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.11.apk</code> (630 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.15.apk</code> (658 KB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.11.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.15.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -686,7 +743,10 @@
     <p>Porto op <strong>434.750 FM</strong>, squelch open als dat kan, volume
       gemiddeld, telefoon naast de luidspreker: de app luistert continu mee.
       Om te zenden vraagt de app je de <strong>PTT ingedrukt te houden</strong>
-      en speelt dan het JL1-audio de porto-microfoon in. Begin met Robust en een
+      en speelt dan het JL1-audio de porto-microfoon in — of zet PTT mode op
+      <strong>VOX</strong> in Settings (VOX aan op de porto) en hij speelt
+      meteen met een lead-in-toon terwijl de porto zelf sleutelt.
+      Begin met Robust en een
       bescheiden TX-niveau — te hard audio wordt door de FM-limiter vervormd.
       Een Monkey Talkie met JL1-decoder aan (MENU 0 4 7) hoort je CQ, en zijn
       Quick Send verschijnt in de app.</p>
@@ -746,8 +806,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.11.apk</code> heet en
-        volledig is gedownload (630 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.15.apk</code> heet en
+        volledig is gedownload (658 KB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>
@@ -800,9 +860,9 @@
         <strong>JL1 Chat op GitHub</strong>
         <span>Broncode, releases en documentatie van deze app. Open source (GPL-3.0).</span>
       </a>
-      <a href="https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro">
-        <strong>Monkey Talkie 950 Pro</strong>
-        <span>Portofoon-firmware met JL1-achtergrond-decoder, P2000 en meer. JL1 Edition in de webflasher.</span>
+      <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
+        <strong>Monkey Talkie 950 Pro — web flash tool</strong>
+        <span>Flash de JL1 Chat Edition-firmware (Bluetooth-companion voor deze app) met de DX Jungle webflasher. JL1-achtergrond-decoder, P2000 en meer.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>

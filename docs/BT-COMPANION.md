@@ -1,12 +1,23 @@
-# JL1 over Bluetooth — Ferrite link companion (experimental)
+# JL1 over Bluetooth — Monkey Talkie companion (experimental)
+
+Technical note: the wire protocol under the **Monkey Talkie**
+connection is the Ferrite link protocol v1; that name only
+appears in technical documentation like this page, never as
+the connection name in the app.
 
 JL1 Chat by [DX Jungle](https://dxjungle.nl) (Dev-Monkey) can talk to a
 Monkey Talkie 950 Pro over Bluetooth instead of acoustically:
 Settings → Connection → **Monkey Talkie (Bluetooth)**. Audio mode stays
-the default. Bluetooth mode is experimental, but connecting and
+the default. The Audio-mode PTT setting (Manual PTT / VOX with
+lead-in delay, Settings → Modem) never applies here: in
+Bluetooth mode the radio keys itself and no audio is played. Bluetooth mode is experimental, but connecting and
 receiving were confirmed on real hardware on 2026-12-24: two JL1
-messages decoded by the radio landed in the right chats. Sending still
-waits for the firmware `jl1` terminal command below.
+messages decoded by the radio landed in the right chats, and
+manual chat sending via the binary JL1 request below was
+confirmed on hardware the same day (firmware testbuild +
+v0.2.13). Production firmware
+has no terminal commands (LINE_CMDS is bench-only), so there is no
+`jl1` terminal command to wait for.
 
 There is no custom companion framing anymore. The radio's BLE module is
 a transparent UART bridge, and the app speaks the **real Ferrite link
@@ -18,10 +29,16 @@ Bluetooth (`crates/ferrite-core/src/link.rs` in the firmware).
 - RT-950 Pro BLE module, GATT characteristics `ff31` (control),
   `ff32`/`ffe1` (data), MTU 512 requested.
 - The app enables notifications on `ffe1`/`ff32` and writes to the
-  writable data characteristic (preferring `ffe1`), in 20-byte chunks
-  paced through the GATT write callback — the module forwards in
-  20-byte notifications and drops bytes when flooded (firmware
-  LINK-36: ~280 B/s at its 9600 baud resting rate).
+  writable data characteristic (preferring `ffe1`) through a
+  serialised write queue (`GattWriteQueue`): one GATT write
+  outstanding, chunks of at most 20 bytes and at most MTU-3, a
+  60 ms quiet gap after every chunk, write-with-response preferred,
+  bounded retries for refused/failed writes — the module forwards
+  in 20-byte pieces and drops bytes when flooded (firmware LINK-36:
+  ~280 B/s at its 9600 baud resting rate; 30 ms pacing lost bytes
+  on the bench, 40 ms lost none). MTU negotiation, service
+  discovery and the notification descriptor writes complete in
+  order before the Ferrite HELLO is sent.
 - The stock programming protocol is not used.
 
 ## Ferrite link protocol v1 (as implemented in the app)
@@ -39,7 +56,12 @@ Session flow in JL1 Chat (`FerriteLink.java` codec +
 1. **HELLO** (`0x01`) — payload: protocol version (1), 8 reserved
    bytes, client name (`JL1 Chat`). Answer: protocol, max payload,
    may-go-on flag, firmware version (length-prefixed), build byte,
-   capability byte (bit 2 = terminal line commands).
+   capability byte (bit 2 = terminal line commands, bench builds
+   only; bit 3, value 8 = binary JL1 request below). The console
+   shows both, and HELLO is retried a bounded number of times
+   (max 4 attempts) when the radio answers bad-frame **or does not
+   answer at all** (second-connect timeout, field log 2026-12-24) —
+   a successful retry starts exactly one session/subscription.
 2. **AUTH** (`0x04`) — only when HELLO says the session may not go on:
    the radio's PIN lock is on for Bluetooth. Payload is the PIN as
    ASCII digits (4–6), entered in Settings → Monkey Talkie. Wrong
@@ -53,11 +75,14 @@ Session flow in JL1 Chat (`FerriteLink.java` codec +
 4. **SUBSCRIBE** (`0x50`) with mask `SUB_LOG` (8) — the radio pushes
    **EVENT** frames (`0x51`, kind 5) with each new event-log record.
    Renewed every 8 s (events stop after 10 s of silence).
-5. **CMD** (`0x31`) / **MORE** (`0x32`) — terminal command lines, the
-   same commands the radio terminal runs. Answer: status, more-flag,
-   output text; the app follows MORE until the output is complete.
-   The Settings terminal console uses this directly (try `help`,
-   `slot`, `ui`).
+5. **JL1** (`0x65`, answer `0xE5`) — binary JL1 send/CQ/quick/status,
+   only when HELLO caps bit 8 is set; see "Sending" below.
+6. **CMD** (`0x31`) / **MORE** (`0x32`) — terminal command lines, the
+   same commands the radio terminal runs, **bench firmware builds
+   only** (LINE_CMDS cap). Answer: status, more-flag, output text;
+   the app follows MORE until the output is complete. The Settings
+   terminal console uses this directly (try `help`, `slot`, `ui`);
+   on production firmware it explains instead of sending.
 
 ### Event-log records and JL1
 
@@ -79,10 +104,12 @@ text is the display text the firmware built:
   the head message.
 
 The app puts these in Chats, All messages and Stations exactly like
-acoustically decoded
-traffic (directed-to-you opens the peer chat, everything else lands in
-the channel), feeds PSK Reporter, and logs every record raw in the
-console. Note the radio itself ACKs directed JL1; the app does not.
+acoustically decoded traffic (directed-to-you opens the peer chat,
+everything else lands in the channel), feeds PSK Reporter, and logs
+every record raw in the console. Note the radio itself ACKs directed
+JL1; the app does not. An ACK record never becomes a chat bubble:
+since v0.2.15 it puts the green check on the matching sent directed
+bubble (see "Identity in the radio + ACK check" below).
 
 ## Screen off: foreground service + auto-reconnect (v0.2.9)
 
@@ -115,21 +142,37 @@ the app away can still kill the background link — reconnect from
 Settings then. Keeping the link open costs some battery (CPU mostly
 idle, BLE low-rate); Disconnect stops it completely.
 
-## Message routing + received sound (v0.2.11)
+## Bluetooth write corruption fix (v0.2.12)
 
-The Ferrite HELLO does not carry the radio's callsign, so the app
-cannot tell "directed to my radio" from "directed to a third
-station" when DST differs from the app callsign. Routing is
-therefore generous by design: every JL1 log entry lands in All
-messages; a directed message groups under the sender's chat
-(auto-created with its station and picker chip); traffic not
-addressed to the app callsign also appears in Channel labelled
-"to DST". ACK entries appear in All messages and the peer chat
-too. A short notification sound plays for received messages
-(Settings toggle, default on; silent mode / Do Not Disturb
-respected; ACKs and own callsign quiet; catch-up batch beeps at
-most once), including with the screen off while the foreground
-service holds the connection.
+Field report 2026-12-24: HELLO and CMD frames arrived garbled at
+the radio, which answered each with a bad-frame reply (type 0x80,
+seq 0 — `FrameError{ty:0,seq:0}` in the firmware) and the app
+timed out, while receiving had worked. Causes in the app: preferred
+write-without-response, 30 ms chunk pacing that a fresh write could
+bypass, ignored write status, a refused write that was logged as
+"retrying" but never retried, MTU request and service discovery
+fired back-to-back, and HELLO queued before the CCCD writes
+finished. Fixed by the serialised paced write queue above, a
+serialised connect sequence, and a bounded HELLO retry (max 4) on
+a bad-frame answer with a clear console line. This fix is about
+frames arriving intact at all; v0.2.13 also retries HELLO on a
+plain timeout and sends JL1 binary (below).
+
+## Message routing + received sound (v0.2.11, identity v0.2.15)
+
+Since v0.2.15 the extended STATUS answer carries the radio's
+identity, so "directed to my radio" is recognised exactly when
+the firmware reports it; while the identity is unknown (older
+firmware) routing stays generous by design: every JL1 log entry
+lands in All messages; a directed message groups under the
+sender's chat (auto-created with its station and picker chip);
+traffic not addressed to our identity also appears in Channel
+labelled "to DST". ACK entries are not bubbles at all (green
+check on the sent message, below). A short notification sound
+plays for received messages (Settings toggle, default on;
+silent mode / Do Not Disturb respected; ACKs and own identity
+quiet; catch-up batch beeps at most once), including with the
+screen off while the foreground service holds the connection.
 
 ## Auto-connect + catch-up (v0.2.10)
 
@@ -159,41 +202,118 @@ messages; and stale Android GATT callbacks from a previous
 connection attempt must be ignored, or a late disconnect callback
 tears down the healthy session.
 
-## Sending: proposed firmware `jl1` terminal command
+## Sending: binary JL1 request (v0.2.13)
 
-The firmware terminal has **no JL1 command yet** (verified in
-`crates/ferrite-app/src/term/`). The app side is ready against this
-proposed command, to be implemented in the firmware terminal
-(`term/cmd.rs`) on top of the existing JL1 send path
-(`App::jl1_send`-style queueing, same checks as Quick Send / free
-text: callsign set, decoder slot available, TX windows/power rules):
+Hardware test 2026-12-24 (v0.2.12): HELLO ok (Ferrite v0.9.18,
+protocol 1, caps `0x0`), event-log subscribe and receiving worked,
+sending was refused because LINE_CMDS was missing — terminal
+commands are bench-only by design. So sending is a binary Ferrite
+link request, not a terminal command. Fixed wire spec, shared with
+the Monkey Talkie firmware:
 
-```
-jl1 send <dst> <text...>   directed chat to <dst> (ACK expected)
-jl1 cq <text...>           broadcast/CQ text
-jl1 quick <01-16>          send a Quick Send template (optional)
-jl1 status                 decoder on/off, frequency, last heard (optional)
-```
+- Request type **JL1 = `0x65`**, answer **`0xE5`**, answer payload
+  starts with a status byte (0 ok, 4 refused, …).
+- **HELLO caps bit 8** (`CAP_JL1`) means the radio supports it.
+- Request payload: sub-op u8, then per sub-op:
+  - `0` status — no more bytes
+  - `1` send directed — `[dst_len u8][dst][text_len u8][text]`
+  - `2` CQ broadcast — `[text_len u8][text]`
+  - `3` Quick Send — `[index u8, 1–16]`
+- Answers: send/CQ/quick success `[0][msg_id u16 LE]`; refusal
+  `[4][reason UTF-8]`; status success
+  `[0][state u8: 0 off, 1 decoder on, 2 tool open]
+  [freq, 10 Hz units, u32 LE][heard u16 LE][last_len u8][last]`,
+  then optionally appended (identity in the radio, v0.2.15):
+  `[identity_len u8][identity][grid_len u8][grid]
+  [loc_mode u8: 0 Off, 1 Grid, 2 Grid+GPS][has_pos u8]
+  [lat i32 LE, degrees × 1e7][lon i32 LE, only when has_pos]`.
+  Older firmware ends after `[last]`; the app parses the
+  extension optionally and shows "identity unknown — update
+  radio firmware" instead of guessing.
 
-Expected behaviour: answer `ok` with a short line once the frame is
-queued for transmit (e.g. `jl1: queued`), or `invalid` with the
-reason (`jl1: decoder off`, `jl1: no callsign`, …) — the CMD answer
-format already carries exactly that. The radio builds the JL1 frame
-with its own callsign, fragmentation and ACK handling, like its
-on-radio Quick Send.
+In the app every send entry point goes through one route
+(`SendRouter`, v0.2.14): Chats directed = sub-op 1,
+channel/CQ/HELLO/beacon = sub-op 2 (there is no HELLO sub-op; a
+HELLO/beacon goes as CQ broadcast text), Quick Send (favourite
+and templates) = sub-op 3 with the template index (the radio
+builds the message with its own callsign, like on-radio Quick
+Send; the bubble shows the template only, honestly). Since
+v0.2.15 the text in sub-ops 1/2 is plain user text only — just
+"CQ" / "HELLO" for those buttons, the typed text for chat; the
+app appends no callsign, grid or GPS and the radio composes
+the on-air text from its own identity (below). The beacon
+is a Stations-tab toggle: HELLO immediately, then every
+5 minutes (JungleLink Studio's default), stopping on toggle-off,
+disconnect, mode switch or a refused/impossible send, never
+double-sending. Success shows "queued · msg id N" and a refusal
+shows the radio's reason — since v0.2.14 in the header status
+and a toast wherever you tapped, not only in a Channel bubble
+(the field bug that made Quick/CQ/HELLO look dead off the Chats
+tab), plus the bubble and console. In Monkey Talkie mode the
+scope + waterfall panel is hidden and no microphone capture
+runs; received retransmissions dedupe to one bubble with a ×N
+count (see CHANGELOG v0.2.14). Bubbles show only the clean
+message (`MessageDisplay` strips the callsign/grid/GPS system
+info for display; the wire text and PSK reporting keep it),
+with sender/grid/GPS/distance/time/ACK status behind a tap;
+tapping a station or station chip opens its directed chat
+with the composer focused (`StationTap`), and the composer
+stays above the on-screen keyboard (`adjustResize` + IME
+insets, `KeyboardInsets`). The
+status sub-op runs once after connect (console line: decoder
+state, frequency, heard count, last heard), from the **JL1
+status** button, and by typing `jl1 status` in the terminal
+console. Typing other `jl1 …` lines explains the binary path
+instead of sending a terminal command.
 
-Until that command exists, sending from JL1 Chat in Monkey Talkie mode
-gets the terminal's refusal (unknown command), which the app shows in
-the chat status and console. It never fakes a successful send.
+Old firmware (no caps bit 8): receiving and subscribing are
+unchanged; sending says "Update Monkey Talkie firmware to send
+via Bluetooth" in the chat status and console, and nothing is
+sent. The terminal console still works fully on bench builds with
+LINE_CMDS (including a bench `jl1` command when the binary cap is
+absent).
+
+## Identity in the radio + ACK check (v0.2.15)
+
+In Monkey Talkie mode the identity lives in the radio. There is
+no configurable app callsign, grid or send-location setting in
+that mode — those fields are hidden, the stored Audio-mode
+values stay untouched, and Settings shows the radio identity
+read-only (callsign, grid, send-location mode, position) from
+the extended STATUS answer above, also in the header/console
+status line after connect. Change identity on the radio:
+callsign MENU 0 8 6 1, send location MENU 0 4 7 7, fixed
+position MENU 0 6 9. Older firmware without the extension:
+"identity unknown — update radio firmware", sending/receiving
+unchanged, routing falls back to the app callsign. Routing,
+is-for-me, own-echo, PSK Reporter monitor identity/grid and
+distance origin use the radio identity when known.
+
+An ACK is never a separate chat bubble (`AckTracker`, Bluetooth
+and Audio, directed chat and All messages alike). The sent
+directed bubble shows "… waiting ACK", then a green ✓ when the
+ACK lands — matched by destination station + message id (the
+queue answer's id and the log's `ACK SRC > DST msg N`), else
+the oldest still-pending message to that station — or the
+refusal/failure reason on the bubble. Duplicate ACKs dedupe;
+an ACK for an unknown/old message or addressed to another
+station is a console note only, with no unread badge and no
+sound. Bubble tap-details show ACK status and time.
 
 ## Honest limits
 
-- Connecting and receiving are confirmed on hardware (2026-12-24).
+- Connecting, receiving and manual chat sending are confirmed
+  on hardware (2026-12-24); the v0.2.14 feedback/beacon/scope/
+  dedupe/clean-bubble/station-tap/keyboard fixes and the
+  v0.2.15 identity-in-the-radio + ACK check (needs the matching
+  firmware that composes identity/grid and answers the extended
+  STATUS) await their hardware round.
   Known Ferrite pushes and late/duplicate answers (slow Bluetooth
   link) are ignored quietly; only truly unknown frame types appear in
   the console, as a `debug:` line with the type in hex.
-- Receiving works with today's firmware (event log is already there);
-  sending needs the firmware command above.
+- Receiving works with today's firmware (event log is already
+  there); sending needs firmware with HELLO caps bit 8 (binary
+  JL1).
 - The JL1 decoder must be enabled on the radio (MENU 0 4 7) and the
   radio decides frequency/slot — the app does not retune it.
 - Bluetooth throughput is low (~280 B/s resting rate); the console and

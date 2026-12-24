@@ -719,6 +719,26 @@ public final class Jl1Protocol {
         }
 
         /**
+         * The host actually played the audio for this message just
+         * now (manual PTT prompt answered, or VOX playback done):
+         * restart its ACK timeout from the real transmission, not
+         * from when it was queued. Without this the 9 s timer runs
+         * while the operator is still reaching for the PTT, retry
+         * prompts stack up, and a retry can key the radio over the
+         * peer's incoming ACK. Unknown/broadcast ids are a no-op.
+         */
+        public void noteTransmitted(int msgId) {
+            Outbound msg = outbound.get(Integer.valueOf(msgId));
+            if (msg == null) return;
+            long now = now();
+            for (int index = 0; index < msg.fragments.length; index++) {
+                if (msg.sent[index] && !msg.acked[index]) {
+                    msg.sentAt[index] = now;
+                }
+            }
+        }
+
+        /**
          * Run retransmission timers and bound reassembly/dedupe memory.
          * Call periodically (e.g. every 250 ms).
          */

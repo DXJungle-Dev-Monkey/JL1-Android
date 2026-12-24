@@ -10,9 +10,18 @@
 //     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
 //     app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
 //     app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
+//     app/src/main/java/nl/dxjungle/jl1/GattWriteQueue.java \
 //     app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
 //     app/src/main/java/nl/dxjungle/jl1/ReconnectBackoff.java \
 //     app/src/main/java/nl/dxjungle/jl1/ChatRouting.java \
+//     app/src/main/java/nl/dxjungle/jl1/SendRouter.java \
+//     app/src/main/java/nl/dxjungle/jl1/BeaconController.java \
+//     app/src/main/java/nl/dxjungle/jl1/MessageDedupe.java \
+//     app/src/main/java/nl/dxjungle/jl1/MessageDisplay.java \
+//     app/src/main/java/nl/dxjungle/jl1/StationTap.java \
+//     app/src/main/java/nl/dxjungle/jl1/KeyboardInsets.java \
+//     app/src/main/java/nl/dxjungle/jl1/AckTracker.java \
+//     app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -30,9 +39,18 @@ import nl.dxjungle.jl1.AudioLevels;
 import nl.dxjungle.jl1.WaterfallPalette;
 import nl.dxjungle.jl1.FerriteLink;
 import nl.dxjungle.jl1.FerriteClient;
+import nl.dxjungle.jl1.GattWriteQueue;
 import nl.dxjungle.jl1.UnreadChats;
 import nl.dxjungle.jl1.ReconnectBackoff;
 import nl.dxjungle.jl1.ChatRouting;
+import nl.dxjungle.jl1.SendRouter;
+import nl.dxjungle.jl1.BeaconController;
+import nl.dxjungle.jl1.MessageDedupe;
+import nl.dxjungle.jl1.MessageDisplay;
+import nl.dxjungle.jl1.StationTap;
+import nl.dxjungle.jl1.KeyboardInsets;
+import nl.dxjungle.jl1.AckTracker;
+import nl.dxjungle.jl1.PttSettings;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1670,6 +1688,1642 @@ public class Jl1Test {
                         && j.dst.equals("19XX02") && !j.broadcast, "");
     }
 
+    // ------------------------------------------------------------ BT writes
+
+    /** Fake scheduler: records delays, runs tasks when told to. */
+    private static final class FakeScheduler
+            implements GattWriteQueue.Scheduler {
+        final java.util.List<Long> delays = new java.util.ArrayList<>();
+        final java.util.List<Runnable> tasks = new java.util.ArrayList<>();
+        @Override public void after(long ms, Runnable r) {
+            delays.add(ms);
+            tasks.add(r);
+        }
+        void runNext() {
+            if (!tasks.isEmpty()) tasks.remove(0).run();
+        }
+        void runAll() {
+            while (!tasks.isEmpty()) runNext();
+        }
+    }
+
+    private static void gattWriteQueueTests() {
+        // Field bug 2026-12-24 (v0.2.11): HELLO/CMD arrived garbled
+        // at the radio (bad-frame 0x80 seq 0). Old path: write-no-
+        // response preferred, 30 ms pacing a fresh write could
+        // bypass, status ignored, refused writes never retried.
+        check("gatt write-with-response preferred",
+                GattWriteQueue.useWriteWithResponse(
+                        GattWriteQueue.PROPERTY_WRITE
+                                | GattWriteQueue.PROPERTY_WRITE_NO_RESPONSE)
+                        && !GattWriteQueue.useWriteWithResponse(
+                                GattWriteQueue.PROPERTY_WRITE_NO_RESPONSE),
+                "");
+
+        final java.util.List<byte[]> sent = new java.util.ArrayList<>();
+        final java.util.List<String> logs = new java.util.ArrayList<>();
+        FakeScheduler sched = new FakeScheduler();
+        GattWriteQueue q = new GattWriteQueue(
+                chunk -> { sent.add(chunk); return true; },
+                sched, logs::add);
+        check("gatt default chunk 20 (MTU 23)", q.chunkSize() == 20, "");
+        q.setMtu(512);
+        check("gatt chunk capped at module 20 despite MTU 512",
+                q.chunkSize() == 20, "");
+        q.setMtu(23);
+        // 45 bytes -> 20+20+5, strictly one outstanding.
+        q.enqueue(new byte[45]);
+        check("gatt one write outstanding", sent.size() == 1
+                && sent.get(0).length == 20, "sent=" + sent.size());
+        // Enqueueing during the pacing gap must not bypass it.
+        q.onWriteComplete(true);
+        q.enqueue(new byte[10]);
+        check("gatt pacing gap cannot be bypassed", sent.size() == 1,
+                "sent=" + sent.size());
+        check("gatt pace is 60 ms", sched.delays.contains(60L),
+                sched.delays.toString());
+        sched.runNext();
+        check("gatt second chunk after gap", sent.size() == 2
+                && sent.get(1).length == 20, "sent=" + sent.size());
+        q.onWriteComplete(true);
+        sched.runNext();
+        check("gatt third chunk is the 5-byte tail", sent.size() == 3
+                && sent.get(2).length == 5, "sent=" + sent.size());
+        q.onWriteComplete(true);
+        sched.runNext();
+        check("gatt queued frame follows in FIFO order",
+                sent.size() == 4 && sent.get(3).length == 10,
+                "sent=" + sent.size());
+        q.onWriteComplete(true);
+        sched.runAll();
+        check("gatt queue drained", q.pendingChunks() == 0, "");
+
+        // Paused (descriptor writes first): nothing goes out.
+        sent.clear();
+        q.setPaused(true);
+        q.enqueue(new byte[8]);
+        check("gatt paused holds writes", sent.isEmpty(), "");
+        q.setPaused(false);
+        check("gatt resume pumps", sent.size() == 1, "");
+        q.onWriteComplete(true);
+        sched.runAll();
+
+        // Refused start: actually retried on a schedule, then sent.
+        final int[] refusals = {2};
+        sent.clear(); logs.clear();
+        FakeScheduler sched2 = new FakeScheduler();
+        GattWriteQueue q2 = new GattWriteQueue(chunk -> {
+            if (refusals[0] > 0) { refusals[0]--; return false; }
+            sent.add(chunk);
+            return true;
+        }, sched2, logs::add);
+        q2.enqueue(new byte[6]);
+        check("gatt refused write schedules retry",
+                sent.isEmpty() && sched2.tasks.size() == 1
+                        && logs.toString().contains("retrying"),
+                logs.toString());
+        sched2.runNext(); // refused again
+        sched2.runNext(); // third attempt goes out
+        check("gatt refused chunk eventually sent", sent.size() == 1,
+                "sent=" + sent.size());
+        q2.onWriteComplete(true);
+        sched2.runAll();
+
+        // Failed status: same chunk retried, not silently dropped.
+        sent.clear(); logs.clear();
+        FakeScheduler sched3 = new FakeScheduler();
+        GattWriteQueue q3 = new GattWriteQueue(
+                chunk -> { sent.add(chunk); return true; },
+                sched3, logs::add);
+        q3.enqueue(new byte[]{1, 2, 3});
+        q3.onWriteComplete(false);
+        check("gatt failed chunk held for retry",
+                q3.pendingChunks() == 1 && sent.size() == 1, "");
+        sched3.runNext();
+        check("gatt failed chunk resent identically", sent.size() == 2
+                && Arrays.equals(sent.get(0), sent.get(1)), "");
+        q3.onWriteComplete(true);
+        sched3.runAll();
+        check("gatt retry success drains", q3.pendingChunks() == 0, "");
+
+        // Bounded: a chunk that always fails is dropped with a log,
+        // and the queue moves on instead of sticking forever.
+        sent.clear(); logs.clear();
+        FakeScheduler sched4 = new FakeScheduler();
+        GattWriteQueue q4 = new GattWriteQueue(
+                chunk -> { sent.add(chunk); return true; },
+                sched4, logs::add);
+        q4.enqueue(new byte[4]);
+        for (int i = 0; i < GattWriteQueue.MAX_ATTEMPTS; i++) {
+            q4.onWriteComplete(false);
+            sched4.runAll();
+        }
+        check("gatt hopeless chunk dropped bounded",
+                q4.pendingChunks() == 0
+                        && logs.toString().contains("dropped"),
+                logs.toString());
+    }
+
+    private static void ferriteBadFrameRetryTests() {
+        // Radio answers HELLO with bad-frame (0x80 seq 0) twice —
+        // garbled BLE writes — then answers properly: the client
+        // must retry HELLO promptly, not sit out the 8 s timeout.
+        final java.util.List<String> console = new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers = new java.util.ArrayList<>();
+        final int[] hellos = {0};
+        FerriteClient[] box = new FerriteClient[1];
+        FerriteClient.Listener listener = new FerriteClient.Listener() {
+            @Override public void onConsole(String line) {
+                console.add(line);
+            }
+            @Override public void onStatus(String status) { }
+            @Override public void onReady(FerriteLink.Hello hello) { }
+            @Override public void onAuthNeeded() { }
+            @Override public void onJl1Log(FerriteLink.LogRecord r,
+                                            FerriteLink.Jl1Log j,
+                                            boolean live) { }
+            @Override public void onOtherLog(FerriteLink.LogRecord r) { }
+        };
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        if (req.type == FerriteLink.HELLO) {
+                            hellos[0]++;
+                            if (hellos[0] <= 2) {
+                                box[0].feed(FerriteLink.buildFrame(
+                                        FerriteLink.ANSWER, 0,
+                                        new byte[]{
+                                                FerriteLink.STATUS_BAD_FRAME}));
+                            } else {
+                                box[0].feed(FerriteLink.buildFrame(
+                                        FerriteLink.HELLO
+                                                | FerriteLink.ANSWER,
+                                        req.seq,
+                                        new byte[]{0, 1, (byte) 240, 1,
+                                                6, '0', '.', '9', '.', '1',
+                                                '8', 1,
+                                                FerriteLink.CAP_LINE_CMDS}));
+                            }
+                        } else {
+                            byte[] payload = req.type
+                                    == FerriteLink.LOG_READ
+                                    ? new byte[]{0, 10, 0, 0, 0, 9, 0, 0}
+                                    : new byte[]{0, FerriteLink.SUB_LOG, 1};
+                            box[0].feed(FerriteLink.buildFrame(
+                                    req.type | FerriteLink.ANSWER,
+                                    req.seq, payload));
+                        }
+                    }
+                },
+                (ms, r) -> timers.add(new Object[]{ms, r}),
+                listener);
+        box[0] = client;
+        client.onTransportReady();
+        check("bad-frame HELLO retry scheduled, not timeout",
+                hellos[0] == 1 && timers.stream().anyMatch(
+                        t -> (Long) t[0] == 400L),
+                "hellos=" + hellos[0] + " console=" + console);
+        check("bad-frame console is clear",
+                console.toString().contains("bad-frame")
+                        && console.toString().contains("retrying HELLO"),
+                console.toString());
+        // Fire the 400 ms retry timers (not the 8 s timeouts).
+        for (int round = 0; round < 4 && hellos[0] < 3; round++) {
+            java.util.List<Object[]> due = new java.util.ArrayList<>();
+            for (Object[] t : timers) {
+                if ((Long) t[0] == 400L) due.add(t);
+            }
+            timers.removeAll(due);
+            for (Object[] t : due) ((Runnable) t[1]).run();
+        }
+        check("bad-frame HELLO eventually answered", hellos[0] == 3
+                && client.hello() != null
+                && console.toString().contains("Radio: Monkey Talkie firmware"),
+                "hellos=" + hellos[0] + " console=" + console);
+        // The stale timeouts of the garbled attempts must not kill
+        // the healthy session.
+        java.util.List<Object[]> all = new java.util.ArrayList<>(timers);
+        timers.clear();
+        for (Object[] t : all) {
+            if ((Long) t[0] == 8000L) ((Runnable) t[1]).run();
+        }
+        check("bad-frame stale timeouts harmless",
+                !console.toString().contains("(timeout)"),
+                console.toString());
+
+        // Bounded: bad-frame forever gives up after 4 attempts with
+        // a clear console line instead of retrying endlessly.
+        final java.util.List<String> console2 = new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers2 = new java.util.ArrayList<>();
+        final int[] hellos2 = {0};
+        FerriteClient[] box2 = new FerriteClient[1];
+        FerriteClient client2 = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        if (req.type == FerriteLink.HELLO) {
+                            hellos2[0]++;
+                            box2[0].feed(FerriteLink.buildFrame(
+                                    FerriteLink.ANSWER, 0,
+                                    new byte[]{
+                                            FerriteLink.STATUS_BAD_FRAME}));
+                        }
+                    }
+                },
+                (ms, r) -> timers2.add(new Object[]{ms, r}),
+                new FerriteClient.Listener() {
+                    @Override public void onConsole(String line) {
+                        console2.add(line);
+                    }
+                    @Override public void onStatus(String s) { }
+                    @Override public void onReady(FerriteLink.Hello h) { }
+                    @Override public void onAuthNeeded() { }
+                    @Override public void onJl1Log(
+                            FerriteLink.LogRecord r,
+                            FerriteLink.Jl1Log j, boolean live) { }
+                    @Override public void onOtherLog(
+                            FerriteLink.LogRecord r) { }
+                });
+        box2[0] = client2;
+        client2.onTransportReady();
+        for (int round = 0; round < 8; round++) {
+            java.util.List<Object[]> due = new java.util.ArrayList<>();
+            for (Object[] t : timers2) {
+                if ((Long) t[0] == 400L) due.add(t);
+            }
+            if (due.isEmpty()) break;
+            timers2.removeAll(due);
+            for (Object[] t : due) ((Runnable) t[1]).run();
+        }
+        check("bad-frame HELLO retries bounded at 4", hellos2[0] == 4
+                && console2.toString().contains("keeps answering"),
+                "hellos=" + hellos2[0] + " console=" + console2);
+    }
+
+
+
+    private static FerriteClient.Listener quietListener(
+            java.util.List<String> console, boolean[] ready,
+            java.util.List<FerriteLink.Jl1Log> heard) {
+        return new FerriteClient.Listener() {
+            @Override public void onConsole(String line) {
+                if (console != null) console.add(line);
+            }
+            @Override public void onStatus(String s) { }
+            @Override public void onReady(FerriteLink.Hello h) {
+                if (ready != null) ready[0] = true;
+            }
+            @Override public void onAuthNeeded() { }
+            @Override public void onJl1Log(FerriteLink.LogRecord r,
+                                            FerriteLink.Jl1Log j,
+                                            boolean live) {
+                if (heard != null) heard.add(j);
+            }
+            @Override public void onOtherLog(FerriteLink.LogRecord r) { }
+        };
+    }
+
+    /** Fake radio with the given HELLO caps; answers binary JL1. */
+    private static FerriteClient fakeRadio(int caps,
+            java.util.List<FerriteLink.Frame> requests,
+            java.util.List<String> console, boolean[] ready,
+            java.util.List<FerriteLink.Jl1Log> heard) {
+        FerriteClient[] box = new FerriteClient[1];
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser parser = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : parser.feed(bytes)) {
+                        requests.add(req);
+                        byte[] payload;
+                        switch (req.type) {
+                            case FerriteLink.HELLO:
+                                payload = new byte[]{0, 1, (byte) 240, 1,
+                                        6, '0', '.', '9', '.', '1', '8',
+                                        1, (byte) caps};
+                                break;
+                            case FerriteLink.LOG_READ:
+                                payload = new byte[]{0, 10, 0, 0, 0, 3, 0, 0};
+                                break;
+                            case FerriteLink.SUBSCRIBE:
+                                payload = new byte[]{0,
+                                        FerriteLink.SUB_LOG, 1};
+                                break;
+                            case FerriteLink.JL1: {
+                                int sub = req.payload[0] & 0xFF;
+                                if (sub == FerriteLink.JL1_STATUS) {
+                                    // decoder on, 434.750 MHz
+                                    // (43,475,000 x 10 Hz), heard 5,
+                                    // last "19XX01".
+                                    java.io.ByteArrayOutputStream b =
+                                            new java.io
+                                                    .ByteArrayOutputStream();
+                                    b.write(0); b.write(1);
+                                    long f = 43475000L;
+                                    for (int i = 0; i < 4; i++) {
+                                        b.write((int) (f >>> (8 * i)));
+                                    }
+                                    b.write(5); b.write(0);
+                                    byte[] last = "19XX01".getBytes(
+                                            java.nio.charset
+                                                    .StandardCharsets.UTF_8);
+                                    b.write(last.length);
+                                    b.write(last, 0, last.length);
+                                    payload = b.toByteArray();
+                                } else if (sub == FerriteLink.JL1_SEND
+                                        && req.payload[1] == 2) {
+                                    payload = ("\u0004decoder off")
+                                            .getBytes(java.nio.charset
+                                                    .StandardCharsets.UTF_8);
+                                } else {
+                                    int id = sub == FerriteLink.JL1_SEND
+                                            ? 0x1234
+                                            : sub == FerriteLink.JL1_CQ
+                                                    ? 7 : 8;
+                                    payload = new byte[]{0, (byte) id,
+                                            (byte) (id >>> 8)};
+                                }
+                                break;
+                            }
+                            default:
+                                payload = new byte[]{0};
+                        }
+                        box[0].feed(FerriteLink.buildFrame(
+                                req.type | FerriteLink.ANSWER, req.seq,
+                                payload));
+                    }
+                },
+                (ms, r) -> { },
+                quietListener(console, ready, heard));
+        box[0] = client;
+        return client;
+    }
+
+    private static void ferriteJl1BinaryTests() {
+        // ---- codec: exact payloads for every sub-op
+        check("jl1 status payload", java.util.Arrays.equals(
+                FerriteLink.jl1StatusPayload(), new byte[]{0}), "");
+        check("jl1 send payload", java.util.Arrays.equals(
+                FerriteLink.jl1SendPayload("PD1XYZ", "QRV"),
+                new byte[]{1, 6, 'P', 'D', '1', 'X', 'Y', 'Z',
+                        3, 'Q', 'R', 'V'}), "");
+        check("jl1 cq payload", java.util.Arrays.equals(
+                FerriteLink.jl1CqPayload("CQ JO22NC"),
+                new byte[]{2, 9, 'C', 'Q', ' ', 'J', 'O', '2', '2',
+                        'N', 'C'}), "");
+        check("jl1 quick payload", java.util.Arrays.equals(
+                FerriteLink.jl1QuickPayload(16), new byte[]{3, 16}), "");
+        boolean quickBad = false;
+        try { FerriteLink.jl1QuickPayload(17); }
+        catch (IllegalArgumentException e) { quickBad = true; }
+        check("jl1 quick index bounded", quickBad, "");
+        boolean longBad = false;
+        try {
+            FerriteLink.jl1CqPayload(new String(new char[300])
+                    .replace('\0', 'x'));
+        } catch (IllegalArgumentException e) { longBad = true; }
+        check("jl1 cq text bounded", longBad, "");
+        check("jl1 frame type known",
+                FerriteLink.isKnownFrameType(FerriteLink.JL1)
+                        && FerriteLink.isKnownFrameType(0xE5)
+                        && FerriteLink.JL1 == 0x65
+                        && FerriteLink.CAP_JL1 == 8, "");
+        // ---- codec: answers
+        FerriteLink.Jl1Answer ok = FerriteLink.parseJl1Answer(
+                new byte[]{0, 0x34, 0x12});
+        check("jl1 answer msg id LE",
+                ok.status == 0 && ok.msgId == 0x1234, "");
+        FerriteLink.Jl1Answer refused = FerriteLink.parseJl1Answer(
+                ("\u0004decoder off").getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        check("jl1 answer refusal reason",
+                refused.status == FerriteLink.STATUS_REFUSED
+                        && refused.reason.equals("decoder off"), "");
+        check("jl1 answer empty",
+                FerriteLink.parseJl1Answer(new byte[0]).status == -1, "");
+        // ---- codec: status answer, all states
+        for (int state = 0; state <= 2; state++) {
+            byte[] payload = new byte[9 + 6];
+            payload[0] = 0;
+            payload[1] = (byte) state;
+            long f = 43475000L;
+            for (int i = 0; i < 4; i++) {
+                payload[2 + i] = (byte) (f >>> (8 * i));
+            }
+            payload[6] = 5; payload[7] = 0; payload[8] = 6;
+            System.arraycopy("19XX01".getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8),
+                    0, payload, 9, 6);
+            FerriteLink.Jl1Status st =
+                    FerriteLink.parseJl1Status(payload);
+            check("jl1 status state " + state,
+                    st.status == 0 && st.state == state
+                            && Math.abs(st.freqMHz() - 434.750) < 0.001
+                            && st.heard == 5
+                            && st.last.equals("19XX01")
+                            && st.describe().contains(
+                                    FerriteLink.jl1StateName(state))
+                            && st.describe().contains("434.750 MHz"),
+                    st.describe());
+        }
+        FerriteLink.Jl1Status stRefused = FerriteLink.parseJl1Status(
+                ("\u0004no decoder").getBytes(
+                        java.nio.charset.StandardCharsets.UTF_8));
+        check("jl1 status refusal",
+                stRefused.status == FerriteLink.STATUS_REFUSED
+                        && stRefused.describe().contains("no decoder"),
+                stRefused.describe());
+        check("jl1 status truncated is bad frame",
+                FerriteLink.parseJl1Status(new byte[]{0, 1}).status
+                        == FerriteLink.STATUS_BAD_FRAME, "");
+        // HELLO cap bit
+        byte[] helloAns = {0, 1, (byte) 240, 1, 6, '0', '.', '9', '.',
+                '1', '8', 1, FerriteLink.CAP_JL1};
+        check("hello jl1 cap", FerriteLink.parseHello(helloAns).hasJl1()
+                && !FerriteLink.parseHello(helloAns).hasLineCmds(), "");
+
+        // ---- client: binary send/cq/quick/status on cap firmware
+        java.util.List<FerriteLink.Frame> requests =
+                new java.util.ArrayList<>();
+        java.util.List<String> console = new java.util.ArrayList<>();
+        boolean[] ready = {false};
+        FerriteClient client = fakeRadio(FerriteLink.CAP_JL1,
+                requests, console, ready, null);
+        client.onTransportReady();
+        check("jl1 client ready + auto status in console", ready[0]
+                && client.hasJl1()
+                && console.toString().contains("JL1 binary send")
+                && console.toString().contains(
+                        "JL1 binary: decoder on")
+                && console.toString().contains("434.750 MHz")
+                && console.toString().contains("heard 5")
+                && console.toString().contains("last: 19XX01"),
+                console.toString());
+        int[] st = {-99};
+        String[] tx = {""};
+        client.jl1Send("PD1XYZ", "QRV JL1", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        FerriteLink.Frame sendReq = requests.get(requests.size() - 1);
+        check("jl1 client directed queued id", st[0] == 0
+                && tx[0].contains("queued")
+                && tx[0].contains("4660")
+                && sendReq.type == FerriteLink.JL1
+                && java.util.Arrays.equals(sendReq.payload,
+                        FerriteLink.jl1SendPayload("PD1XYZ", "QRV JL1")),
+                tx[0]);
+        client.jl1Cq("CQ JO22NC", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("jl1 client cq queued", st[0] == 0
+                && tx[0].contains("msg id 7")
+                && requests.get(requests.size() - 1).payload[0]
+                        == FerriteLink.JL1_CQ, tx[0]);
+        client.jl1Quick(16, (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("jl1 client quick queued", st[0] == 0
+                && tx[0].contains("msg id 8")
+                && java.util.Arrays.equals(
+                        requests.get(requests.size() - 1).payload,
+                        new byte[]{3, 16}), tx[0]);
+        client.jl1Send("XX", "hi", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("jl1 client refusal reason shown",
+                st[0] == FerriteLink.STATUS_REFUSED
+                        && tx[0].equals("decoder off"), tx[0]);
+        client.jl1Status((status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("jl1 client status", st[0] == 0
+                && tx[0].contains("decoder on"), tx[0]);
+        // Console jl1 lines on binary firmware: status runs, send
+        // explains the binary path; other terminal commands refused
+        // (no LINE_CMDS on production firmware).
+        client.command("jl1 status", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("console jl1 status binary", st[0] == 0
+                && tx[0].contains("JL1 binary:"), tx[0]);
+        int reqBefore = requests.size();
+        client.command("jl1 cq CQ", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("console jl1 send explains binary",
+                st[0] == FerriteLink.STATUS_REFUSED
+                        && tx[0].contains("binary")
+                        && tx[0].contains("Quick Send")
+                        && requests.size() == reqBefore, tx[0]);
+        client.command("help", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("console help refused without line cmds",
+                st[0] == FerriteLink.STATUS_REFUSED
+                        && tx[0].contains("bench-only")
+                        && requests.size() == reqBefore, tx[0]);
+
+        // ---- client: old firmware (caps 0, field report 2026-12-24)
+        java.util.List<FerriteLink.Frame> oldReq =
+                new java.util.ArrayList<>();
+        java.util.List<String> oldConsole = new java.util.ArrayList<>();
+        boolean[] oldReady = {false};
+        java.util.List<FerriteLink.Jl1Log> heard =
+                new java.util.ArrayList<>();
+        FerriteClient old = fakeRadio(0, oldReq, oldConsole, oldReady,
+                heard);
+        old.onTransportReady();
+        check("old firmware still ready/receiving setup", oldReady[0]
+                && !old.hasJl1()
+                && oldConsole.toString().contains(
+                        "update Monkey Talkie firmware to send"),
+                oldConsole.toString());
+        int oldBefore = oldReq.size();
+        old.jl1Send("PD1XYZ", "QRV", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("old firmware send asks update, nothing sent",
+                st[0] == FerriteLink.STATUS_REFUSED
+                        && tx[0].startsWith("Update Monkey Talkie "
+                                + "firmware to send via Bluetooth")
+                        && oldReq.size() == oldBefore, tx[0]);
+        old.jl1Cq("CQ", (status, text) -> { st[0] = status; tx[0] = text; });
+        check("old firmware cq asks update",
+                tx[0].contains("Update Monkey Talkie firmware"), tx[0]);
+        old.jl1Quick(2, (status, text) -> { st[0] = status; tx[0] = text; });
+        check("old firmware quick asks update",
+                tx[0].contains("Update Monkey Talkie firmware")
+                        && oldReq.size() == oldBefore, tx[0]);
+        old.command("jl1 cq CQ", (status, text) -> {
+            st[0] = status; tx[0] = text;
+        });
+        check("old firmware console jl1 explains update",
+                tx[0].contains("Update Monkey Talkie firmware")
+                        && tx[0].contains("binary")
+                        && oldReq.size() == oldBefore, tx[0]);
+        // Receiving unchanged: an event-log push still lands.
+        byte[] rec = logRecordBytes(10, FerriteLink.SRC_JL1, 1,
+                "PD1XYZ", "PD1XYZ QRV JL1");
+        byte[] event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        old.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 1, event));
+        check("old firmware receiving unchanged",
+                heard.size() == 1, heard.toString());
+    }
+
+    private static void ferriteHelloTimeoutRetryTests() {
+        // Field bug 2026-12-24: second connect, HELLO got no answer
+        // at all ("no answer to type 0x1 (timeout)"). Retry bounded,
+        // then one session/subscription only.
+        final java.util.List<String> console = new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers = new java.util.ArrayList<>();
+        final int[] hellos = {0};
+        final int[] subscribes = {0};
+        final boolean[] ready = {false};
+        FerriteClient[] box = new FerriteClient[1];
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        if (req.type == FerriteLink.HELLO) {
+                            hellos[0]++;
+                            if (hellos[0] < 3) return; // silence
+                            box[0].feed(FerriteLink.buildFrame(
+                                    FerriteLink.HELLO
+                                            | FerriteLink.ANSWER,
+                                    req.seq,
+                                    new byte[]{0, 1, (byte) 240, 1,
+                                            6, '0', '.', '9', '.', '1',
+                                            '8', 1, FerriteLink.CAP_JL1}));
+                        } else {
+                            if (req.type == FerriteLink.SUBSCRIBE) {
+                                subscribes[0]++;
+                            }
+                            byte[] payload = req.type
+                                    == FerriteLink.LOG_READ
+                                    ? new byte[]{0, 10, 0, 0, 0, 9, 0, 0}
+                                    : req.type == FerriteLink.JL1
+                                            ? new byte[]{0, 1, 0, 0, 0,
+                                                    0, 0, 0, 0}
+                                            : new byte[]{0,
+                                                    FerriteLink.SUB_LOG, 1};
+                            box[0].feed(FerriteLink.buildFrame(
+                                    req.type | FerriteLink.ANSWER,
+                                    req.seq, payload));
+                        }
+                    }
+                },
+                (ms, r) -> timers.add(new Object[]{ms, r}),
+                quietListener(console, ready, null));
+        box[0] = client;
+        client.onTransportReady();
+        for (int round = 0; round < 4 && !ready[0]; round++) {
+            java.util.List<Object[]> due = new java.util.ArrayList<>();
+            for (Object[] t : timers) {
+                if ((Long) t[0] == 8000L) due.add(t);
+            }
+            timers.removeAll(due);
+            for (Object[] t : due) ((Runnable) t[1]).run();
+        }
+        check("hello timeout retried then ready", hellos[0] == 3
+                && ready[0] && subscribes[0] == 1
+                && console.toString().contains(
+                        "no answer to HELLO (timeout) — retrying HELLO "
+                                + "(attempt 2/4)"),
+                "hellos=" + hellos[0] + " subs=" + subscribes[0]
+                        + " console=" + console);
+        // Stale timeouts of the silent attempts must not kill it.
+        java.util.List<Object[]> all = new java.util.ArrayList<>(timers);
+        timers.clear();
+        for (Object[] t : all) {
+            if ((Long) t[0] == 8000L) ((Runnable) t[1]).run();
+        }
+        check("hello timeout stale timers harmless", ready[0]
+                && hellos[0] == 3, console.toString());
+
+        // Bounded: silence forever gives up after 4 attempts.
+        final java.util.List<String> console2 = new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers2 = new java.util.ArrayList<>();
+        final int[] hellos2 = {0};
+        final boolean[] ready2 = {false};
+        FerriteClient client2 = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        if (req.type == FerriteLink.HELLO) hellos2[0]++;
+                    }
+                },
+                (ms, r) -> timers2.add(new Object[]{ms, r}),
+                quietListener(console2, ready2, null));
+        client2.onTransportReady();
+        for (int round = 0; round < 8; round++) {
+            java.util.List<Object[]> due = new java.util.ArrayList<>();
+            for (Object[] t : timers2) {
+                if ((Long) t[0] == 8000L) due.add(t);
+            }
+            if (due.isEmpty()) break;
+            timers2.removeAll(due);
+            for (Object[] t : due) ((Runnable) t[1]).run();
+        }
+        check("hello timeout retries bounded at 4", hellos2[0] == 4
+                && !ready2[0]
+                && console2.toString().contains(
+                        "after 4 HELLO attempts"),
+                "hellos=" + hellos2[0] + " console=" + console2);
+    }
+
+    // ------------------------------------------------ v0.2.14 fixes
+
+    private static void sendRouterTests() {
+        // Every send entry point in Monkey Talkie mode takes the
+        // binary JL1 path with the right sub-op — chat, CQ, HELLO,
+        // beacon and Quick Send (favourite is the same entry).
+        check("route BT directed chat sub-op 1",
+                SendRouter.route(SendRouter.Entry.CHAT_DIRECTED, true)
+                        == SendRouter.Route.BT_DIRECTED
+                        && SendRouter.Route.BT_DIRECTED.jl1SubOp
+                                == FerriteLink.JL1_SEND);
+        check("route BT broadcast chat sub-op 2",
+                SendRouter.route(SendRouter.Entry.CHAT_BROADCAST, true)
+                        == SendRouter.Route.BT_CQ
+                        && SendRouter.Route.BT_CQ.jl1SubOp
+                                == FerriteLink.JL1_CQ);
+        check("route BT CQ button sub-op 2",
+                SendRouter.route(SendRouter.Entry.CQ, true)
+                        == SendRouter.Route.BT_CQ);
+        check("route BT HELLO button sub-op 2",
+                SendRouter.route(SendRouter.Entry.HELLO, true)
+                        == SendRouter.Route.BT_CQ);
+        check("route BT beacon sub-op 2",
+                SendRouter.route(SendRouter.Entry.BEACON, true)
+                        == SendRouter.Route.BT_CQ);
+        check("route BT Quick Send sub-op 3",
+                SendRouter.route(SendRouter.Entry.QUICK, true)
+                        == SendRouter.Route.BT_QUICK
+                        && SendRouter.Route.BT_QUICK.jl1SubOp
+                                == FerriteLink.JL1_QUICK);
+        // Audio mode unchanged: acoustic frames, never Bluetooth.
+        check("route audio directed chat",
+                SendRouter.route(SendRouter.Entry.CHAT_DIRECTED, false)
+                        == SendRouter.Route.AUDIO_CHAT);
+        check("route audio broadcast chat",
+                SendRouter.route(SendRouter.Entry.CHAT_BROADCAST, false)
+                        == SendRouter.Route.AUDIO_CHAT);
+        check("route audio CQ frame",
+                SendRouter.route(SendRouter.Entry.CQ, false)
+                        == SendRouter.Route.AUDIO_CQ);
+        check("route audio HELLO frame",
+                SendRouter.route(SendRouter.Entry.HELLO, false)
+                        == SendRouter.Route.AUDIO_HELLO);
+        check("route audio beacon HELLO frame",
+                SendRouter.route(SendRouter.Entry.BEACON, false)
+                        == SendRouter.Route.AUDIO_HELLO);
+        check("route audio Quick Send text",
+                SendRouter.route(SendRouter.Entry.QUICK, false)
+                        == SendRouter.Route.AUDIO_QUICK);
+        boolean audioNeverBt = true;
+        boolean btNeverAudio = true;
+        for (SendRouter.Entry e : SendRouter.Entry.values()) {
+            if (SendRouter.route(e, false).isBluetooth()) {
+                audioNeverBt = false;
+            }
+            if (!SendRouter.route(e, true).isBluetooth()) {
+                btNeverAudio = false;
+            }
+        }
+        check("route audio mode never Bluetooth", audioNeverBt);
+        check("route BT mode never audio", btNeverAudio);
+
+        // End to end through the fake radio: dispatching every
+        // entry the way MainActivity does puts a type 0x65 frame
+        // with the expected sub-op on the wire, queued answer.
+        java.util.List<FerriteLink.Frame> requests =
+                new java.util.ArrayList<>();
+        java.util.List<String> console = new java.util.ArrayList<>();
+        boolean[] ready = {false};
+        FerriteClient client = fakeRadio(FerriteLink.CAP_JL1,
+                requests, console, ready, null);
+        client.onTransportReady();
+        int[] st = {-99};
+        String[] tx = {""};
+        FerriteClient.CommandCallback done = (status, text) -> {
+            st[0] = status; tx[0] = text;
+        };
+        for (SendRouter.Entry e : SendRouter.Entry.values()) {
+            SendRouter.Route route = SendRouter.route(e, true);
+            int before = requests.size();
+            switch (route) {
+                case BT_DIRECTED:
+                    client.jl1Send("PD1XYZ", "QRV JL1", done); break;
+                case BT_QUICK:
+                    client.jl1Quick(2, done); break;
+                default:
+                    client.jl1Cq("CQ 19XX01 JO22NC", done); break;
+            }
+            FerriteLink.Frame req = requests.get(requests.size() - 1);
+            check("wire BT " + e + " type 0x65 sub-op "
+                            + route.jl1SubOp + " queued",
+                    requests.size() == before + 1
+                            && req.type == FerriteLink.JL1
+                            && (req.payload[0] & 0xFF) == route.jl1SubOp
+                            && st[0] == 0 && tx[0].contains("queued"),
+                    tx[0]);
+        }
+
+        // Scope panel + microphone capture: audio only.
+        check("scope visible in audio mode",
+                SendRouter.scopeVisible(false));
+        check("scope hidden in BT mode",
+                !SendRouter.scopeVisible(true));
+        check("audio capture allowed in audio mode",
+                SendRouter.audioCaptureAllowed(false));
+        check("no audio capture in BT mode",
+                !SendRouter.audioCaptureAllowed(true));
+    }
+
+    /** Fake scheduler: records one pending run, fires on demand. */
+    private static class BeaconFakeScheduler
+            implements BeaconController.Scheduler {
+        Runnable pending;
+        long pendingMs = -1;
+        int posts;
+        @Override public Object postDelayed(long ms, Runnable r) {
+            pending = r; pendingMs = ms; posts++;
+            return r;
+        }
+        @Override public void cancel(Object handle) {
+            if (pending == handle) pending = null;
+        }
+        void fire() {
+            Runnable r = pending;
+            pending = null;
+            if (r != null) r.run();
+        }
+    }
+
+    private static void beaconTests() {
+        BeaconFakeScheduler sched = new BeaconFakeScheduler();
+        int[] sends = {0};
+        BeaconController beacon = new BeaconController(sched, () -> {
+            sends[0]++;
+            return true;
+        });
+        check("beacon interval is 5 min",
+                beacon.intervalMs() == 5 * 60 * 1000L
+                        && BeaconController.INTERVAL_MS
+                                == 5 * 60 * 1000L);
+        check("beacon starts with immediate send",
+                beacon.start() && beacon.isOn() && sends[0] == 1
+                        && sched.pendingMs == beacon.intervalMs());
+        // Starting again must not double-send or double-schedule.
+        int postsBefore = sched.posts;
+        check("beacon double start is a no-op",
+                beacon.start() && sends[0] == 1
+                        && sched.posts == postsBefore);
+        sched.fire();
+        check("beacon sends again after interval",
+                sends[0] == 2 && beacon.isOn()
+                        && sched.pending != null);
+        sched.fire();
+        check("beacon keeps interval cadence", sends[0] == 3);
+        // Stop: pending timer cancelled, queued callback inert.
+        Runnable queued = sched.pending;
+        beacon.stop();
+        check("beacon stop cancels pending",
+                !beacon.isOn() && sched.pending == null);
+        if (queued != null) queued.run();
+        check("beacon queued callback cannot send after stop",
+                sends[0] == 3);
+        // Restart after stop works, one send, one timer.
+        check("beacon restart sends once",
+                beacon.start() && sends[0] == 4 && beacon.isOn());
+        beacon.stop();
+
+        // First send impossible (radio disconnected): stays off.
+        BeaconFakeScheduler sched2 = new BeaconFakeScheduler();
+        BeaconController dead = new BeaconController(sched2,
+                () -> false);
+        check("beacon failed first send stays off",
+                !dead.start() && !dead.isOn()
+                        && sched2.pending == null);
+        // A later refusal stops the beacon instead of retrying.
+        BeaconFakeScheduler sched3 = new BeaconFakeScheduler();
+        int[] tries = {0};
+        BeaconController flaky = new BeaconController(sched3, () -> {
+            tries[0]++;
+            return tries[0] < 2;
+        });
+        flaky.start();
+        sched3.fire();
+        check("beacon refusal stops beacon",
+                tries[0] == 2 && !flaky.isOn()
+                        && sched3.pending == null);
+    }
+
+    private static void dedupeTests() {
+        long t0 = 1_000_000L;
+        MessageDedupe d = new MessageDedupe();
+        // Burst of retransmissions (PC resending because the ACK
+        // was lost): shown once, count grows.
+        MessageDedupe.Result r1 = d.note("PD1XYZ", "19XX01",
+                "QRV JL1", false, -1, t0);
+        MessageDedupe.Result r2 = d.note("PD1XYZ", "19XX01",
+                "QRV JL1", false, -1, t0 + 30_000);
+        MessageDedupe.Result r3 = d.note("pd1xyz", "19xx01",
+                "QRV  JL1 ", false, -1, t0 + 90_000);
+        check("dedupe first copy shown",
+                !r1.duplicate && r1.count == 1);
+        check("dedupe retransmission collapsed",
+                r2.duplicate && r2.count == 2);
+        check("dedupe case/whitespace tolerant",
+                r3.duplicate && r3.count == 3);
+        check("dedupe count label",
+                MessageDedupe.countLabel(1).isEmpty()
+                        && MessageDedupe.countLabel(3)
+                                .contains("×3"));
+        // Different text / sender / dst are new messages.
+        check("dedupe different text is new",
+                !d.note("PD1XYZ", "19XX01", "QSL", false, -1,
+                        t0 + 100_000).duplicate);
+        check("dedupe different sender is new",
+                !d.note("19XX01", "19XX01", "QRV JL1", false, -1,
+                        t0 + 100_000).duplicate);
+        check("dedupe different dst is new",
+                !d.note("PD1XYZ", "*", "QRV JL1", false, -1,
+                        t0 + 100_000).duplicate);
+        // Window expiry: genuinely repeated after 10 min shows.
+        check("dedupe still inside window at 9:59",
+                d.note("PD1XYZ", "19XX01", "QRV JL1", false, -1,
+                        t0 + MessageDedupe.WINDOW_MS - 1000).duplicate);
+        MessageDedupe.Result after = d.note("PD1XYZ", "19XX01",
+                "QRV JL1", false, -1,
+                t0 + MessageDedupe.WINDOW_MS + 1000);
+        check("dedupe window expiry shows again",
+                !after.duplicate && after.count == 1);
+        // ACKs dedupe too, and never merge with chat text.
+        MessageDedupe acks = new MessageDedupe();
+        check("dedupe ACK first shown",
+                !acks.note("PD1XYZ", "19XX01",
+                        "ACK PD1XYZ > 19XX01 msg 7", true, -1,
+                        t0).duplicate);
+        check("dedupe ACK retransmission collapsed",
+                acks.note("PD1XYZ", "19XX01",
+                        "ACK PD1XYZ > 19XX01 msg 7", true, -1,
+                        t0 + 5000).duplicate);
+        check("dedupe ACK vs chat same text separate",
+                !acks.note("PD1XYZ", "19XX01",
+                        "ACK PD1XYZ > 19XX01 msg 7", false, -1,
+                        t0 + 6000).duplicate);
+        check("dedupe ACK other msg number is new",
+                !acks.note("PD1XYZ", "19XX01",
+                        "ACK PD1XYZ > 19XX01 msg 8", true, -1,
+                        t0 + 7000).duplicate);
+        // Message id path (acoustic): same id = retransmission,
+        // same text under a new id = genuine new message.
+        MessageDedupe ids = new MessageDedupe();
+        check("dedupe msg id first shown",
+                !ids.note("PD1XYZ", "19XX01", "73", false, 42,
+                        t0).duplicate);
+        check("dedupe same msg id collapsed",
+                ids.note("PD1XYZ", "19XX01", "73", false, 42,
+                        t0 + 5000).duplicate);
+        check("dedupe same text new msg id is new",
+                !ids.note("PD1XYZ", "19XX01", "73", false, 43,
+                        t0 + 6000).duplicate);
+
+        // Unread + sound count once for a burst: the caller only
+        // counts/sounds non-duplicates (addIncoming contract).
+        MessageDedupe burst = new MessageDedupe();
+        UnreadChats unread = new UnreadChats();
+        int sounds = 0;
+        for (int i = 0; i < 5; i++) {
+            MessageDedupe.Result r = burst.note("PD1XYZ", "19XX01",
+                    "QRV JL1", false, -1, t0 + i * 20_000L);
+            if (!r.duplicate) {
+                unread.incoming("PD1XYZ", false);
+                sounds++;
+            }
+        }
+        check("dedupe burst unread once",
+                unread.count("PD1XYZ") == 1 && unread.total() == 1);
+        check("dedupe burst sound once", sounds == 1);
+        // Catch-up batch after reconnect: retransmissions logged
+        // while away collapse the same way.
+        MessageDedupe catchUp = new MessageDedupe();
+        int shown = 0;
+        for (int i = 0; i < 3; i++) {
+            if (!catchUp.note("19XX01", "PD1XYZ", "HELLO",
+                    false, -1, t0).duplicate) shown++;
+        }
+        check("dedupe catch-up batch shown once", shown == 1);
+    }
+
+    // Clean bubbles: system info (callsign/grid/GPS) out of the
+    // body, into the tap-for-details view. Wire text unchanged.
+    private static void messageDisplayTests() {
+        MessageDisplay.Display d = MessageDisplay.display(
+                "CQ PD1XYZ JO22NC", "PD1XYZ", false);
+        check("display CQ+grid clean", d.text.equals("CQ"), d.text);
+        check("display CQ grid extracted", d.grid.equals("JO22NC"));
+        check("display CQ CQ callsign grid",
+                MessageDisplay.cleanText("CQ CQ PD1XYZ JO22NC",
+                        "PD1XYZ", false).equals("CQ CQ"));
+        check("display acoustic CQ prefix",
+                MessageDisplay.cleanText("CQ: CQ PD1XYZ JO22NC",
+                        "PD1XYZ", false).equals("CQ"));
+        check("display CQ DE callsign",
+                MessageDisplay.cleanText("CQ DE PD1XYZ JO22NC",
+                        "PD1XYZ", false).equals("CQ"));
+        d = MessageDisplay.display("PD1XYZ QRV VOICE JO22NC",
+                "PD1XYZ", false);
+        check("display quick send clean",
+                d.text.equals("QRV VOICE"), d.text);
+        check("display quick send grid", d.grid.equals("JO22NC"));
+        d = MessageDisplay.display(
+                "PD1XYZ QRV VOICE JO22NC 52.0907N 5.1214E",
+                "PD1XYZ", false);
+        check("display quick+grid+GPS clean",
+                d.text.equals("QRV VOICE"), d.text);
+        check("display GPS extracted",
+                d.gps.equals("52.0907N 5.1214E")
+                        && d.grid.equals("JO22NC"), d.gps);
+        check("display directed text untouched",
+                MessageDisplay.cleanText("hello there, nice signal",
+                        "PD1XYZ", false)
+                        .equals("hello there, nice signal"));
+        d = MessageDisplay.display("meet me near JO22NC tomorrow",
+                "PD1XYZ", false);
+        check("display mid-sentence grid preserved",
+                d.text.equals("meet me near JO22NC tomorrow")
+                        && d.grid.isEmpty(), d.text);
+        check("display mention of other call preserved",
+                MessageDisplay.cleanText("PD1XYZ called me yesterday",
+                        "19XX01", false)
+                        .equals("PD1XYZ called me yesterday"));
+        d = MessageDisplay.display("hello there JO22NC",
+                "PD1XYZ", false);
+        check("display appended grid is system info",
+                d.text.equals("hello there")
+                        && d.grid.equals("JO22NC"), d.text);
+        d = MessageDisplay.display("ACK PD1XYZ > 19XX01 msg 3",
+                "PD1XYZ", true);
+        check("display ACK bubble", d.ack
+                && d.text.equals("ACK ✓"), d.text);
+        check("display HELLO callsign grid",
+                MessageDisplay.cleanText("HELLO PD1XYZ JO22NC",
+                        "PD1XYZ", false).equals("HELLO"));
+        d = MessageDisplay.display("HELLO JO22NC — JL1 Chat Android",
+                "PD1XYZ", false);
+        check("display HELLO grid+info",
+                d.text.equals("HELLO — JL1 Chat Android")
+                        && d.grid.equals("JO22NC"), d.text);
+        check("display own BT quick star",
+                MessageDisplay.cleanText("★ QRV VOICE",
+                        "19XX01", false).equals("QRV VOICE"));
+        check("display lone grid kept",
+                MessageDisplay.cleanText("JO22NC", "PD1XYZ", false)
+                        .equals("JO22NC"));
+        check("display lone callsign kept",
+                MessageDisplay.cleanText("PD1XYZ", "PD1XYZ", false)
+                        .equals("PD1XYZ"));
+        check("display unknown sender template stripped",
+                MessageDisplay.cleanText("PD1XYZ QRV VOICE JO22NC",
+                        "?", false).equals("QRV VOICE"));
+        check("display unknown sender free text kept",
+                MessageDisplay.cleanText("PD1XYZ called me",
+                        "?", false).equals("PD1XYZ called me"));
+        check("display CB callsign quick",
+                MessageDisplay.cleanText("19XX01 QRV JL1 JO22NC",
+                        "19XX01", false).equals("QRV JL1"));
+        d = MessageDisplay.display("PD1XYZ@JO22 QRV VOICE",
+                "PD1XYZ@JO22", false);
+        check("display identity@grid",
+                d.text.equals("QRV VOICE") && d.grid.equals("JO22"),
+                d.text + "/" + d.grid);
+        d = MessageDisplay.display("QRV VOICE 52.0907N 5.1214E",
+                "PD1XYZ", false);
+        check("display GPS-only trailing",
+                d.text.equals("QRV VOICE") && d.grid.isEmpty()
+                        && d.gps.equals("52.0907N 5.1214E"), d.text);
+        check("display route leftover stripped",
+                MessageDisplay.cleanText(
+                        "PD1XYZ > 19XX01: hello there",
+                        "PD1XYZ", false).equals("hello there"));
+        check("display trailing grid punctuation",
+                MessageDisplay.cleanText("PD1XYZ QSL JO22NC.",
+                        "PD1XYZ", false).equals("QSL"));
+        check("display empty stays empty",
+                MessageDisplay.cleanText(null, "PD1XYZ", false)
+                        .isEmpty()
+                        && MessageDisplay.cleanText("  ", "PD1XYZ", false)
+                                .isEmpty());
+    }
+
+    // Tapping a station opens its directed chat ready to send.
+    private static void stationTapTests() {
+        StationTap.Target t = StationTap.forStation("PD1XYZ", "19XX01");
+        check("station tap directed chat",
+                t.directed && t.chatKey.equals("PD1XYZ")
+                        && t.composerDst.equals("PD1XYZ"));
+        check("station tap composer focused",
+                t.focusComposer
+                        && t.hint.equals("Message to PD1XYZ…"), t.hint);
+        t = StationTap.forStation(" 19XX02 ", "19XX01");
+        check("station tap trims identity",
+                t.chatKey.equals("19XX02") && t.directed);
+        t = StationTap.forStation("19XX01", "19XX01");
+        check("station tap own call to Channel",
+                !t.directed && t.chatKey.equals("*")
+                        && t.focusComposer);
+        t = StationTap.forStation("", "19XX01");
+        check("station tap empty to Channel unfocused",
+                !t.directed && t.chatKey.equals("*")
+                        && !t.focusComposer);
+        t = StationTap.forChatChip("PD1XYZ", "19XX01");
+        check("station chip like station tap",
+                t.directed && t.focusComposer
+                        && t.composerDst.equals("PD1XYZ"));
+        t = StationTap.forChatChip(UnreadChats.ALL, "19XX01");
+        check("all chip opens overview, composer to all",
+                !t.directed && t.chatKey.equals(UnreadChats.ALL)
+                        && t.composerDst.equals("*")
+                        && !t.focusComposer);
+        t = StationTap.forChatChip("*", "19XX01");
+        check("channel chip opens unfocused",
+                !t.directed && t.chatKey.equals("*")
+                        && !t.focusComposer);
+    }
+
+    // Keyboard must not cover composer + Send (2026-12-24).
+    private static void keyboardInsetsTests() {
+        check("keyboard padding follows IME",
+                KeyboardInsets.bottomPadding(48, 800) == 800);
+        check("keyboard padding falls back to nav bar",
+                KeyboardInsets.bottomPadding(48, 0) == 48);
+        check("keyboard padding clamps negatives",
+                KeyboardInsets.bottomPadding(-1, -5) == 0);
+        check("keyboard visible from IME inset",
+                KeyboardInsets.isKeyboardVisible(800)
+                        && !KeyboardInsets.isKeyboardVisible(0));
+        // Regression: the manifest must keep adjustResize, the
+        // pre-API-30 half of the fix (insets padding is the
+        // API 30+ half, in MainActivity.applyKeyboardInsets).
+        String manifest = null;
+        String[] paths = {
+                "app/src/main/AndroidManifest.xml",
+                System.getProperty("user.home")
+                        + "/workspace/jl1-android/app/src/main/"
+                        + "AndroidManifest.xml"
+        };
+        for (String path : paths) {
+            try {
+                manifest = new String(Files.readAllBytes(
+                        new File(path).toPath()), UTF8);
+                break;
+            } catch (Exception ignored) { }
+        }
+        if (manifest == null) {
+            skip("manifest adjustResize", "manifest not found");
+        } else {
+            check("manifest adjustResize regression",
+                    manifest.contains(
+                            "windowSoftInputMode=\"adjustResize\""));
+        }
+    }
+
+
+    // ------------------------------------------------ v0.2.15 identity/ACK
+    private static byte[] jl1StatusPayload(String last, String identity,
+                                           String grid, int locMode,
+                                           boolean hasPos) {
+        java.io.ByteArrayOutputStream b =
+                new java.io.ByteArrayOutputStream();
+        b.write(0); b.write(1);
+        long f = 43475000L;
+        for (int i = 0; i < 4; i++) b.write((int) (f >>> (8 * i)));
+        b.write(5); b.write(0);
+        byte[] lastB = last.getBytes(UTF8);
+        b.write(lastB.length); b.write(lastB, 0, lastB.length);
+        if (identity != null) {
+            byte[] idB = identity.getBytes(UTF8);
+            b.write(idB.length); b.write(idB, 0, idB.length);
+            byte[] gridB = grid.getBytes(UTF8);
+            b.write(gridB.length); b.write(gridB, 0, gridB.length);
+            b.write(locMode);
+            b.write(hasPos ? 1 : 0);
+            if (hasPos) {
+                int lat = (int) Math.round(52.0907 * 1e7);
+                int lon = (int) Math.round(5.1214 * 1e7);
+                for (int i = 0; i < 4; i++) b.write(lat >>> (8 * i));
+                for (int i = 0; i < 4; i++) b.write(lon >>> (8 * i));
+            }
+        }
+        return b.toByteArray();
+    }
+
+    private static void identityAckTests() {
+        // ---- plain-text Bluetooth payloads: radio composes
+        check("bt cq payload text is plain CQ",
+                "CQ".equals(SendRouter.btPayloadText(
+                        SendRouter.Entry.CQ, null)));
+        check("bt hello payload text is plain HELLO",
+                "HELLO".equals(SendRouter.btPayloadText(
+                        SendRouter.Entry.HELLO, null)));
+        check("bt beacon payload text is plain HELLO",
+                "HELLO".equals(SendRouter.btPayloadText(
+                        SendRouter.Entry.BEACON, null)));
+        check("bt directed payload is user text only",
+                "QRV JL1".equals(SendRouter.btPayloadText(
+                        SendRouter.Entry.CHAT_DIRECTED, " QRV JL1 ")));
+        check("bt channel payload is user text only",
+                "hello jungle".equals(SendRouter.btPayloadText(
+                        SendRouter.Entry.CHAT_BROADCAST,
+                        "hello jungle")));
+        check("bt quick payload carries no text (index only)",
+                SendRouter.btPayloadText(
+                        SendRouter.Entry.QUICK, "QRV VOICE") == null);
+        // On the wire: no app callsign/grid sneaks into sub-op
+        // 1/2 payloads built from the plain text.
+        String wireSend = new String(FerriteLink.jl1SendPayload(
+                "19XX01", SendRouter.btPayloadText(
+                        SendRouter.Entry.CHAT_DIRECTED, "QRV JL1")),
+                UTF8);
+        check("bt directed wire has no callsign/grid appended",
+                wireSend.contains("QRV JL1")
+                        && !wireSend.contains("PD1XYZ")
+                        && !wireSend.contains("JO22NC"), wireSend);
+        String wireCq = new String(FerriteLink.jl1CqPayload(
+                SendRouter.btPayloadText(SendRouter.Entry.CQ, null)),
+                UTF8);
+        check("bt cq wire is just CQ",
+                wireCq.endsWith("CQ") && !wireCq.contains("PD1XYZ")
+                        && !wireCq.contains("JO22NC"), wireCq);
+
+        // ---- effective identity + settings visibility
+        check("identity BT uses radio identity",
+                "19XX01".equals(SendRouter.effectiveIdentity(
+                        true, "PD1XYZ", "19XX01")));
+        check("identity BT unknown falls back to app callsign",
+                "PD1XYZ".equals(SendRouter.effectiveIdentity(
+                        true, "PD1XYZ", "")));
+        check("identity audio uses app callsign",
+                "PD1XYZ".equals(SendRouter.effectiveIdentity(
+                        false, "PD1XYZ", "19XX01")));
+        check("app identity settings audio only",
+                SendRouter.appIdentitySettingsVisible(false)
+                        && !SendRouter.appIdentitySettingsVisible(true));
+        check("radio identity panel BT only",
+                SendRouter.radioIdentityVisible(true)
+                        && !SendRouter.radioIdentityVisible(false));
+        // Routing against the radio identity: directed to the
+        // radio is for me, grouped under the sender, no Channel.
+        ChatRouting.Route toRadio = ChatRouting.route(
+                "PD1XYZ", "19XX01", false,
+                SendRouter.effectiveIdentity(true, "NOCALL", "19XX01"));
+        check("directed to radio identity is for me",
+                toRadio.forMe && !toRadio.alsoChannel
+                        && "PD1XYZ".equals(toRadio.chatKey),
+                toRadio.status);
+
+        // ---- STATUS extension: old firmware (no appended bytes)
+        FerriteLink.Jl1Status oldSt = FerriteLink.parseJl1Status(
+                jl1StatusPayload("19XX01", null, null, 0, false));
+        check("status old firmware identity unknown",
+                oldSt.status == 0 && !oldSt.identityKnown
+                        && oldSt.identity.isEmpty()
+                        && oldSt.describe().contains(
+                                "identity unknown")
+                        && oldSt.describe().contains("434.750 MHz"),
+                oldSt.describe());
+        // ---- STATUS extension: new firmware with position
+        FerriteLink.Jl1Status newSt = FerriteLink.parseJl1Status(
+                jl1StatusPayload("19XX01", "PD1XYZ", "JO22NC", 2, true));
+        check("status new firmware identity/grid/loc/pos",
+                newSt.identityKnown
+                        && "PD1XYZ".equals(newSt.identity)
+                        && "JO22NC".equals(newSt.grid)
+                        && newSt.locMode == 2 && newSt.hasPos
+                        && Math.abs(newSt.lat - 52.0907) < 1e-6
+                        && Math.abs(newSt.lon - 5.1214) < 1e-6
+                        && newSt.identityLine().contains("PD1XYZ")
+                        && newSt.identityLine().contains("JO22NC")
+                        && newSt.identityLine().contains("Grid+GPS"),
+                newSt.describe());
+        FerriteLink.Jl1Status noPos = FerriteLink.parseJl1Status(
+                jl1StatusPayload("", "19XX01", "", 0, false));
+        check("status new firmware no position",
+                noPos.identityKnown && !noPos.hasPos
+                        && noPos.locMode == 0
+                        && noPos.identityLine().contains("19XX01")
+                        && noPos.identityLine().contains(
+                                "send location Off"),
+                noPos.describe());
+        FerriteLink.Jl1Status noCall = FerriteLink.parseJl1Status(
+                jl1StatusPayload("", "", "", 1, false));
+        check("status radio without callsign",
+                noCall.identityKnown && noCall.identity.isEmpty()
+                        && noCall.identityLine().contains(
+                                "MENU 0 8 6 1"),
+                noCall.describe());
+        // Truncated extension degrades, base status survives.
+        byte[] trunc = jl1StatusPayload("19XX01", "PD1XYZ",
+                "JO22NC", 2, true);
+        FerriteLink.Jl1Status truncSt = FerriteLink.parseJl1Status(
+                java.util.Arrays.copyOf(trunc, trunc.length - 5));
+        check("status truncated extension graceful",
+                truncSt.status == 0 && !truncSt.identityKnown
+                        && truncSt.heard == 5, truncSt.describe());
+        check("loc mode names",
+                "Off".equals(FerriteLink.jl1LocModeName(0))
+                        && "Grid".equals(FerriteLink.jl1LocModeName(1))
+                        && "Grid+GPS".equals(
+                                FerriteLink.jl1LocModeName(2)));
+
+        // ---- ACK log parse carries the message id
+        FerriteLink.LogRecord ackRec = FerriteLink.parseLogRecord(
+                logRecordBytes(43, 9, 0, "19XX01",
+                        "ACK 19XX01 > PD1XYZ msg 7"), 0);
+        FerriteLink.Jl1Log ackLog = FerriteLink.parseJl1Log(ackRec);
+        check("ack log parse msg id",
+                ackLog.ack && ackLog.ackMsgId == 7
+                        && "19XX01".equals(ackLog.from)
+                        && "PD1XYZ".equals(ackLog.dst),
+                ackLog.text);
+
+        // ---- AckTracker matching / check state
+        AckTracker tracker = new AckTracker();
+        check("ack broadcast registers nothing",
+                tracker.register("*", "CQ", 1, 1000, null) == null);
+        AckTracker.Entry e1 = tracker.register(
+                "19XX01", "QRV", -1, 1000, "bubble1");
+        check("ack pending after register",
+                e1.state == AckTracker.State.PENDING);
+        tracker.setMsgId(e1, 7);
+        AckTracker.Result wrong = tracker.onAck("PD1ABC", 7, 2000);
+        check("ack from other station does not match",
+                !wrong.matched()
+                        && e1.state == AckTracker.State.PENDING);
+        AckTracker.Result hit = tracker.onAck("19XX01", 7, 3000);
+        check("ack dst+msg id matches, check state",
+                hit.matched() && !hit.duplicate
+                        && hit.entry == e1
+                        && e1.state == AckTracker.State.ACKED
+                        && e1.ackAt == 3000);
+        AckTracker.Result dup = tracker.onAck("19XX01", 7, 4000);
+        check("ack duplicate deduped",
+                dup.matched() && dup.duplicate
+                        && e1.ackAt == 3000);
+        // No id in ACK: oldest pending to that station wins.
+        AckTracker.Entry e2 = tracker.register(
+                "19XX01", "one", -1, 5000, null);
+        AckTracker.Entry e3 = tracker.register(
+                "19XX01", "two", -1, 6000, null);
+        AckTracker.Result noId = tracker.onAck("19XX01", -1, 7000);
+        check("ack without id matches oldest pending",
+                noId.matched() && noId.entry == e2
+                        && e3.state == AckTracker.State.PENDING);
+        // Unknown/old ACK: nothing recent, no match (console only).
+        AckTracker.Result stale = tracker.onAck("19XX01", -1,
+                6000 + AckTracker.MATCH_WINDOW_MS + 1);
+        check("ack for old message matches nothing",
+                !stale.matched()
+                        && e3.state == AckTracker.State.PENDING);
+        // Refusal/failure shows its reason, ACK cannot revive it.
+        tracker.fail(e3, "radio refused: decoder off");
+        check("ack failed state with reason",
+                e3.state == AckTracker.State.FAILED
+                        && e3.failReason.contains("decoder off"));
+        // Audio path by id alone.
+        AckTracker.Entry e4 = tracker.register(
+                "PD1ABC", "audio", 42, 8000, null);
+        check("ack by id (audio)",
+                tracker.onAckById(42, 9000).matched()
+                        && e4.state == AckTracker.State.ACKED);
+        AckTracker.Entry e5 = tracker.register(
+                "PD1ABC", "audio2", 43, 8000, null);
+        check("delivery failure by id (audio)",
+                tracker.failById(43, "no ACK") == e5
+                        && e5.state == AckTracker.State.FAILED);
+        check("queued msg id parse",
+                AckTracker.parseQueuedMsgId("queued · msg id 4660")
+                        == 4660
+                        && AckTracker.parseQueuedMsgId("queued") == -1
+                        && AckTracker.parseQueuedMsgId(null) == -1);
+
+        // ---- client keeps the STATUS answer (identity source)
+        java.util.List<FerriteLink.Frame> requests =
+                new java.util.ArrayList<>();
+        java.util.List<String> console = new java.util.ArrayList<>();
+        boolean[] ready = {false};
+        FerriteClient client = fakeRadio(FerriteLink.CAP_JL1,
+                requests, console, ready, null);
+        client.onTransportReady();
+        check("client status kept, old firmware identity unknown",
+                client.lastJl1Status() != null
+                        && !client.lastJl1Status().identityKnown
+                        && console.toString().contains(
+                                "identity unknown"),
+                console.toString());
+        check("console never says Ferrite",
+                !console.toString().contains("Ferrite"),
+                console.toString());
+    }
+
+    /**
+     * Hand-built ACK frame exactly as the Monkey Talkie firmware
+     * sends it (crates/ferrite-core jl1::ack): type ACK, flags 0,
+     * session copied, frame msgId 0, frag 0/1, src = identity the
+     * chat was addressed to, dst = chat sender, payload acked
+     * msgId u16 BE | bitmap u32 BE | SNR 0x80 | speed 255, CRC32.
+     * Built byte by byte here, not via the app encoder, so the
+     * fixture stays an independent witness of the wire format.
+     */
+    private static byte[] firmwareAckFrame(String src, String dst,
+                                           int session, int ackedId,
+                                           int bitmap) {
+        byte[] s = src.getBytes(UTF8);
+        byte[] d = dst.getBytes(UTF8);
+        int n = 11 + s.length + 1 + d.length + 2 + 8;
+        byte[] b = new byte[n + 4];
+        b[0] = 0x4a; b[1] = 0x4c; b[2] = 0x16; b[3] = 0;
+        b[4] = (byte) (session >> 8); b[5] = (byte) session;
+        b[6] = 0; b[7] = 0; b[8] = 0; b[9] = 1;
+        b[10] = (byte) s.length;
+        System.arraycopy(s, 0, b, 11, s.length);
+        int at = 11 + s.length;
+        b[at] = (byte) d.length; at++;
+        System.arraycopy(d, 0, b, at, d.length); at += d.length;
+        b[at] = 0; b[at + 1] = 8; at += 2;
+        b[at] = (byte) (ackedId >> 8); b[at + 1] = (byte) ackedId;
+        b[at + 2] = (byte) (bitmap >>> 24);
+        b[at + 3] = (byte) (bitmap >>> 16);
+        b[at + 4] = (byte) (bitmap >>> 8);
+        b[at + 5] = (byte) bitmap;
+        b[at + 6] = (byte) 0x80; b[at + 7] = (byte) 255; at += 8;
+        long crc = Jl1Protocol.crc32(Arrays.copyOf(b, at));
+        b[at] = (byte) (crc >>> 24); b[at + 1] = (byte) (crc >>> 16);
+        b[at + 2] = (byte) (crc >>> 8); b[at + 3] = (byte) crc;
+        return b;
+    }
+
+    /** Feed PCM through the stream decoder in 100 ms chunks. */
+    private static List<Jl1Modem.Result> streamDecode(float[] pcm) {
+        final List<Jl1Modem.Result> packets =
+                new ArrayList<Jl1Modem.Result>();
+        Jl1Modem.StreamDecoder decoder =
+                new Jl1Modem.StreamDecoder(
+                        new Jl1Modem.StreamDecoder.Listener() {
+            @Override public void onPacket(Jl1Modem.Result result) {
+                packets.add(result);
+            }
+        });
+        for (int off = 0; off < pcm.length; off += 1200) {
+            decoder.push(Arrays.copyOfRange(pcm, off,
+                    Math.min(pcm.length, off + 1200)));
+        }
+        return packets;
+    }
+
+    private static float[] embed(float[] packet, int lead, int tail,
+                                 int clipSamples) {
+        float[] stream = new float[lead + packet.length + tail];
+        System.arraycopy(packet, 0, stream, lead, packet.length);
+        for (int i = 0; i < clipSamples && lead + i < stream.length; i++) {
+            stream[lead + i] = 0; // squelch/turnaround eats the start
+        }
+        return stream;
+    }
+
+    /**
+     * Audio-mode ACK + VOX (field report 2026-12-24): a received
+     * ACK was not decoded/translated while chat arrived fine.
+     * Clean loopback always worked; the failure is the clipped
+     * start of an automatic ACK (radio turnaround) plus silent
+     * matching. These tests pin the fixture, the clipped-preamble
+     * recovery, the late-ACK check and the VOX settings.
+     */
+    private static void audioAckVoxTests() {
+        System.out.println("\n== Audio ACK + VOX PTT ==");
+
+        // Fixture decodes and matches end to end at every speed:
+        // PCM -> stream decoder -> session -> AckTracker check.
+        for (int speed = 0; speed < 3; speed++) {
+            RecordingEvents events = new RecordingEvents();
+            final List<byte[]> tx = new ArrayList<byte[]>();
+            Jl1Protocol.Session session = new Jl1Protocol.Session(
+                    "PD1XYZ",
+                    new Jl1Protocol.Session.Transmit() {
+                        @Override public void send(byte[] frame, int type,
+                                                   String dst, int msgId) {
+                            tx.add(frame);
+                        }
+                    }, events);
+            int msgId = session.sendChat("hello peer", "19XX01");
+            AckTracker tracker = new AckTracker();
+            AckTracker.Entry entry = tracker.register(
+                    "19XX01", "hello peer", msgId, 1000, "bubble");
+            byte[] ack = firmwareAckFrame("19XX01", "PD1XYZ", 0, msgId, 1);
+            float[] pcm = Jl1Modem.modulate(ack, speed);
+            List<Jl1Modem.Result> packets =
+                    streamDecode(embed(pcm, 12000, 24000, 0));
+            boolean bytesOk = packets.size() == 1
+                    && Arrays.equals(packets.get(0).bytes, ack);
+            if (bytesOk) session.receive(packets.get(0).bytes, null);
+            AckTracker.Result r = tracker.onAck("19XX01", msgId, 2000);
+            check("firmware ACK fixture PCM decode+match speed " + speed,
+                    bytesOk && events.acks.size() == 1
+                            && events.deliveries.size() == 1
+                            && events.deliveries.get(0).confirmed
+                            && r.matched()
+                            && entry.state == AckTracker.State.ACKED,
+                    events.acks.toString());
+        }
+
+        // Clipped start (turnaround/squelch): 50 and 60 ms of the
+        // packet gone — guard + first preamble symbol — must still
+        // decode via the second-preamble template fallback. Before
+        // the fallback anything past ~40 ms was lost.
+        byte[] ackFrame = firmwareAckFrame("19XX01", "PD1XYZ", 0, 1234, 1);
+        for (int clipMs : new int[]{50, 60}) {
+            float[] pcm = Jl1Modem.modulate(ackFrame, 1);
+            List<Jl1Modem.Result> packets = streamDecode(
+                    embed(pcm, 6000, 24000, clipMs * 12));
+            check("ACK with " + clipMs + " ms clipped start decodes",
+                    packets.size() == 1
+                            && Arrays.equals(packets.get(0).bytes,
+                                    ackFrame),
+                    packets.size() + " packet(s)");
+        }
+
+        // App-sent ACK keeps the firmware/web format the other side
+        // decodes: type ACK, src/dst swapped, session copied,
+        // payload acked id + bitmap + SNR/speed bytes.
+        RecordingEvents peerEvents = new RecordingEvents();
+        final List<byte[]> peerTx = new ArrayList<byte[]>();
+        Jl1Protocol.Session peer = new Jl1Protocol.Session("19XX01",
+                new Jl1Protocol.Session.Transmit() {
+                    @Override public void send(byte[] frame, int type,
+                                               String dst, int msgId) {
+                        peerTx.add(frame);
+                    }
+                }, peerEvents);
+        Jl1Protocol.Frame chat = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "19XX01",
+                "hi".getBytes(UTF8));
+        chat.msgId = 77;
+        chat.sessionId = 0x1234;
+        chat.flags = Jl1Protocol.FLAG_ACK_REQUESTED;
+        peer.receive(Jl1Protocol.encodeFrame(chat), null);
+        Jl1Protocol.Frame sentAck = peerTx.size() == 1
+                ? Jl1Protocol.decodeFrame(peerTx.get(0)) : null;
+        Jl1Protocol.AckPayload sentPayload = sentAck == null ? null
+                : Jl1Protocol.decodeAckPayload(sentAck.payload);
+        check("app-sent ACK format matches firmware/web",
+                sentAck != null
+                        && sentAck.type == Jl1Protocol.TYPE_ACK
+                        && "19XX01".equals(sentAck.src)
+                        && "PD1XYZ".equals(sentAck.dst)
+                        && sentAck.sessionId == 0x1234
+                        && sentPayload != null
+                        && sentPayload.msgId == 77
+                        && sentPayload.bitmap == 1
+                        && sentPayload.snrDb == null
+                        && sentPayload.suggestedSpeed == 255);
+
+        // Late ACK revives a failed bubble (manual PTT burned the
+        // retry budget before the peer answered).
+        AckTracker late = new AckTracker();
+        AckTracker.Entry lateEntry = late.register(
+                "19XX01", "late", 9, 1000, null);
+        late.fail(lateEntry, "no ACK received");
+        AckTracker.Result lateHit = late.onAck("19XX01", 9, 5000);
+        check("late ACK revives failed entry",
+                lateHit.matched()
+                        && lateEntry.state == AckTracker.State.ACKED
+                        && lateEntry.failReason.isEmpty());
+        AckTracker.Entry lateEntry2 = late.register(
+                "19XX01", "late2", 10, 1000, null);
+        late.failById(10, "no ACK");
+        check("late ACK by id revives failed entry",
+                late.onAckById(10, 6000).matched()
+                        && lateEntry2.state == AckTracker.State.ACKED);
+
+        // ACK timer runs from the real transmission: queue at t=0,
+        // operator keys PTT and plays at t=20 s, no retry may fire
+        // before t=29 s; after that the retry does fire.
+        final long[] now = {0};
+        final List<byte[]> timerTx = new ArrayList<byte[]>();
+        Jl1Protocol.Session timer = new Jl1Protocol.Session("PD1XYZ",
+                new Jl1Protocol.Session.Transmit() {
+                    @Override public void send(byte[] frame, int type,
+                                               String dst, int msgId) {
+                        timerTx.add(frame);
+                    }
+                }, new RecordingEvents());
+        timer.setClock(new Jl1Protocol.Session.Clock() {
+            @Override public long nowMs() { return now[0]; }
+        });
+        int timerId = timer.sendChat("timer test", "19XX01");
+        now[0] = 20000;
+        timer.noteTransmitted(timerId);
+        now[0] = 28000;
+        timer.tick();
+        check("no retry while ACK timer runs from TX",
+                timerTx.size() == 1, timerTx.size() + " frame(s)");
+        now[0] = 30000;
+        timer.tick();
+        check("retry fires after ACK timeout from TX",
+                timerTx.size() == 2, timerTx.size() + " frame(s)");
+
+        // VOX settings: Manual is the default, delay clamps to
+        // 0..1000 with a 300 ms default, ordinals round-trip for
+        // persistence, VOX never applies in Bluetooth mode.
+        check("ptt default manual, vox default delay",
+                PttSettings.Mode.fromOrdinal(0) == PttSettings.Mode.MANUAL
+                        && PttSettings.DEFAULT_DELAY_MS == 300);
+        check("ptt ordinal persistence round-trip",
+                PttSettings.Mode.fromOrdinal(
+                        PttSettings.Mode.VOX.ordinal())
+                        == PttSettings.Mode.VOX
+                        && PttSettings.Mode.fromOrdinal(99)
+                        == PttSettings.Mode.MANUAL
+                        && PttSettings.Mode.fromOrdinal(-1)
+                        == PttSettings.Mode.MANUAL);
+        check("vox delay clamp",
+                PttSettings.clampDelayMs(-50) == 0
+                        && PttSettings.clampDelayMs(300) == 300
+                        && PttSettings.clampDelayMs(5000) == 1000);
+        check("vox only in audio mode",
+                PttSettings.autoTransmit(PttSettings.Mode.VOX, false)
+                        && !PttSettings.autoTransmit(
+                                PttSettings.Mode.VOX, true)
+                        && !PttSettings.autoTransmit(
+                                PttSettings.Mode.MANUAL, false));
+        float[] lead = PttSettings.leadInSamples(300,
+                Jl1Modem.SAMPLE_RATE);
+        double leadEnergy = 0;
+        for (float v : lead) leadEnergy += (double) v * v;
+        check("vox lead-in tone length and energy",
+                lead.length == 3600 && leadEnergy > 100,
+                lead.length + " samples");
+        check("vox zero delay is empty lead-in",
+                PttSettings.leadInSamples(0, Jl1Modem.SAMPLE_RATE)
+                        .length == 0);
+        // A VOX transmission (lead-in tone + packet) still decodes
+        // at the peer: the tone must not break sync.
+        float[] voxPcm = PttSettings.withLeadIn(
+                Jl1Modem.modulate(ackFrame, 1), 300,
+                Jl1Modem.SAMPLE_RATE);
+        List<Jl1Modem.Result> voxPackets =
+                streamDecode(embed(voxPcm, 6000, 24000, 0));
+        check("vox lead-in + ACK packet decodes at peer",
+                voxPackets.size() == 1
+                        && Arrays.equals(voxPackets.get(0).bytes,
+                                ackFrame),
+                voxPackets.size() + " packet(s)");
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -1689,6 +3343,18 @@ public class Jl1Test {
         ferritePinRetryTests();
         chatRoutingTests();
         jl1LogParseRobustTests();
+        gattWriteQueueTests();
+        ferriteBadFrameRetryTests();
+        ferriteJl1BinaryTests();
+        ferriteHelloTimeoutRetryTests();
+        sendRouterTests();
+        beaconTests();
+        dedupeTests();
+        messageDisplayTests();
+        stationTapTests();
+        keyboardInsetsTests();
+        identityAckTests();
+        audioAckVoxTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

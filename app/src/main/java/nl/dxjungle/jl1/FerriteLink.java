@@ -71,6 +71,13 @@ public final class FerriteLink {
     public static final int DATA_WRITE = 0x62;
     public static final int CLOCK = 0x63;
     public static final int SSB_WRITE = 0x64;
+    /**
+     * Binary JL1 request (Monkey Talkie JL1 Edition): send/CQ/quick/
+     * status without terminal commands — production firmware has no
+     * LINE_CMDS (bench-only), so this is the sending path. Answer is
+     * 0xE5 with a status byte first, like every answer.
+     */
+    public static final int JL1 = 0x65;
 
     // Status bytes (first payload byte of every answer).
     public static final int STATUS_OK = 0;
@@ -88,6 +95,8 @@ public final class FerriteLink {
     public static final int CAP_LZ = 1;
     public static final int CAP_AUDIO = 2;
     public static final int CAP_LINE_CMDS = 4;
+    /** HELLO caps bit: binary JL1 request (type 0x65) supported. */
+    public static final int CAP_JL1 = 8;
 
     // SUBSCRIBE mask bits.
     public static final int SUB_HEARD = 1;
@@ -131,6 +140,7 @@ public final class FerriteLink {
             case AUDIO: case AUDIO_DATA: case AUDIO_RAW:
             case MSG_DELETE: case MSG_READ: case STOCK_RESTORE:
             case DATA_READ: case DATA_WRITE: case CLOCK: case SSB_WRITE:
+            case JL1:
                 return true;
             default:
                 return false;
@@ -392,6 +402,260 @@ public final class FerriteLink {
                 (byte) most};
     }
 
+    // ------------------------------------------------- binary JL1 (0x65)
+
+    // JL1 request sub-ops (first payload byte). Fixed wire spec shared
+    // with the Monkey Talkie firmware; do not renumber.
+    public static final int JL1_STATUS = 0;
+    public static final int JL1_SEND = 1;
+    public static final int JL1_CQ = 2;
+    public static final int JL1_QUICK = 3;
+
+    /** JL1 status request payload: sub-op only, no more bytes. */
+    public static byte[] jl1StatusPayload() {
+        return new byte[]{(byte) JL1_STATUS};
+    }
+
+    /**
+     * JL1 directed-send payload:
+     * [1][dst_len u8][dst][text_len u8][text], UTF-8.
+     */
+    public static byte[] jl1SendPayload(String dst, String text) {
+        byte[] d = utf8(dst, "destination");
+        byte[] t = utf8(text, "text");
+        if (d.length == 0) {
+            throw new IllegalArgumentException("destination is empty");
+        }
+        byte[] p = new byte[3 + d.length + t.length];
+        p[0] = (byte) JL1_SEND;
+        p[1] = (byte) d.length;
+        System.arraycopy(d, 0, p, 2, d.length);
+        p[2 + d.length] = (byte) t.length;
+        System.arraycopy(t, 0, p, 3 + d.length, t.length);
+        return checkedJl1(p);
+    }
+
+    /** JL1 CQ broadcast payload: [2][text_len u8][text], UTF-8. */
+    public static byte[] jl1CqPayload(String text) {
+        byte[] t = utf8(text, "text");
+        byte[] p = new byte[2 + t.length];
+        p[0] = (byte) JL1_CQ;
+        p[1] = (byte) t.length;
+        System.arraycopy(t, 0, p, 2, t.length);
+        return checkedJl1(p);
+    }
+
+    /** JL1 Quick Send payload: [3][index u8, 1-16]. */
+    public static byte[] jl1QuickPayload(int index) {
+        if (index < 1 || index > 16) {
+            throw new IllegalArgumentException(
+                    "Quick Send index must be 1-16: " + index);
+        }
+        return new byte[]{(byte) JL1_QUICK, (byte) index};
+    }
+
+    private static byte[] utf8(String s, String what) {
+        byte[] b = (s == null ? "" : s).getBytes(StandardCharsets.UTF_8);
+        if (b.length > 255) {
+            throw new IllegalArgumentException(what + " too long");
+        }
+        return b;
+    }
+
+    private static byte[] checkedJl1(byte[] payload) {
+        if (payload.length > MAX_PAYLOAD) {
+            throw new IllegalArgumentException("JL1 payload too long: "
+                    + payload.length + " (max " + MAX_PAYLOAD + ")");
+        }
+        return payload;
+    }
+
+    /** JL1 send/CQ/quick answer: [0][msg_id u16 LE] or [4][reason]. */
+    public static final class Jl1Answer {
+        public int status = -1;
+        /** Queued message id on success; -1 when not carried. */
+        public int msgId = -1;
+        /** Refusal reason (UTF-8) when the radio sent one. */
+        public String reason = "";
+    }
+
+    public static Jl1Answer parseJl1Answer(byte[] payload) {
+        Jl1Answer a = new Jl1Answer();
+        if (payload.length == 0) return a;
+        a.status = payload[0] & 0xFF;
+        if (a.status == STATUS_OK) {
+            if (payload.length >= 3) a.msgId = u16(payload, 1);
+        } else if (payload.length > 1) {
+            a.reason = new String(payload, 1, payload.length - 1,
+                    StandardCharsets.UTF_8).trim();
+        }
+        return a;
+    }
+
+    // JL1 decoder states in the status answer.
+    public static final int JL1_STATE_OFF = 0;
+    public static final int JL1_STATE_DECODER_ON = 1;
+    public static final int JL1_STATE_TOOL_OPEN = 2;
+
+    public static String jl1StateName(int state) {
+        switch (state) {
+            case JL1_STATE_OFF: return "off";
+            case JL1_STATE_DECODER_ON: return "decoder on";
+            case JL1_STATE_TOOL_OPEN: return "tool open";
+            default: return "state " + state;
+        }
+    }
+
+    /** Send-location mode name (MENU 0 4 7 7): 0/1/2, else raw. */
+    public static String jl1LocModeName(int mode) {
+        switch (mode) {
+            case 0: return "Off";
+            case 1: return "Grid";
+            case 2: return "Grid+GPS";
+            default: return "mode " + mode;
+        }
+    }
+
+    /**
+     * JL1 status answer: [0][state u8][freq 10 Hz units u32 LE]
+     * [heard u16 LE][last_len u8][last bytes UTF-8], then — identity
+     * in the radio (v0.2.15) — optionally appended:
+     * [identity_len u8][identity][grid_len u8][grid]
+     * [loc_mode u8 0/1/2][has_pos u8][lat i32 LE deg*1e7]
+     * [lon i32 LE deg*1e7, only when has_pos]. Older firmware ends
+     * after {@code last}: identityKnown stays false and the app
+     * shows "identity unknown — update radio firmware" instead of
+     * guessing. A truncated extension is ignored the same way;
+     * the base status is never thrown away over it.
+     */
+    public static final class Jl1Status {
+        public int status = -1;
+        public int state;
+        /** Frequency in 10 Hz units, as the firmware stores it. */
+        public long freq10Hz;
+        public int heard;
+        /** Last heard JL1 text/identity, as the radio reports it. */
+        public String last = "";
+        /** Refusal reason when status is not ok. */
+        public String reason = "";
+        /** True when the identity extension was present and whole. */
+        public boolean identityKnown;
+        /** Radio identity (station callsign), "" when not set. */
+        public String identity = "";
+        /** Radio grid (fixed position / GPS), "" when unknown. */
+        public String grid = "";
+        /** Send location (MENU 0 4 7 7): 0 Off, 1 Grid, 2 Grid+GPS. */
+        public int locMode = -1;
+        public boolean hasPos;
+        public double lat;
+        public double lon;
+
+        public double freqMHz() { return freq10Hz * 10.0 / 1_000_000.0; }
+
+        /** One console line, e.g. for the Monkey Talkie panel. */
+        public String describe() {
+            if (status != STATUS_OK) {
+                return "JL1 status: " + statusName(status)
+                        + (reason.isEmpty() ? "" : " — " + reason);
+            }
+            StringBuilder sb = new StringBuilder("JL1 binary: ")
+                    .append(jl1StateName(state));
+            if (freq10Hz > 0) {
+                sb.append(" · ").append(String.format(
+                        java.util.Locale.US, "%.3f MHz", freqMHz()));
+            }
+            sb.append(" · heard ").append(heard);
+            if (!last.isEmpty()) sb.append(" · last: ").append(last);
+            sb.append(" · ").append(identityLine());
+            return sb.toString();
+        }
+
+        /**
+         * The radio identity in one line for Settings/header:
+         * "radio PD1XYZ · grid JO22NC · send location Grid", or
+         * the graceful old-firmware / no-callsign wording.
+         */
+        public String identityLine() {
+            if (!identityKnown) {
+                return "identity unknown — update radio firmware";
+            }
+            StringBuilder sb = new StringBuilder("radio ");
+            sb.append(identity.isEmpty()
+                    ? "(no callsign set — MENU 0 8 6 1)" : identity);
+            if (!grid.isEmpty()) sb.append(" · grid ").append(grid);
+            if (locMode >= 0) {
+                sb.append(" · send location ")
+                        .append(jl1LocModeName(locMode));
+            }
+            return sb.toString();
+        }
+    }
+
+    public static Jl1Status parseJl1Status(byte[] payload) {
+        Jl1Status s = new Jl1Status();
+        if (payload.length == 0) return s;
+        s.status = payload[0] & 0xFF;
+        if (s.status != STATUS_OK) {
+            if (payload.length > 1) {
+                s.reason = new String(payload, 1, payload.length - 1,
+                        StandardCharsets.UTF_8).trim();
+            }
+            return s;
+        }
+        if (payload.length < 9) {
+            // Truncated success: treat as malformed, never guess.
+            s.status = STATUS_BAD_FRAME;
+            s.reason = "short JL1 status answer";
+            return s;
+        }
+        s.state = payload[1] & 0xFF;
+        s.freq10Hz = u32(payload, 2);
+        s.heard = u16(payload, 6);
+        int lastLen = payload[8] & 0xFF;
+        int take = Math.min(lastLen, payload.length - 9);
+        s.last = new String(payload, 9, take, StandardCharsets.UTF_8);
+        // Identity extension (optional, appended after last). Any
+        // shortfall leaves identityKnown false — old firmware and
+        // truncated answers degrade to "identity unknown".
+        int i = 9 + lastLen;
+        if (take == lastLen && i < payload.length) {
+            int idLen = payload[i++] & 0xFF;
+            if (i + idLen < payload.length) {
+                String identity = new String(payload, i, idLen,
+                        StandardCharsets.UTF_8).trim();
+                i += idLen;
+                int gridLen = payload[i++] & 0xFF;
+                if (i + gridLen + 2 <= payload.length) {
+                    String grid = new String(payload, i, gridLen,
+                            StandardCharsets.UTF_8).trim();
+                    i += gridLen;
+                    int locMode = payload[i++] & 0xFF;
+                    int hasPos = payload[i++] & 0xFF;
+                    boolean posOk = true;
+                    double lat = 0, lon = 0;
+                    if (hasPos != 0) {
+                        if (i + 8 <= payload.length) {
+                            lat = i32(payload, i) / 1e7;
+                            lon = i32(payload, i + 4) / 1e7;
+                        } else {
+                            posOk = false;
+                        }
+                    }
+                    if (posOk) {
+                        s.identityKnown = true;
+                        s.identity = identity;
+                        s.grid = grid;
+                        s.locMode = locMode;
+                        s.hasPos = hasPos != 0;
+                        s.lat = lat;
+                        s.lon = lon;
+                    }
+                }
+            }
+        }
+        return s;
+    }
+
     // ------------------------------------------------------------ answers
 
     public static final class Hello {
@@ -404,6 +668,8 @@ public final class FerriteLink {
         public int caps;
 
         public boolean hasLineCmds() { return (caps & CAP_LINE_CMDS) != 0; }
+        /** Binary JL1 send/CQ/quick/status (type 0x65) supported. */
+        public boolean hasJl1() { return (caps & CAP_JL1) != 0; }
     }
 
     /**
@@ -598,6 +864,8 @@ public final class FerriteLink {
         public boolean broadcast = true;
         public String text = "";
         public boolean ack;
+        /** ACKed message id ("ACK SRC > DST msg N"); -1 if absent. */
+        public int ackMsgId = -1;
     }
 
     public static Jl1Log parseJl1Log(LogRecord r) {
@@ -620,6 +888,17 @@ public final class FerriteLink {
                 if (j.from.isEmpty()) j.from = route[0];
                 j.dst = route[1];
                 j.broadcast = false;
+            }
+            // Trailing "msg N": the id the ACK confirms, used to
+            // put the green check on exactly that sent bubble.
+            int msgAt = text.lastIndexOf(" msg ");
+            if (msgAt >= 0) {
+                try {
+                    j.ackMsgId = Integer.parseInt(
+                            text.substring(msgAt + 5).trim());
+                } catch (NumberFormatException ignored) {
+                    j.ackMsgId = -1;
+                }
             }
             return j;
         }

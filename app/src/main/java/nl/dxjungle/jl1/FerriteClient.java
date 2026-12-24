@@ -15,9 +15,11 @@ import java.util.Set;
  *
  * One request is outstanding at a time (the Bluetooth module is slow,
  * ~280 B/s at its resting rate); EVENT pushes arrive between answers.
- * Sending JL1 uses the proposed terminal command documented in
- * docs/BT-COMPANION.md — current firmware does not have it yet, so a
- * refusal is reported honestly instead of faked as success.
+ * Sending JL1 uses the binary JL1 request (type 0x65, HELLO caps
+ * bit 8, docs/BT-COMPANION.md): production firmware has no terminal
+ * commands (LINE_CMDS is bench-only), so chat/CQ/Quick Send never go
+ * through CMD. Firmware without the JL1 cap still receives; sending
+ * then asks for a firmware update instead of faking success.
  */
 public class FerriteClient {
     public interface Transport {
@@ -42,6 +44,13 @@ public class FerriteClient {
         void onJl1Log(FerriteLink.LogRecord record,
                       FerriteLink.Jl1Log jl1, boolean live);
         void onOtherLog(FerriteLink.LogRecord record);
+        /**
+         * A JL1 STATUS answer (auto-requested once per session,
+         * and on the Settings status button): decoder state,
+         * frequency and — new firmware — the radio identity,
+         * grid and send-location mode, read-only in the UI.
+         */
+        default void onJl1Status(FerriteLink.Jl1Status status) { }
     }
 
     public interface CommandCallback {
@@ -50,6 +59,22 @@ public class FerriteClient {
     }
 
     private static final long REQUEST_TIMEOUT_MS = 8000;
+    // A bad-frame answer (type 0x80, seq 0) means the radio received
+    // bytes it could not parse — the BLE write garbled the frame
+    // (field bug 2026-12-24). HELLO is retried a bounded number of
+    // times on that answer instead of sitting out the full timeout;
+    // the write queue pacing (GattWriteQueue) is the real fix, this
+    // is the safety net while the module settles after connect.
+    private static final int MAX_HELLO_ATTEMPTS = 4;
+    /**
+     * Shown when the radio firmware predates binary JL1 (no caps
+     * bit 8): receiving/subscribe keep working, sending does not.
+     */
+    public static final String UPDATE_FIRMWARE_MSG =
+            "Update Monkey Talkie firmware to send via Bluetooth "
+                    + "(this firmware has no binary JL1 support; "
+                    + "receiving still works)";
+    private static final long HELLO_RETRY_MS = 400;
     private static final long SUBSCRIBE_RENEW_MS = 8000; // events stop after 10 s quiet
     private static final long LOG_POLL_MS = 15000;
 
@@ -80,6 +105,8 @@ public class FerriteClient {
     // messages were visible on the radio but never in the app).
     private long lastDeliveredSeq = -1;
     private int generation; // invalidates timers after disconnect
+    private boolean jl1StatusShown; // one auto status line per session
+    private FerriteLink.Jl1Status lastJl1Status; // identity etc.
 
     private static final class Request {
         int type;
@@ -88,6 +115,10 @@ public class FerriteClient {
         final StringBuilder cmdText = new StringBuilder();
         int seq;
         int moreRounds;
+        int attempts; // HELLO sends so far (bad-frame retries)
+        int attemptToken; // invalidates the timeout of a past attempt
+        int badFrames; // bad-frame answers seen while waiting
+        int jl1SubOp = -1; // JL1 request sub-op, when type is JL1
 
         Request(int type, byte[] payload, CommandCallback callback) {
             this.type = type;
@@ -125,6 +156,10 @@ public class FerriteClient {
     public long lastDeliveredSeq() { return lastDeliveredSeq; }
 
     public boolean isReady() { return ready; }
+    /** Newest JL1 STATUS answer this session, or null. */
+    public FerriteLink.Jl1Status lastJl1Status() {
+        return lastJl1Status;
+    }
     public boolean isAuthNeeded() { return authNeeded; }
     public FerriteLink.Hello hello() { return hello; }
 
@@ -139,8 +174,10 @@ public class FerriteClient {
         seenLogSeq.clear();
         queue.clear();
         outstanding = null;
+        jl1StatusShown = false;
+        lastJl1Status = null;
         generation++;
-        listener.onConsole("Ferrite link: sending HELLO…");
+        listener.onConsole("Monkey Talkie: sending HELLO…");
         enqueue(new Request(FerriteLink.HELLO,
                 FerriteLink.helloPayload("JL1 Chat"), null));
     }
@@ -148,6 +185,7 @@ public class FerriteClient {
     public void onTransportDown() {
         connected = false;
         ready = false;
+        lastJl1Status = null;
         authNeeded = false;
         generation++;
         queue.clear();
@@ -172,16 +210,103 @@ public class FerriteClient {
             if (callback != null) callback.onDone(-1, "Not connected");
             return;
         }
-        if (hello != null && !hello.hasLineCmds()) {
-            if (callback != null) {
+        String trimmed = line == null ? "" : line.trim();
+        boolean jl1Line = trimmed.equalsIgnoreCase("jl1")
+                || trimmed.toLowerCase(java.util.Locale.US)
+                        .startsWith("jl1 ");
+        if (jl1Line && hello != null && hello.hasJl1()) {
+            // Binary path: "jl1 status" runs the status sub-op;
+            // send/cq/quick live in Chats / Quick Send now.
+            if (trimmed.equalsIgnoreCase("jl1 status")) {
+                jl1Status(callback);
+            } else if (callback != null) {
                 callback.onDone(FerriteLink.STATUS_REFUSED,
-                        "This firmware build has no terminal commands "
-                                + "(LINE_CMDS cap missing)");
+                        "JL1 sending is binary now (no terminal "
+                                + "command): use Chats for a message/CQ "
+                                + "and Quick Send for templates, or type "
+                                + "\"jl1 status\" here");
             }
             return;
         }
+        if (hello != null && !hello.hasLineCmds()) {
+            if (callback != null) {
+                callback.onDone(FerriteLink.STATUS_REFUSED, jl1Line
+                        ? UPDATE_FIRMWARE_MSG
+                                + " — JL1 sending is a binary request, "
+                                + "not a terminal command"
+                        : "This firmware build has no terminal commands "
+                                + "(LINE_CMDS is bench-only; JL1 sending "
+                                + "uses the binary JL1 request from "
+                                + "Chats / Quick Send)");
+            }
+            return;
+        }
+        // Bench build with LINE_CMDS: terminal stays fully working,
+        // including a bench jl1 command when the binary cap is absent.
         enqueue(new Request(FerriteLink.CMD,
                 FerriteLink.cmdPayload(line), callback));
+    }
+
+    /** True when the connected radio supports binary JL1 sending. */
+    public boolean hasJl1() {
+        return hello != null && hello.hasJl1();
+    }
+
+    /** Directed JL1 message via the radio (binary sub-op 1). */
+    public void jl1Send(String dst, String text,
+                        CommandCallback callback) {
+        jl1Request(FerriteLink.JL1_SEND,
+                () -> FerriteLink.jl1SendPayload(dst, text), callback);
+    }
+
+    /** JL1 CQ broadcast via the radio (binary sub-op 2). */
+    public void jl1Cq(String text, CommandCallback callback) {
+        jl1Request(FerriteLink.JL1_CQ,
+                () -> FerriteLink.jl1CqPayload(text), callback);
+    }
+
+    /** JL1 Quick Send template 1-16 via the radio (sub-op 3). */
+    public void jl1Quick(int index, CommandCallback callback) {
+        jl1Request(FerriteLink.JL1_QUICK,
+                () -> FerriteLink.jl1QuickPayload(index), callback);
+    }
+
+    /** JL1 decoder status via the radio (binary sub-op 0). */
+    public void jl1Status(CommandCallback callback) {
+        jl1Request(FerriteLink.JL1_STATUS,
+                FerriteLink::jl1StatusPayload, callback);
+    }
+
+    private interface PayloadFactory { byte[] build(); }
+
+    private void jl1Request(int subOp, PayloadFactory factory,
+                            CommandCallback callback) {
+        if (!connected) {
+            if (callback != null) callback.onDone(-1, "Not connected");
+            return;
+        }
+        if (!hasJl1()) {
+            // Old firmware: no binary JL1 cap. Receiving/subscribe
+            // are unaffected; only sending needs the update.
+            if (callback != null) {
+                callback.onDone(FerriteLink.STATUS_REFUSED,
+                        UPDATE_FIRMWARE_MSG);
+            }
+            return;
+        }
+        byte[] payload;
+        try {
+            payload = factory.build();
+        } catch (IllegalArgumentException e) {
+            if (callback != null) {
+                callback.onDone(FerriteLink.STATUS_BAD_ARG,
+                        e.getMessage());
+            }
+            return;
+        }
+        Request request = new Request(FerriteLink.JL1, payload, callback);
+        request.jl1SubOp = subOp;
+        enqueue(request);
     }
 
     // ------------------------------------------------------------ plumbing
@@ -207,6 +332,8 @@ public class FerriteClient {
     }
 
     private void send(Request request) {
+        request.attempts++;
+        final int token = ++request.attemptToken;
         request.seq = nextSeq;
         nextSeq = (nextSeq + 1) & 0xFF;
         if (nextSeq == 0) nextSeq = 1;
@@ -215,10 +342,44 @@ public class FerriteClient {
         final int gen = generation;
         final Request sent = request;
         timer.after(REQUEST_TIMEOUT_MS, () -> {
-            if (gen != generation || outstanding != sent) return;
-            listener.onConsole("Ferrite link: no answer to type 0x"
-                    + Integer.toHexString(sent.type) + " (timeout)");
-            finish(sent, -1, "No answer from the radio (timeout)");
+            if (gen != generation || outstanding != sent
+                    || sent.attemptToken != token) return;
+            if (sent.type == FerriteLink.HELLO
+                    && sent.attempts < MAX_HELLO_ATTEMPTS) {
+                // Field bug 2026-12-24: a second connect's HELLO got
+                // no answer at all (module still settling). Retry
+                // the same request, bounded — the queue and any
+                // session state stay untouched, so a late answer to
+                // this attempt (old seq) is ignored as a duplicate
+                // and no second session/subscription can start.
+                listener.onConsole("Monkey Talkie link: no answer to HELLO "
+                        + "(timeout) — retrying HELLO (attempt "
+                        + (sent.attempts + 1) + "/" + MAX_HELLO_ATTEMPTS
+                        + ")…");
+                send(sent);
+                return;
+            }
+            listener.onConsole("Monkey Talkie link: no answer to type 0x"
+                    + Integer.toHexString(sent.type) + " (timeout)"
+                    + (sent.type == FerriteLink.HELLO
+                            ? " after " + MAX_HELLO_ATTEMPTS
+                                    + " HELLO attempts — disconnect/"
+                                    + "reconnect, keep the phone close "
+                                    + "to the radio"
+                            : "")
+                    + (sent.badFrames > 0
+                            ? " — radio answered bad-frame "
+                                    + sent.badFrames
+                                    + "x, BLE writes are garbling frames"
+                            : ""));
+            finish(sent, -1, sent.badFrames > 0
+                    ? "Radio could not parse the frame (bad-frame) — "
+                            + "Bluetooth write problem, try reconnecting"
+                    : sent.type == FerriteLink.HELLO
+                            ? "No answer to HELLO after "
+                                    + MAX_HELLO_ATTEMPTS + " attempts "
+                                    + "(timeout) — try reconnecting"
+                            : "No answer from the radio (timeout)");
         });
     }
 
@@ -239,7 +400,7 @@ public class FerriteClient {
                 // Known push we did not subscribe to (STATE, HEARD,
                 // UI, ...): normal radio traffic, ignore quietly.
             } else {
-                listener.onConsole("debug: Ferrite EVENT "
+                listener.onConsole("debug: radio EVENT "
                         + (frame.payload.length > 0
                                 ? FerriteLink.eventKindName(
                                         frame.payload[0] & 0xFF)
@@ -254,6 +415,12 @@ public class FerriteClient {
             // them over Bluetooth; ignore without console noise.
             return;
         }
+        if (frame.type == FerriteLink.ANSWER && frame.seq == 0) {
+            // Bad-frame answer: the radio got bytes it could not
+            // parse (COBS/CRC), i.e. our BLE write arrived garbled.
+            onBadFrame();
+            return;
+        }
         Request request = outstanding;
         if (request == null) {
             if (FerriteLink.isKnownFrameType(frame.type)) {
@@ -262,14 +429,14 @@ public class FerriteClient {
                 // Bluetooth link): expected, ignore quietly.
                 return;
             }
-            listener.onConsole("debug: Ferrite frame type 0x"
+            listener.onConsole("debug: radio frame type 0x"
                     + Integer.toHexString(frame.type) + " ignored");
             return;
         }
         if (frame.type != (request.type | FerriteLink.ANSWER)
                 || frame.seq != request.seq) {
             if (!FerriteLink.isKnownFrameType(frame.type)) {
-                listener.onConsole("debug: Ferrite frame type 0x"
+                listener.onConsole("debug: radio frame type 0x"
                         + Integer.toHexString(frame.type) + " seq "
                         + frame.seq + " ignored (waiting for 0x"
                         + Integer.toHexString(
@@ -287,24 +454,73 @@ public class FerriteClient {
             case FerriteLink.MORE: onCmdAnswer(request, frame); break;
             case FerriteLink.SUBSCRIBE: onSubscribeAnswer(request, frame); break;
             case FerriteLink.LOG_READ: onLogReadAnswer(request, frame); break;
+            case FerriteLink.JL1: onJl1Answer(request, frame); break;
             default: finish(request, frame.status(), ""); break;
         }
+    }
+
+    private void onBadFrame() {
+        Request request = outstanding;
+        if (request == null) {
+            listener.onConsole("Radio answered bad-frame (0x80): a "
+                    + "Bluetooth write arrived garbled; no request "
+                    + "was waiting");
+            return;
+        }
+        request.badFrames++;
+        if (request.type == FerriteLink.HELLO
+                && request.attempts < MAX_HELLO_ATTEMPTS) {
+            listener.onConsole("Radio answered bad-frame (0x80): "
+                    + "HELLO arrived garbled over Bluetooth — "
+                    + "retrying HELLO (attempt "
+                    + (request.attempts + 1) + "/" + MAX_HELLO_ATTEMPTS
+                    + ")…");
+            final int gen = generation;
+            final Request retry = request;
+            // Invalidate the running timeout; send() arms a fresh one.
+            retry.attemptToken++;
+            timer.after(HELLO_RETRY_MS, () -> {
+                if (gen != generation || outstanding != retry) return;
+                send(retry);
+            });
+            return;
+        }
+        if (request.type == FerriteLink.HELLO) {
+            listener.onConsole("Radio keeps answering bad-frame "
+                    + "(0x80) after " + MAX_HELLO_ATTEMPTS
+                    + " HELLO attempts — Bluetooth writes are not "
+                    + "arriving intact. Disconnect/reconnect, keep "
+                    + "the phone close to the radio.");
+            finish(request, -1, "Radio could not parse HELLO "
+                    + "(bad-frame) — Bluetooth write problem");
+            return;
+        }
+        listener.onConsole("Radio answered bad-frame (0x80): a frame "
+                + "arrived garbled over Bluetooth; still waiting for "
+                + "the answer to type 0x"
+                + Integer.toHexString(request.type));
     }
 
     private void onHelloAnswer(Request request, FerriteLink.Frame frame) {
         hello = FerriteLink.parseHello(frame.payload);
         if (hello == null) {
-            listener.onConsole("Ferrite link: HELLO refused ("
+            listener.onConsole("Monkey Talkie link: HELLO refused ("
                     + FerriteLink.statusName(frame.status()) + ")");
             finish(request, frame.status(), "");
             return;
         }
-        listener.onConsole("Radio: Ferrite " + hello.firmwareVersion
+        listener.onConsole("Radio: Monkey Talkie firmware " + hello.firmwareVersion
                 + " · protocol " + hello.protocol
                 + " · caps 0x" + Integer.toHexString(hello.caps)
-                + (hello.hasLineCmds() ? " (terminal commands)" : " (no terminal commands)"));
+                + " (" + (hello.hasLineCmds()
+                        ? "terminal commands" : "no terminal commands")
+                + ", " + (hello.hasJl1()
+                        ? "JL1 binary send"
+                        : "no JL1 binary send — update Monkey Talkie "
+                                + "firmware to send via Bluetooth; "
+                                + "receiving works") + ")");
         if (hello.protocol != FerriteLink.PROTOCOL) {
-            listener.onConsole("Ferrite link: protocol " + hello.protocol
+            listener.onConsole("Monkey Talkie link: protocol " + hello.protocol
                     + " is not v" + FerriteLink.PROTOCOL + " — stopping");
             finish(request, FerriteLink.STATUS_REFUSED, "");
             return;
@@ -370,15 +586,47 @@ public class FerriteClient {
                 ready = true;
                 listener.onConsole("Subscribed to the radio event log "
                         + "(JL1 decoder output arrives here).");
-                listener.onStatus("Monkey Talkie connected · Ferrite "
+                listener.onStatus("Monkey Talkie connected · firmware "
                         + (hello == null ? "" : hello.firmwareVersion));
                 listener.onReady(hello);
+                showJl1StatusOnce();
             }
         } else {
             listener.onConsole("SUBSCRIBE " + FerriteLink.statusName(status)
                     + " — falling back to LOG_READ polling");
             ready = true;
             listener.onReady(hello);
+            showJl1StatusOnce();
+        }
+    }
+
+    /** One JL1 status line in the console per session, when supported. */
+    private void showJl1StatusOnce() {
+        if (jl1StatusShown || !hasJl1()) return;
+        jl1StatusShown = true;
+        jl1Status((status, text) -> listener.onConsole(text));
+    }
+
+    private void onJl1Answer(Request request, FerriteLink.Frame frame) {
+        if (request.jl1SubOp == FerriteLink.JL1_STATUS) {
+            FerriteLink.Jl1Status status =
+                    FerriteLink.parseJl1Status(frame.payload);
+            if (status.status == FerriteLink.STATUS_OK) {
+                lastJl1Status = status;
+                listener.onJl1Status(status);
+            }
+            finish(request, status.status, status.describe());
+            return;
+        }
+        FerriteLink.Jl1Answer answer =
+                FerriteLink.parseJl1Answer(frame.payload);
+        if (answer.status == FerriteLink.STATUS_OK) {
+            finish(request, FerriteLink.STATUS_OK, answer.msgId >= 0
+                    ? "queued · msg id " + answer.msgId : "queued");
+        } else {
+            finish(request, answer.status, answer.reason.isEmpty()
+                    ? FerriteLink.statusName(answer.status)
+                    : answer.reason);
         }
     }
 

@@ -28,7 +28,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.graphics.Insets;
 import android.view.Gravity;
+import android.view.WindowInsets;
+import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
@@ -48,7 +51,9 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,9 +66,13 @@ import java.util.Map;
  * (dark jungle green, bright green, amber accents).
  * Two connection modes (Settings): Audio (default) works acoustically,
  * phone speaker + microphone next to a handheld on 434.750 FM.
- * Monkey Talkie mode talks to the radio over Bluetooth using the
- * Ferrite link protocol (docs/BT-COMPANION.md, experimental): the
- * radio's own JL1 decoder feeds Chats, no audio involved.
+ * Monkey Talkie mode talks to the radio over Bluetooth (the
+ * radio link protocol, docs/BT-COMPANION.md, experimental): the
+ * radio's own JL1 decoder feeds Chats, no audio involved, and
+ * the identity lives in the radio — callsign, grid and send
+ * location are set on the Monkey Talkie, the app sends plain
+ * text and shows the radio identity read-only (v0.2.15). The
+ * user-facing connection name is always "Monkey Talkie".
  */
 public class MainActivity extends Activity {
     // Monkey Talkie palette — exact design tokens of the Monkey Talkie
@@ -102,6 +111,21 @@ public class MainActivity extends Activity {
         int msgId;
         Double snr;
         boolean mine;
+        /** Legacy protocol-ACK flag; ACKs no longer get a bubble
+         *  (v0.2.15) — the check lands on the sent bubble. */
+        boolean ack;
+        /** ACK state of a sent directed message (AckTracker). */
+        AckTracker.Entry ackEntry;
+        /** Refusal/failure reason shown on the bubble, or "". */
+        String failReason = "";
+        /** Retransmissions collapsed into this bubble (dedupe). */
+        int repeatCount = 1;
+    }
+
+    /** Result of addIncoming: the bubble + whether it was a repeat. */
+    static class Incoming {
+        Msg msg;
+        boolean duplicate;
     }
 
     static class Station {
@@ -140,6 +164,20 @@ public class MainActivity extends Activity {
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
     private Runnable reconnectRunnable;
     private final Map<String, Msg> btLongMessages = new java.util.HashMap<>();
+    /** Long-message heads that were retransmissions: skip their parts. */
+    private final java.util.Set<String> btDupLongHeads =
+            new java.util.HashSet<>();
+    /** Retransmission dedupe, shared by BT log and acoustic RX. */
+    private final MessageDedupe dedupe = new MessageDedupe();
+    private final Map<String, Msg> dedupeBubbles =
+            new java.util.HashMap<>();
+    /** Periodic HELLO beacon (Stations tab); see BeaconController. */
+    private BeaconController beacon;
+    /** Sent directed messages and their ACK check (v0.2.15). */
+    private final AckTracker ackTracker = new AckTracker();
+    /** Newest radio STATUS (identity/grid/loc-mode), BT mode. */
+    private FerriteLink.Jl1Status radioStatus;
+    private TextView radioIdentityView;
 
     private String callsign;
     private String grid;
@@ -159,6 +197,12 @@ public class MainActivity extends Activity {
     private TextView pskStatusView;
     private int speed;
     private int txLevel; // 0..100
+    /** Audio-mode PTT: Manual (default) or VOX automatic. */
+    private PttSettings.Mode pttMode = PttSettings.Mode.MANUAL;
+    private int voxDelayMs = PttSettings.DEFAULT_DELAY_MS;
+    /** Last decoded audio frame, for the audio debug panel. */
+    private volatile String lastRxNote = "no JL1 packet decoded yet";
+    private TextView lastRxView;
     private AudioEngine.SourceChoice audioSource = AudioEngine.SourceChoice.AUTO;
     private int rxTrimDb; // -24..+12, digital, before the decoder
     private TextView audioDebugView;
@@ -198,6 +242,9 @@ public class MainActivity extends Activity {
         pskBand = PskReporter.Band.fromName(prefs.getString("pskBand", "BAND_70CM"));
         speed = prefs.getInt("speed", 0);
         txLevel = prefs.getInt("txLevel", 70);
+        pttMode = PttSettings.Mode.fromOrdinal(prefs.getInt("pttMode", 0));
+        voxDelayMs = PttSettings.clampDelayMs(prefs.getInt("voxDelayMs",
+                PttSettings.DEFAULT_DELAY_MS));
         audioSource = AudioEngine.SourceChoice.fromOrdinal(
                 prefs.getInt("audioSource", 0));
         rxTrimDb = Math.max(-24, Math.min(12, prefs.getInt("rxTrimDb", 0)));
@@ -210,9 +257,26 @@ public class MainActivity extends Activity {
 
         buildSession();
         decoder = new Jl1Modem.StreamDecoder(result -> {
-            if (result.bytes != null) {
-                synchronized (session) { session.receive(result.bytes, result.snrDb); }
+            if (result.bytes == null) return;
+            Jl1Protocol.Frame frame;
+            synchronized (session) {
+                frame = session.receive(result.bytes, result.snrDb);
             }
+            // Field diagnosis (2026-12-24 audio ACK): say what was
+            // decoded, so "not decoded" and "decoded but not
+            // matched" are distinguishable in the audio debug panel.
+            lastRxNote = frame == null
+                    ? "packet decoded (" + result.bytes.length
+                            + " bytes) but not a valid JL1 frame "
+                            + "(CRC/identity) — ignored"
+                    : frame.typeName() + " " + frame.src + " > "
+                            + frame.dst + " · msg " + frame.msgId
+                            + " · " + SPEED_NAMES[result.speed];
+            ui.post(() -> {
+                if (lastRxView != null) {
+                    lastRxView.setText("Last decoded: " + lastRxNote);
+                }
+            });
         });
         audio = new AudioEngine(this, samples -> decoder.push(samples));
         audio.setSourceChoice(audioSource);
@@ -220,7 +284,7 @@ public class MainActivity extends Activity {
         psk = new PskReporter(status -> ui.post(() -> {
             if (pskStatusView != null) pskStatusView.setText(status);
         }));
-        psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+        configurePsk();
         bt = new BtManager(this, btListener);
         ferrite = new FerriteClient(
                 bytes -> bt.write(bytes),
@@ -230,11 +294,24 @@ public class MainActivity extends Activity {
         ferrite.setResumeLogSeq(prefs.getLong("btLastLogSeq", -1));
         BtForegroundService.setDisconnectCallback(
                 () -> ui.post(this::disconnectMonkey));
-        if (sendLocation != SendLocation.Mode.OFF) startLocationUpdates();
+        beacon = new BeaconController(new BeaconController.Scheduler() {
+            @Override public Object postDelayed(long ms, Runnable r) {
+                ui.postDelayed(r, ms);
+                return r;
+            }
+            @Override public void cancel(Object handle) {
+                ui.removeCallbacks((Runnable) handle);
+            }
+        }, this::sendBeaconOnce);
+        if (connectionMode == 0
+                && sendLocation != SendLocation.Mode.OFF) {
+            startLocationUpdates();
+        }
 
         FrameLayout rootFrame = new FrameLayout(this);
         rootFrame.addView(buildRoot());
         rootFrame.addView(buildSplash(rootFrame));
+        applyKeyboardInsets(rootFrame);
         setContentView(rootFrame);
         showTab(0);
         requestPermissionsIfNeeded();
@@ -255,6 +332,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (beacon != null) beacon.stop();
         if (isFinishing()) disconnectMonkey();
         super.onDestroy();
     }
@@ -263,10 +341,14 @@ public class MainActivity extends Activity {
         session = new Jl1Protocol.Session(callsign, this::transmitFrame, new Jl1Protocol.Session.Events() {
             @Override public void onChat(String from, String dst, boolean broadcast,
                                          String text, int msgId, Double snr) {
-                ui.post(() -> { addIncoming(from, dst, broadcast, text, snr); playRxSound(); });
+                ui.post(() -> {
+                    Incoming in = addIncoming(from, dst, broadcast, text,
+                            snr, null, false, msgId);
+                    if (!in.duplicate) playRxSound();
+                });
             }
             @Override public void onAck(String from, int msgId, int bitmap, Double snr) {
-                ui.post(() -> markAck(msgId));
+                ui.post(() -> handleAudioAck(from, msgId));
             }
             @Override public void onDelivery(int msgId, boolean ok, boolean confirmed,
                                              boolean broadcast) {
@@ -276,14 +358,19 @@ public class MainActivity extends Activity {
                 ui.post(() -> noteStation(identity, snr, grid));
             }
             @Override public void onCq(String from, String text, Double snr) {
-                ui.post(() -> { addIncoming(from, BROADCAST, true, "CQ: " + text, snr);
-                        playRxSound(); });
+                ui.post(() -> {
+                    Incoming in = addIncoming(from, BROADCAST, true,
+                            "CQ: " + text, snr);
+                    if (!in.duplicate) playRxSound();
+                });
             }
             @Override public void onHello(String from, String grid, String info) {
-                ui.post(() -> { addIncoming(from, BROADCAST, true,
-                        "HELLO" + (grid == null || grid.isEmpty() ? "" : " " + grid)
-                                + (info.isEmpty() ? "" : " — " + info), null);
-                        playRxSound(); });
+                ui.post(() -> {
+                    Incoming in = addIncoming(from, BROADCAST, true,
+                            "HELLO" + (grid == null || grid.isEmpty() ? "" : " " + grid)
+                                    + (info.isEmpty() ? "" : " — " + info), null);
+                    if (!in.duplicate) playRxSound();
+                });
             }
         });
     }
@@ -395,6 +482,67 @@ public class MainActivity extends Activity {
                 phoneLat, phoneLon);
     }
 
+    /**
+     * "Me" for routing/is-for-me/own-echo: the radio identity in
+     * Monkey Talkie mode (extended STATUS answer), the app
+     * callsign in Audio mode and while the radio identity is
+     * still unknown (older firmware) — SendRouter decides.
+     */
+    private String effectiveIdentity() {
+        return SendRouter.effectiveIdentity(connectionMode == 1,
+                callsign,
+                radioStatus != null && radioStatus.identityKnown
+                        ? radioStatus.identity : "");
+    }
+
+    /** PSK monitor identity/grid: the radio's in BT mode. */
+    private void configurePsk() {
+        if (psk == null) return;
+        String monitor = effectiveIdentity();
+        String monitorGrid = connectionMode == 1 && radioStatus != null
+                && radioStatus.identityKnown
+                && !radioStatus.grid.isEmpty()
+                ? radioStatus.grid : effectiveGrid();
+        psk.configure(pskEnabled, monitor, monitorGrid, pskBand);
+    }
+
+    /** Read-only radio identity line for Settings (BT mode). */
+    private String radioIdentityText() {
+        if (radioStatus == null) {
+            return "Radio identity: not read yet — connect the "
+                    + "Monkey Talkie; the app reads it from the "
+                    + "radio automatically.";
+        }
+        if (!radioStatus.identityKnown) {
+            return "Radio identity unknown — update radio "
+                    + "firmware to let the app read the callsign, "
+                    + "grid and send-location mode from the radio. "
+                    + "Sending still works: the radio composes "
+                    + "with its own identity.";
+        }
+        StringBuilder sb = new StringBuilder("Radio identity: ");
+        sb.append(radioStatus.identity.isEmpty()
+                ? "(no callsign set on the radio)"
+                : radioStatus.identity);
+        sb.append("\nGrid: ").append(radioStatus.grid.isEmpty()
+                ? "unknown (no GPS fix / fixed position)"
+                : radioStatus.grid);
+        sb.append("\nSend location: ")
+                .append(FerriteLink.jl1LocModeName(radioStatus.locMode));
+        if (radioStatus.hasPos) {
+            sb.append("\nPosition: ").append(
+                    SendLocation.formatCoordinates(
+                            radioStatus.lat, radioStatus.lon));
+        }
+        if (radioStatus.freq10Hz > 0) {
+            sb.append("\nJL1 frequency: ").append(String.format(
+                    Locale.US, "%.3f MHz", radioStatus.freqMHz()))
+                    .append(" · ").append(FerriteLink.jl1StateName(
+                            radioStatus.state));
+        }
+        return sb.toString();
+    }
+
     private String locationStatus() {
         String source = SendLocation.gridSource(grid, hasFreshPhoneFix(),
                 phoneLat, phoneLon);
@@ -432,7 +580,7 @@ public class MainActivity extends Activity {
             phoneLon = location.getLongitude();
             phoneFixAtMs = location.getTime();
             hasPhoneFix = true;
-            if (psk != null) psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            if (psk != null) configurePsk();
             if (locationStatusView != null) locationStatusView.setText(locationStatus());
             // Distances are computed at render time; refresh them with
             // the fresh fix.
@@ -487,7 +635,7 @@ public class MainActivity extends Activity {
         prefs.edit().putInt("sendLocation", mode.ordinal()).apply();
         if (mode == SendLocation.Mode.OFF) stopLocationUpdates();
         else startLocationUpdates();
-        if (psk != null) psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+        if (psk != null) configurePsk();
         showTab(3);
     }
 
@@ -505,6 +653,21 @@ public class MainActivity extends Activity {
      * simply shows no distance.
      */
     private String distanceLabel(Distance.Parsed heard) {
+        // Monkey Talkie mode: measure from the radio's own
+        // position/grid when it reported one.
+        if (connectionMode == 1 && radioStatus != null
+                && radioStatus.identityKnown) {
+            if (radioStatus.hasPos) {
+                return Distance.label(heard, true,
+                        radioStatus.lat, radioStatus.lon, true);
+            }
+            Distance.Parsed radioGrid =
+                    Distance.parseGrid(radioStatus.grid);
+            if (radioGrid != null) {
+                return Distance.label(heard, true,
+                        radioGrid.lat, radioGrid.lon, false);
+            }
+        }
         // Same precedence as effectiveGrid(): manual grid first
         // (approximate, grid centre), fresh phone fix as fallback.
         Distance.Parsed own = Distance.parseGrid(grid);
@@ -518,7 +681,9 @@ public class MainActivity extends Activity {
     }
 
     private void startRx() {
-        if (connectionMode != 0) {
+        // No microphone capture in Monkey Talkie mode — not for the
+        // decoder and not for the scope (SendRouter decides).
+        if (!SendRouter.audioCaptureAllowed(connectionMode == 1)) {
             rxOn = false;
             setStatus("Monkey Talkie mode — audio RX/TX off");
             return;
@@ -534,41 +699,153 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ TX path
-    /** Session transmit callback: modulate and play, with PTT prompt. */
-    private void transmitFrame(byte[] frame, int type, String dst, int msgId) {
-        float[] samples = Jl1Modem.modulate(frame, speed);
-        double seconds = samples.length / (double) Jl1Modem.SAMPLE_RATE;
-        ui.post(() -> showPttDialog(samples, seconds));
+    /**
+     * One queued audio transmission. Frames queue up (chat, ACK
+     * replies, CQ/HELLO/beacon, Quick Send, ARQ retries) and play
+     * one at a time: Manual PTT prompts per frame as before, VOX
+     * plays immediately with a lead-in tone. Queueing also stops
+     * retry prompts stacking over each other while the operator
+     * is still keying the radio.
+     */
+    private static class TxItem {
+        float[] samples;
+        int type;
+        String dst;
+        int msgId;
     }
 
-    private void showPttDialog(float[] samples, double seconds) {
-        TextView body = text("Hold the radio PTT, keep the phone speaker near "
-                + "the radio mic, then tap Transmit.\n\nAirtime about "
-                + String.format(Locale.US, "%.1f", seconds) + " s at "
-                + SPEED_NAMES[speed] + ". Keep PTT held until the tone ends.",
+    private final Deque<TxItem> txQueue = new ArrayDeque<>();
+    private boolean txBusy; // dialog showing or audio playing
+    private AlertDialog txDialog;
+
+    /** Session transmit callback: modulate and queue for TX. */
+    private void transmitFrame(byte[] frame, int type, String dst, int msgId) {
+        TxItem item = new TxItem();
+        item.samples = Jl1Modem.modulate(frame, speed);
+        item.type = type;
+        item.dst = dst;
+        item.msgId = msgId;
+        ui.post(() -> {
+            txQueue.add(item);
+            pumpTxQueue();
+        });
+    }
+
+    private boolean voxActive() {
+        return PttSettings.autoTransmit(pttMode, connectionMode == 1);
+    }
+
+    /** Status hint matching the PTT mode. */
+    private String txHint() {
+        return voxActive() ? "VOX transmits automatically"
+                : "hold PTT for the tone";
+    }
+
+    private void pumpTxQueue() {
+        if (txBusy) return;
+        TxItem item = txQueue.poll();
+        if (item == null) return;
+        txBusy = true;
+        boolean vox = voxActive();
+        float[] samples = vox
+                ? PttSettings.withLeadIn(item.samples, voxDelayMs,
+                        Jl1Modem.SAMPLE_RATE)
+                : item.samples;
+        double seconds = samples.length / (double) Jl1Modem.SAMPLE_RATE;
+        String what = Jl1Protocol.typeName(item.type)
+                + (item.dst == null || BROADCAST.equals(item.dst)
+                        ? "" : " to " + item.dst);
+        TextView body = text(vox
+                ? "VOX: the radio will transmit automatically — "
+                        + "keep the phone speaker near the radio mic "
+                        + "and make sure VOX is on.\n\n" + what
+                        + " · airtime about "
+                        + String.format(Locale.US, "%.1f", seconds)
+                        + " s at " + SPEED_NAMES[speed]
+                        + " (incl. " + voxDelayMs + " ms VOX lead-in)."
+                : "Hold the radio PTT, keep the phone speaker near "
+                        + "the radio mic, then tap Transmit.\n\n" + what
+                        + " · airtime about "
+                        + String.format(Locale.US, "%.1f", seconds)
+                        + " s at " + SPEED_NAMES[speed]
+                        + ". Keep PTT held until the tone ends.",
                 16, TEXT);
         body.setPadding(dp(20), dp(16), dp(20), dp(8));
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("🍌 Transmit JL1")
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(vox ? "🍌 Transmitting JL1 (VOX)"
+                        : "🍌 Transmit JL1")
                 .setView(body)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Transmit", (d, w) -> {
-                    setStatus("Transmitting… keep PTT held");
-                    new Thread(() -> {
-                        audio.playTx(samples, txLevel / 100f);
-                        ui.post(() -> {
-                            setStatus("Sent. Release PTT. Listening…");
-                            if (currentTab == 0) refreshChat();
-                        });
-                    }, "jl1-tx").start();
-                })
-                .create();
-        dialog.show();
+                .setCancelable(false);
+        if (vox) {
+            builder.setNegativeButton("Stop", (d, w) -> stopTxQueue());
+        } else {
+            builder.setNegativeButton("Cancel", (d, w) -> {
+                setStatus("TX cancelled — " + what + " not sent");
+                txBusy = false;
+                pumpTxQueue();
+            });
+            builder.setPositiveButton("Transmit",
+                    (d, w) -> playTxItem(item, samples, false));
+        }
+        txDialog = builder.create();
+        txDialog.show();
+        if (vox) playTxItem(item, samples, true);
     }
 
+    private void playTxItem(TxItem item, float[] samples, boolean vox) {
+        setStatus(vox ? "Transmitting (VOX)…"
+                : "Transmitting… keep PTT held");
+        new Thread(() -> {
+            audio.playTx(samples, txLevel / 100f);
+            ui.post(() -> {
+                // ACK timer runs from the real transmission.
+                synchronized (session) {
+                    session.noteTransmitted(item.msgId);
+                }
+                if (txDialog != null && txDialog.isShowing()) {
+                    txDialog.dismiss();
+                }
+                txDialog = null;
+                txBusy = false;
+                setStatus(vox ? "Sent (VOX). Listening…"
+                        : "Sent. Release PTT. Listening…");
+                if (currentTab == 0) refreshChat();
+                pumpTxQueue();
+            });
+        }, "jl1-tx").start();
+    }
+
+    /** Stop button: halt playback and drop everything queued. */
+    private void stopTxQueue() {
+        audio.stopTx();
+        int dropped = txQueue.size();
+        txQueue.clear();
+        setStatus("TX stopped"
+                + (dropped > 0 ? " — " + dropped + " queued dropped" : "")
+                + ". Listening…");
+        // playTxItem's completion clears txBusy and pumps (empty).
+    }
+
+    /**
+     * Every send entry point (composer, CQ, HELLO, beacon, Quick
+     * Send incl. favourite) goes through SendRouter: in Monkey
+     * Talkie mode the binary JL1 request (type 0x65, sub-ops
+     * 1 directed / 2 CQ / 3 quick — docs/BT-COMPANION.md), in
+     * Audio mode the acoustic session as before. No button takes
+     * a different route than manual chat, and every send shows
+     * queued/refusal feedback where the user is: header status
+     * always, a toast off the Chats tab, plus the chat bubble.
+     * (Field bug 2026-12-24: Quick/CQ/HELLO only updated a bubble
+     * in Channel, so off the Chats tab they looked dead.)
+     */
     private void sendText(String rawText, String dst) {
-        if (connectionMode == 1) {
-            sendTextViaMonkey(rawText, dst);
+        SendRouter.Route route = SendRouter.route(
+                BROADCAST.equals(dst)
+                        ? SendRouter.Entry.CHAT_BROADCAST
+                        : SendRouter.Entry.CHAT_DIRECTED,
+                connectionMode == 1);
+        if (route.isBluetooth()) {
+            sendViaMonkey(route, rawText, dst, -1, "JL1");
             return;
         }
         String text = withLocation(rawText);
@@ -577,6 +854,7 @@ public class MainActivity extends Activity {
             Msg m = new Msg();
             m.from = callsign; m.dst = dst; m.text = text;
             m.at = System.currentTimeMillis(); m.msgId = msgId; m.mine = true;
+            m.ackEntry = ackTracker.register(dst, text, msgId, m.at, m);
             m.status = BROADCAST.equals(dst) ? "broadcast · no ACK" : "sent · waiting ACK";
             addOwnMessage(dst, m);
             if (currentTab == 0) refreshChat();
@@ -585,44 +863,171 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * Send through the Monkey Talkie decoder/transmitter over Bluetooth
-     * (experimental): the proposed terminal command from
-     * docs/BT-COMPANION.md. Current firmware has no jl1 command yet, so
-     * a refusal is shown in the chat status and console, never faked.
-     */
-    private void sendTextViaMonkey(String rawText, String dst) {
-        String text = withLocation(rawText);
-        String command = BROADCAST.equals(dst)
-                ? "jl1 cq " + text
-                : "jl1 send " + dst + " " + text;
+    /** "Send CQ" button: CQ frame acoustically, sub-op 2 over BT. */
+    private void sendCq() {
+        SendRouter.Route route = SendRouter.route(
+                SendRouter.Entry.CQ, connectionMode == 1);
+        if (route.isBluetooth()) {
+            sendViaMonkey(route,
+                    SendRouter.btPayloadText(SendRouter.Entry.CQ, null),
+                    BROADCAST, -1, "CQ");
+            return;
+        }
+        String cqText = withLocation("CQ " + callsign);
+        synchronized (session) { session.cq(cqText); }
         Msg m = new Msg();
-        m.from = callsign; m.dst = dst; m.text = text;
+        m.from = callsign; m.dst = BROADCAST; m.text = cqText;
         m.at = System.currentTimeMillis(); m.mine = true;
+        m.status = "broadcast · no ACK";
+        addOwnMessage(BROADCAST, m);
+        setStatus("CQ queued (acoustic) — " + txHint());
+    }
+
+    /** "Send HELLO" button, one-shot; the beacon repeats this. */
+    private void sendHello() {
+        sendHelloEntry(SendRouter.Entry.HELLO, "HELLO");
+    }
+
+    /**
+     * One beacon transmission for BeaconController. False (which
+     * stops the beacon) when Bluetooth mode has no radio to send
+     * through; a later radio refusal also stops it, so a beacon
+     * never retries into the void or double-sends.
+     */
+    private boolean sendBeaconOnce() {
+        if (connectionMode == 1 && !bt.isReady()) {
+            setStatus("Beacon stopped — Monkey Talkie not connected");
+            toast("Beacon stopped — connect the Monkey Talkie first");
+            if (currentTab == 1) showTab(1);
+            return false;
+        }
+        sendHelloEntry(SendRouter.Entry.BEACON, "Beacon");
+        return true;
+    }
+
+    private void sendHelloEntry(SendRouter.Entry entry, String label) {
+        SendRouter.Route route = SendRouter.route(
+                entry, connectionMode == 1);
+        if (route.isBluetooth()) {
+            // No HELLO sub-op on the binary path: a HELLO/beacon
+            // goes as CQ broadcast text, plain "HELLO" — the
+            // radio adds its own identity/grid (v0.2.15).
+            sendViaMonkey(route,
+                    SendRouter.btPayloadText(entry, null),
+                    BROADCAST, -1, label);
+            return;
+        }
+        synchronized (session) { session.hello("JL1 Chat Android",
+                sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); }
+        Msg m = new Msg();
+        m.from = callsign; m.dst = BROADCAST;
+        m.text = "HELLO " + callsign
+                + (sendLocation == SendLocation.Mode.OFF
+                        ? "" : " " + effectiveGrid());
+        m.at = System.currentTimeMillis(); m.mine = true;
+        m.status = label + " · broadcast · no ACK";
+        addOwnMessage(BROADCAST, m);
+        setStatus(label + " queued (acoustic) — " + txHint());
+    }
+
+    /** Quick Send tap (templates + favourite): index over BT. */
+    private void sendQuick(int index) {
+        SendRouter.Route route = SendRouter.route(
+                SendRouter.Entry.QUICK, connectionMode == 1);
+        if (route.isBluetooth()) {
+            sendViaMonkey(route, null, BROADCAST, index, "Quick Send");
+        } else {
+            sendText(callsign + " " + TEMPLATES[index], BROADCAST);
+        }
+    }
+
+    /**
+     * The one Bluetooth send path for every entry point.
+     * Identity in the radio (v0.2.15): the app sends plain user
+     * text only — directed sub-op 1, CQ/HELLO/beacon sub-op 2
+     * ("CQ" / "HELLO" / typed channel text), Quick Send sub-op 3
+     * (template index). No app callsign, grid or GPS is appended
+     * here; the radio composes the on-air text from its own
+     * identity and send-location setting. The bubble shows the
+     * plain text/template, and a directed bubble carries the
+     * ACK state: pending …, green check, or the refusal reason.
+     */
+    private void sendViaMonkey(SendRouter.Route route, String rawText,
+                               String dst, int quickIndex, String label) {
+        Msg m = new Msg();
+        m.from = effectiveIdentity(); m.dst = dst; m.mine = true;
+        m.at = System.currentTimeMillis();
+        String text = null;
+        if (route == SendRouter.Route.BT_QUICK) {
+            m.text = TEMPLATES[quickIndex];
+        } else {
+            text = rawText == null ? "" : rawText.trim();
+            m.text = text;
+        }
+        if (route == SendRouter.Route.BT_DIRECTED) {
+            m.ackEntry = ackTracker.register(dst, text, -1, m.at, m);
+        }
         if (!bt.isReady()) {
             m.status = "not sent — Monkey Talkie not connected (Settings)";
+            m.failReason = "not sent — Monkey Talkie not connected";
+            ackTracker.fail(m.ackEntry, m.failReason);
             addOwnMessage(dst, m);
             if (currentTab == 0) refreshChat();
+            setStatus(label + " not sent — Monkey Talkie not connected");
             toast("Connect the Monkey Talkie in Settings first");
             return;
         }
-        m.status = "via Monkey Talkie · experimental — waiting for radio…";
+        m.status = label + " via Monkey Talkie · waiting for radio…"
+                + " · radio adds its own identity";
         addOwnMessage(dst, m);
         if (currentTab == 0) refreshChat();
-        btConsole("> " + command);
-        ferrite.command(command, (status, output) -> ui.post(() -> {
-            if (status == FerriteLink.STATUS_OK) {
-                m.status = "radio accepted the jl1 command (experimental)";
-                btConsole(output.trim().isEmpty()
-                        ? "jl1: accepted" : output.trim());
-            } else {
-                m.status = "radio refused: " + output.trim()
-                        + " — firmware jl1 command needed (experimental)";
-                btConsole("jl1 refused (" + FerriteLink.statusName(status)
-                        + "): " + output.trim());
-            }
-            if (currentTab == 0) refreshChat();
-        }));
+        setStatus(m.status);
+        btConsole(route == SendRouter.Route.BT_QUICK
+                ? "> JL1 Quick Send " + (quickIndex + 1) + ": "
+                        + TEMPLATES[quickIndex]
+                : route == SendRouter.Route.BT_DIRECTED
+                        ? "> JL1 send " + dst + ": " + text
+                        : "> JL1 CQ: " + text);
+        final boolean beaconSend = "Beacon".equals(label);
+        FerriteClient.CommandCallback done = (status, output) ->
+                ui.post(() -> {
+                    String out = output == null ? "" : output.trim();
+                    if (status == FerriteLink.STATUS_OK) {
+                        ackTracker.setMsgId(m.ackEntry,
+                                AckTracker.parseQueuedMsgId(out));
+                        m.status = label + " via Monkey Talkie · " + out
+                                + (m.ackEntry != null
+                                        ? " · waiting ACK" : "")
+                                + " · radio identity";
+                        btConsole("JL1 " + label + ": " + out);
+                    } else if (out.startsWith("Update Monkey")) {
+                        m.status = "not sent — " + out;
+                        m.failReason = "not sent — update Monkey "
+                                + "Talkie firmware";
+                        ackTracker.fail(m.ackEntry, m.failReason);
+                        btConsole(out);
+                        if (beaconSend && beacon != null) beacon.stop();
+                    } else {
+                        m.status = "radio refused: " + out;
+                        m.failReason = "radio refused: " + out;
+                        ackTracker.fail(m.ackEntry, m.failReason);
+                        btConsole("JL1 " + label + " refused ("
+                                + FerriteLink.statusName(status) + "): "
+                                + out);
+                        if (beaconSend && beacon != null) beacon.stop();
+                    }
+                    // Visible wherever the user tapped: header
+                    // always, toast when the bubble is off-screen.
+                    setStatus(m.status);
+                    if (currentTab != 0) toast(m.status);
+                    if (currentTab == 0) refreshChat();
+                    if (beaconSend && currentTab == 1) showTab(1);
+                });
+        switch (route) {
+            case BT_DIRECTED: ferrite.jl1Send(dst, text, done); break;
+            case BT_QUICK: ferrite.jl1Quick(quickIndex + 1, done); break;
+            default: ferrite.jl1Cq(text, done); break;
+        }
     }
 
     private void btConsole(String line) {
@@ -652,9 +1057,13 @@ public class MainActivity extends Activity {
                 btEverReady = true;
                 persistLogSeq(ferrite.lastDeliveredSeq());
                 reconnectBackoff.reset();
-                btStatusText = "Connected · Ferrite "
+                btStatusText = "Connected · Monkey Talkie "
                         + (hello == null ? "" : hello.firmwareVersion)
-                        + " · JL1 via radio decoder (experimental)";
+                        + (hello != null && hello.hasJl1()
+                                ? " · JL1 send + receive via radio"
+                                : " · JL1 receiving only — update "
+                                        + "Monkey Talkie firmware to "
+                                        + "send via Bluetooth");
                 if (btStatusView != null) btStatusView.setText(btStatusText);
                 BtForegroundService.updateStatus(
                         MainActivity.this, btStatusText);
@@ -679,6 +1088,29 @@ public class MainActivity extends Activity {
                 handleBtJl1(record, jl1, live);
             });
         }
+        @Override public void onJl1Status(FerriteLink.Jl1Status status) {
+            ui.post(() -> {
+                radioStatus = status;
+                configurePsk();
+                if (radioIdentityView != null) {
+                    radioIdentityView.setText(radioIdentityText());
+                }
+                if (connectionMode == 1 && bt.isReady()) {
+                    btStatusText = "Connected · Monkey Talkie · "
+                            + status.identityLine()
+                            + (status.freq10Hz > 0
+                                    ? " · " + String.format(Locale.US,
+                                            "%.3f MHz", status.freqMHz())
+                                    : "");
+                    setStatus(btStatusText);
+                    if (btStatusView != null) {
+                        btStatusView.setText(btStatusText);
+                    }
+                    BtForegroundService.updateStatus(
+                            MainActivity.this, btStatusText);
+                }
+            });
+        }
         @Override public void onOtherLog(FerriteLink.LogRecord record) {
             ui.post(() -> {
                 persistLogSeq(record.seq);
@@ -693,7 +1125,19 @@ public class MainActivity extends Activity {
         btConsole("[JL1 " + String.format(Locale.US, "%.3f MHz",
                 record.freqMHz()) + "] " + jl1.from
                 + (jl1.broadcast ? "" : " > " + jl1.dst) + ": " + jl1.text);
+        if (jl1.ack) {
+            // ACK is never a chat bubble (v0.2.15): the green
+            // check lands on the sent directed bubble. No
+            // unread, no sound, no station entry for an ACK.
+            handleAck(jl1.from, jl1.dst, jl1.ackMsgId);
+            return;
+        }
         if (record.isPart()) {
+            if (btDupLongHeads.contains(jl1.from + "/" + record.id)) {
+                // Continuation of a retransmitted long message:
+                // already shown once, do not append it again.
+                return;
+            }
             Msg head = btLongMessages.get(jl1.from + "/" + record.id);
             if (head != null) {
                 head.text = head.text + jl1.text;
@@ -703,16 +1147,23 @@ public class MainActivity extends Activity {
             // Head never seen (app started mid-message): fall through
             // and show the fragment rather than dropping it.
         }
-        Msg m = addIncoming(jl1.from, jl1.dst, jl1.broadcast, jl1.text,
-                null, jl1.ack ? "ACK" : null);
+        Incoming in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
+                jl1.text, null, null, false, -1);
         if (record.isLongHead()) {
-            btLongMessages.put(jl1.from + "/" + record.id, m);
+            if (in.duplicate) {
+                if (btDupLongHeads.size() > 64) btDupLongHeads.clear();
+                btDupLongHeads.add(jl1.from + "/" + record.id);
+            } else {
+                btLongMessages.put(jl1.from + "/" + record.id, in.msg);
+            }
         }
         // Sound for received messages, never for ACKs or our own
         // callsign. The 2.5 s throttle in playRxSound makes a
         // catch-up batch (live == false) beep at most once; seed
         // history is never delivered, so it never beeps.
-        if (!jl1.ack && !ChatRouting.sameStation(jl1.from, callsign)) {
+        if (!in.duplicate
+                && !ChatRouting.sameStation(jl1.from,
+                        effectiveIdentity())) {
             playRxSound();
         }
         setStatus("Heard " + jl1.from + " via Monkey Talkie");
@@ -762,9 +1213,10 @@ public class MainActivity extends Activity {
         showTab(0);
     }
 
-    private Msg addIncoming(String from, String dst, boolean broadcast,
-                            String text, Double snr) {
-        return addIncoming(from, dst, broadcast, text, snr, null);
+    private Incoming addIncoming(String from, String dst, boolean broadcast,
+                                 String text, Double snr) {
+        return addIncoming(from, dst, broadcast, text, snr, null,
+                false, -1);
     }
 
     /**
@@ -772,22 +1224,61 @@ public class MainActivity extends Activity {
      * group under the peer (auto-created, chip included) and, when
      * not addressed to the app callsign, also in Channel — see
      * ChatRouting. An unknown sender can never silently vanish.
+     *
+     * Retransmissions (MessageDedupe: same sender+dst+text, or
+     * same message id when the acoustic path carries one, within
+     * 10 minutes) collapse into the first bubble: its time and
+     * "xN (retransmitted)" count update, but no new bubble, no
+     * extra unread count and no extra sound — on both the
+     * Bluetooth log path and the acoustic path, catch-up after
+     * reconnect included. ACKs dedupe the same way.
      */
-    private Msg addIncoming(String from, String dst, boolean broadcast,
-                            String text, Double snr, String statusOverride) {
-        ChatRouting.Route route =
-                ChatRouting.route(from, dst, broadcast, callsign);
+    private Incoming addIncoming(String from, String dst, boolean broadcast,
+                                 String text, Double snr,
+                                 String statusOverride, boolean ack,
+                                 int msgId) {
+        long now = System.currentTimeMillis();
+        MessageDedupe.Result deduped =
+                dedupe.note(from, dst, text, ack, msgId, now);
+        String dedupeKey = MessageDedupe.key(from, dst, text, ack, msgId);
+        Incoming in = new Incoming();
+        if (deduped.duplicate) {
+            Msg existing = dedupeBubbles.get(dedupeKey);
+            if (existing != null) {
+                existing.repeatCount = deduped.count;
+                existing.at = now;
+                if (snr != null) existing.snr = snr;
+                in.msg = existing;
+                in.duplicate = true;
+                // Still heard: keep the station fresh, but no new
+                // bubble/unread/sound for a retransmission.
+                Distance.Parsed heardAgain = Distance.parse(text);
+                noteStation(existing.from, snr,
+                        heardAgain == null ? "" : heardAgain.grid);
+                if (currentTab == 0) refreshChat();
+                return in;
+            }
+            // Bubble map lost the entry (should not happen): fall
+            // through and show it rather than dropping a message.
+        }
+        ChatRouting.Route route = ChatRouting.route(from, dst,
+                broadcast, effectiveIdentity());
         Msg m = new Msg();
         m.from = from == null || from.trim().isEmpty() ? "?" : from;
         m.dst = dst; m.text = text;
-        m.at = System.currentTimeMillis(); m.snr = snr; m.mine = false;
+        m.at = now; m.snr = snr; m.mine = false; m.ack = ack;
         m.status = statusOverride != null ? statusOverride
-                : route.status + (route.forMe && connectionMode == 0
-                        ? " · ACK sent" : "");
+                : route.status + (route.forMe
+                        ? connectionMode == 0
+                                ? " · ACK sent"
+                                : " · radio ACKs automatically"
+                        : "");
         m.chatKey = route.chatKey;
         chatFor(route.chatKey).add(m);
         if (route.alsoChannel) chatFor(BROADCAST).add(m);
         allMessages.add(m);
+        dedupeBubbles.put(dedupeKey, m);
+        if (dedupeBubbles.size() > 512) dedupeBubbles.clear();
         ensureChatChip(route.chatKey);
         boolean visible = activityResumed && currentTab == 0
                 && (route.chatKey.equals(currentChat)
@@ -804,7 +1295,9 @@ public class MainActivity extends Activity {
         if (currentTab == 0) refreshChat();
         setStatus("Heard " + m.from + (snr != null
                 ? " · SNR " + String.format(Locale.US, "%.0f", snr) + " dB" : ""));
-        return m;
+        in.msg = m;
+        in.duplicate = false;
+        return in;
     }
 
     /** Picker chip for a chat that just appeared, if the picker is up. */
@@ -812,7 +1305,13 @@ public class MainActivity extends Activity {
         if (chatPickerLayout == null
                 || chatPickerButtons.containsKey(key)) return;
         Button chip = chip(chatChipLabel(key), key.equals(currentChat));
-        chip.setOnClickListener(v -> openChat(key));
+        chip.setOnClickListener(v -> {
+            if (StationTap.forChatChip(key, effectiveIdentity()).directed) {
+                openStationChat(key);
+            } else {
+                openChat(key);
+            }
+        });
         chatPickerButtons.put(key, chip);
         int at = Math.max(0, chatPickerLayout.getChildCount() - 1);
         chatPickerLayout.addView(chip, at);
@@ -861,23 +1360,116 @@ public class MainActivity extends Activity {
     }
 
     private boolean isForMe(String dst) {
-        return ChatRouting.sameStation(dst, callsign);
+        return ChatRouting.sameStation(dst, effectiveIdentity());
     }
 
+    /**
+     * A protocol ACK from the radio log (Bluetooth): put the
+     * green check on the matching sent directed bubble — never
+     * a bubble of its own, never unread/sound. An ACK addressed
+     * to another station, for an unknown/old message, or a
+     * repeat is a console note only.
+     */
+    private void handleAck(String from, String ackDst, int ackMsgId) {
+        String me = effectiveIdentity();
+        boolean identityKnown = connectionMode == 0
+                || (radioStatus != null && radioStatus.identityKnown
+                        && !radioStatus.identity.isEmpty());
+        if (identityKnown && ackDst != null
+                && !"*".equals(ackDst)
+                && !ChatRouting.sameStation(ackDst, me)) {
+            btConsole("ACK " + from + " > " + ackDst
+                    + " overheard (not for " + me + ") — no bubble");
+            return;
+        }
+        AckTracker.Result r = ackTracker.onAck(from, ackMsgId,
+                System.currentTimeMillis());
+        if (!r.matched()) {
+            btConsole("ACK from " + from
+                    + (ackMsgId >= 0 ? " msg " + ackMsgId : "")
+                    + " matches no recent sent message — console only");
+            return;
+        }
+        Msg m = (Msg) r.entry.ref;
+        if (m != null) {
+            m.status = "ACK received \u2713 from " + from;
+            m.failReason = "";
+        }
+        if (r.duplicate) {
+            btConsole("ACK from " + from + " again (duplicate) — "
+                    + "check already on the sent bubble");
+        } else {
+            btConsole("ACK \u2713 from " + from
+                    + " — check on the sent bubble");
+            setStatus("ACK \u2713 from " + from);
+        }
+        if (currentTab == 0) refreshChat();
+    }
+
+    /**
+     * Audio-mode ACK: same matching as Bluetooth (station + id,
+     * oldest pending to that station as fallback, late ACK revives
+     * a failed bubble) and always a visible note — an ACK that
+     * matches nothing says so instead of vanishing silently.
+     */
+    private void handleAudioAck(String from, int msgId) {
+        AckTracker.Result r = ackTracker.onAck(from, msgId,
+                System.currentTimeMillis());
+        if (!r.matched()) {
+            setStatus("ACK from " + from + " msg " + msgId
+                    + " — matches no recent sent message");
+            return;
+        }
+        if (r.entry.ref instanceof Msg) {
+            Msg m = (Msg) r.entry.ref;
+            m.status = "ACK received \u2713 from " + from;
+            m.failReason = "";
+        }
+        setStatus(r.duplicate
+                ? "ACK \u2713 from " + from + " again (duplicate)"
+                : "ACK \u2713 from " + from
+                        + " — check on the sent bubble");
+        if (currentTab == 0) refreshChat();
+    }
+
+    /** Audio session delivery ACK by message id: check on bubble. */
     private void markAck(int msgId) {
-        for (List<Msg> list : chats.values()) {
-            for (Msg m : list) {
-                if (m.mine && m.msgId == msgId) m.status = "ACK received ✓";
+        AckTracker.Result r = ackTracker.onAckById(msgId,
+                System.currentTimeMillis());
+        if (r.matched() && r.entry.ref instanceof Msg) {
+            Msg m = (Msg) r.entry.ref;
+            m.status = "ACK received \u2713";
+            m.failReason = "";
+        } else {
+            // Fallback for a bubble the tracker does not know.
+            for (Msg m : allMessages) {
+                if (m.mine && m.msgId == msgId) {
+                    m.status = "ACK received \u2713";
+                    m.failReason = "";
+                }
             }
         }
         if (currentTab == 0) refreshChat();
     }
 
-    private void markDelivery(int msgId, boolean ok, boolean confirmed, boolean broadcast) {
-        for (List<Msg> list : chats.values()) {
-            for (Msg m : list) {
-                if (m.mine && m.msgId == msgId && !broadcast) {
-                    m.status = ok && confirmed ? "ACK received ✓" : "no ACK";
+    /** Audio session delivery verdict by message id. */
+    private void markDelivery(int msgId, boolean ok, boolean confirmed,
+                              boolean broadcast) {
+        if (broadcast) return;
+        if (ok && confirmed) {
+            markAck(msgId);
+            return;
+        }
+        AckTracker.Entry e = ackTracker.failById(msgId, "no ACK");
+        if (e != null && e.ref instanceof Msg) {
+            Msg m = (Msg) e.ref;
+            m.status = "no ACK";
+            m.failReason = "no ACK received";
+        } else {
+            for (Msg m : allMessages) {
+                if (m.mine && m.msgId == msgId) {
+                    m.status = "no ACK";
+                    m.failReason = "no ACK received";
                 }
             }
         }
@@ -930,13 +1522,17 @@ public class MainActivity extends Activity {
         header.addView(headerStatus);
         root.addView(header);
 
-        // Audio scope: always visible, RX and TX, fed from the existing
-        // capture/playback paths so the decoder is never disturbed.
+        // Audio scope + waterfall: Audio mode only, fed from the
+        // existing capture/playback paths so the decoder is never
+        // disturbed. In Monkey Talkie mode there is no audio to
+        // look at: the panel is hidden entirely and the space goes
+        // to the chats/console below (no capture runs for it).
         scope = new AudioScopeView(this);
         LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
         scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
         root.addView(scope, scopeLp);
+        applyScopeVisibility();
 
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(
@@ -961,13 +1557,16 @@ public class MainActivity extends Activity {
         root.addView(tabs);
         audio.setScopeListener(new AudioEngine.ScopeListener() {
             @Override public void onRxSamples(float[] samples) {
-                if (scope != null) scope.pushSamples(samples, AudioScopeView.Mode.RX);
+                if (scope != null && connectionMode == 0)
+                    scope.pushSamples(samples, AudioScopeView.Mode.RX);
             }
             @Override public void onTxSamples(float[] samples) {
-                if (scope != null) scope.pushSamples(samples, AudioScopeView.Mode.TX);
+                if (scope != null && connectionMode == 0)
+                    scope.pushSamples(samples, AudioScopeView.Mode.TX);
             }
             @Override public void onLevels(AudioLevels.Stats stats, boolean tx) {
-                if (scope != null) scope.setLevelAlert(stats, tx);
+                if (scope != null && connectionMode == 0)
+                    scope.setLevelAlert(stats, tx);
             }
         });
         return root;
@@ -975,6 +1574,83 @@ public class MainActivity extends Activity {
 
     private void setStatus(String s) {
         if (headerStatus != null) headerStatus.setText(s);
+    }
+
+    /**
+     * Keep the composer (text field + Send) above the on-screen
+     * keyboard in every chat view (Channel, All messages,
+     * directed). Field bug 2026-12-24: the keyboard covered the
+     * composer, so Send needed the keyboard dismissed first.
+     * The manifest declares adjustResize; on API 30+ we also take
+     * over the window insets ourselves (decorFitsSystemWindows
+     * off) and pad the root by the IME inset, so the whole
+     * layout — chat list shrinking, composer at its bottom —
+     * moves up deterministically instead of depending on the
+     * OEM's adjust behaviour. Status/navigation bars are padded
+     * the same way, so nothing slides under them either.
+     */
+    private void applyKeyboardInsets(FrameLayout rootFrame) {
+        if (Build.VERSION.SDK_INT < 30) return; // adjustResize
+        getWindow().setDecorFitsSystemWindows(false);
+        rootFrame.setOnApplyWindowInsetsListener((v, insets) -> {
+            Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars());
+            Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            v.setPadding(bars.left, bars.top, bars.right,
+                    KeyboardInsets.bottomPadding(bars.bottom,
+                            ime.bottom));
+            if (KeyboardInsets.isKeyboardVisible(ime.bottom)
+                    && chatScroll != null) {
+                // Chat list just shrank: keep the last message
+                // (and the composer under it) in view.
+                chatScroll.post(() ->
+                        chatScroll.fullScroll(View.FOCUS_DOWN));
+            }
+            return WindowInsets.CONSUMED;
+        });
+    }
+
+    /** Focus the composer and raise the keyboard, ready to send. */
+    private void focusComposer() {
+        if (composer == null) return;
+        composer.post(() -> {
+            composer.requestFocus();
+            composer.setSelection(composer.getText().length());
+            InputMethodManager imm = (InputMethodManager)
+                    getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.showSoftInput(composer,
+                        InputMethodManager.SHOW_IMPLICIT);
+            }
+            if (chatScroll != null) {
+                chatScroll.post(() ->
+                        chatScroll.fullScroll(View.FOCUS_DOWN));
+            }
+        });
+    }
+
+    /**
+     * Tapping a station (Stations list, station chip, Reply in
+     * message details) opens its directed chat ready to send:
+     * composer targeted at the station and focused. See
+     * StationTap for the routing rules.
+     */
+    private void openStationChat(String identity) {
+        StationTap.Target target =
+                StationTap.forStation(identity, effectiveIdentity());
+        if (target.directed) chatFor(target.chatKey);
+        currentChat = target.chatKey;
+        unread.openChat(target.chatKey);
+        showTab(0);
+        if (target.focusComposer) focusComposer();
+    }
+
+    /** Scope panel only in Audio mode; GONE (no space) over Bluetooth. */
+    private void applyScopeVisibility() {
+        if (scope != null) {
+            scope.setVisibility(SendRouter.scopeVisible(connectionMode == 1)
+                    ? View.VISIBLE : View.GONE);
+        }
     }
 
     private void showTab(int tab) {
@@ -1008,7 +1684,15 @@ public class MainActivity extends Activity {
         pickerKeys.addAll(chats.keySet());
         for (String key : pickerKeys) {
             Button b = chip(chatChipLabel(key), key.equals(currentChat));
-            b.setOnClickListener(v -> openChat(key));
+            b.setOnClickListener(v -> {
+                // Station chip: straight to that chat, composer
+                // targeted + focused. All/Channel just open.
+                if (StationTap.forChatChip(key, effectiveIdentity()).directed) {
+                    openStationChat(key);
+                } else {
+                    openChat(key);
+                }
+            });
             chatPickerButtons.put(key, b);
             picker.addView(b);
         }
@@ -1036,6 +1720,12 @@ public class MainActivity extends Activity {
         composer.setHintTextColor(MUTED);
         composer.setBackground(rounded(TILE, dp(20), LINE));
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
+        composer.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus && chatScroll != null) {
+                chatScroll.postDelayed(() ->
+                        chatScroll.fullScroll(View.FOCUS_DOWN), 250);
+            }
+        });
         composerRow.addView(composer, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button send = new Button(this);
@@ -1071,52 +1761,88 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Open", (d, w) -> {
                     String call = input.getText().toString().trim().toUpperCase(Locale.US);
                     if (call.isEmpty()) return;
-                    chatFor(call);
-                    openChat(call);
+                    openStationChat(call);
                 })
                 .show();
     }
 
+    /**
+     * Bubbles show only the message (MessageDisplay cleans the
+     * callsign/grid/GPS system info out of the body); tap or
+     * long-press a bubble for the details — callsign, grid, GPS,
+     * distance/bearing, time, ACK status. In All messages a
+     * small sender header groups consecutive messages so the
+     * overview stays readable; the bubble itself stays clean.
+     */
     private void refreshChat() {
         if (chatList == null) return;
         chatList.removeAllViews();
         List<Msg> list = UnreadChats.ALL.equals(currentChat)
                 ? allMessages : chatFor(currentChat);
         if (list.isEmpty()) {
-            TextView empty = text("No messages yet.\n\nPut the phone near your radio "
-                    + "speaker, watch the audio scope come alive, or send a Quick "
-                    + "Send template like " + callsign + " QRV JL1.", 15, MUTED);
+            TextView empty = text(connectionMode == 1
+                    ? "No messages yet.\n\nJL1 the Monkey Talkie "
+                            + "decodes lands here; send a message, CQ "
+                            + "or a Quick Send template via Bluetooth."
+                    : "No messages yet.\n\nPut the phone near your radio "
+                            + "speaker, watch the audio scope come alive, "
+                            + "or send a Quick Send template like QRV JL1.",
+                    15, MUTED);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(16), dp(40), dp(16), dp(16));
             chatList.addView(empty);
         }
-        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm", Locale.US);
+        boolean allView = UnreadChats.ALL.equals(currentChat);
+        String lastHeader = null;
         for (Msg m : list) {
+            if (allView) {
+                String header = (m.mine ? "You" : m.from) + " > "
+                        + (BROADCAST.equals(m.dst)
+                                ? "Channel" : m.dst);
+                if (!header.equals(lastHeader)) {
+                    lastHeader = header;
+                    TextView headerView = text(header, 12,
+                            m.mine ? MUTED : GREEN2);
+                    LinearLayout.LayoutParams hlp =
+                            new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    hlp.gravity = m.mine ? Gravity.END : Gravity.START;
+                    hlp.topMargin = dp(10);
+                    chatList.addView(headerView, hlp);
+                }
+            }
             LinearLayout bubble = new LinearLayout(this);
             bubble.setOrientation(LinearLayout.VERTICAL);
             bubble.setBackground(m.mine ? rounded(SECONDARY, dp(14), SECONDARY_BORDER)
                     : rounded(TILE, dp(14), LINE));
             bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
-            String route = (m.mine ? "You" : m.from) + " > "
-                    + (BROADCAST.equals(m.dst) ? "Channel" : m.dst);
-            String head = route + " · " + fmt.format(new Date(m.at))
-                    + (m.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", m.snr) + " dB" : "");
-            TextView headView = text(head, 12, m.mine ? MUTED : GREEN2);
-            TextView bodyView = text(m.text, 16, TEXT);
-            TextView statusView = text(m.status == null ? "" : m.status, 11, MUTED);
-            if (UnreadChats.ALL.equals(currentChat)
-                    && m.chatKey != null) {
-                bubble.setOnClickListener(v -> openChat(m.chatKey));
+            String clean = MessageDisplay.cleanText(m.text, m.from, m.ack);
+            bubble.addView(text(clean, 16, TEXT));
+            // ACK state on the sent bubble itself (v0.2.15):
+            // pending …, green check, or the failure reason.
+            // Same in the directed chat and All messages; an
+            // ACK never appears as a separate bubble.
+            if (m.mine && m.ackEntry != null
+                    && m.ackEntry.state == AckTracker.State.ACKED) {
+                TextView check = text("\u2713", 13, GREEN2);
+                check.setGravity(Gravity.END);
+                bubble.addView(check);
+            } else if (m.mine && m.failReason != null
+                    && !m.failReason.isEmpty()) {
+                bubble.addView(text("\u26a0 " + m.failReason, 12, AMBER));
+            } else if (m.mine && m.ackEntry != null
+                    && m.ackEntry.state == AckTracker.State.PENDING) {
+                TextView pending = text("\u2026 waiting ACK", 11, MUTED);
+                pending.setGravity(Gravity.END);
+                bubble.addView(pending);
             }
-            bubble.addView(headView);
-            bubble.addView(bodyView);
-            if (m.status != null && !m.status.isEmpty()) bubble.addView(statusView);
-            if (!m.mine) {
-                String distance = distanceLabel(Distance.parse(m.text));
-                if (!distance.isEmpty()) {
-                    bubble.addView(text("📍 " + distance, 12, AMBER));
-                }
-            }
+            bubble.setContentDescription(clean + ". Tap for details.");
+            bubble.setOnClickListener(v -> showMessageDetails(m));
+            bubble.setOnLongClickListener(v -> {
+                showMessageDetails(m);
+                return true;
+            });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.gravity = m.mine ? Gravity.END : Gravity.START;
@@ -1130,12 +1856,143 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Everything the clean bubble hides, one tap away: who, to
+     * whom, when, grid/GPS as sent, distance/bearing when
+     * computable, SNR, ACK/delivery status, retransmissions and
+     * the exact on-air text. Reply/Open chat jumps to the
+     * directed chat ready to send (the old All-messages tap).
+     */
+    private void showMessageDetails(Msg m) {
+        MessageDisplay.Display display =
+                MessageDisplay.display(m.text, m.from, m.ack);
+        StringBuilder sb = new StringBuilder();
+        sb.append("From: ").append(m.mine
+                ? "You (" + m.from + ")" : m.from).append('\n');
+        sb.append("To: ").append(BROADCAST.equals(m.dst)
+                ? "Channel (all stations)" : m.dst).append('\n');
+        sb.append("Time: ").append(new SimpleDateFormat(
+                "HH:mm:ss", Locale.US).format(new Date(m.at)))
+                .append('\n');
+        String grid = display.grid;
+        Station station = stations.get(m.from);
+        if (grid.isEmpty() && station != null && !station.grid.isEmpty()) {
+            grid = station.grid;
+        }
+        if (!grid.isEmpty()) sb.append("Grid: ").append(grid).append('\n');
+        if (!display.gps.isEmpty()) {
+            sb.append("GPS: ").append(display.gps).append('\n');
+        }
+        if (!m.mine) {
+            Distance.Parsed heard = Distance.parse(m.text);
+            if (heard == null && !grid.isEmpty()) {
+                heard = Distance.parseGrid(grid);
+            }
+            String distance = distanceLabel(heard);
+            if (!distance.isEmpty()) {
+                sb.append("Distance: ").append(distance).append('\n');
+            }
+        }
+        if (m.snr != null) {
+            sb.append("SNR: ").append(String.format(Locale.US,
+                    "%.0f", m.snr)).append(" dB\n");
+        }
+        if (m.ackEntry != null) {
+            sb.append("ACK: ");
+            switch (m.ackEntry.state) {
+                case ACKED:
+                    sb.append("received \u2713");
+                    if (m.ackEntry.ackAt > 0) {
+                        sb.append(" at ").append(new SimpleDateFormat(
+                                "HH:mm:ss", Locale.US).format(
+                                        new Date(m.ackEntry.ackAt)));
+                    }
+                    break;
+                case FAILED:
+                    sb.append("failed — ")
+                            .append(m.ackEntry.failReason);
+                    break;
+                default:
+                    sb.append("waiting \u2026");
+                    break;
+            }
+            sb.append('\n');
+        }
+        if (m.status != null && !m.status.isEmpty()) {
+            sb.append("Status: ").append(m.status).append('\n');
+        }
+        if (m.repeatCount > 1) {
+            sb.append("Heard ").append(m.repeatCount)
+                    .append("x (retransmitted)\n");
+        }
+        if (m.text != null && !m.text.equals(display.text)) {
+            sb.append("\n\nOn air: ").append(m.text);
+        }
+        TextView body = text(sb.toString().trim(), 15, TEXT);
+        body.setPadding(dp(20), dp(16), dp(20), dp(8));
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(display.text)
+                .setView(body)
+                .setNegativeButton("Close", null);
+        // Reply target: the peer of a directed chat, else the
+        // sender of a broadcast (never ourselves).
+        String replyTo = null;
+        if (m.mine) {
+            if (!BROADCAST.equals(m.dst)) replyTo = m.dst;
+        } else if (m.chatKey != null && !BROADCAST.equals(m.chatKey)) {
+            replyTo = m.chatKey;
+        } else if (!ChatRouting.sameStation(m.from,
+                effectiveIdentity())) {
+            replyTo = m.from;
+        }
+        if (replyTo != null && !"?".equals(replyTo)) {
+            final String target = replyTo;
+            builder.setPositiveButton("Reply to " + target,
+                    (d, w) -> openStationChat(target));
+        } else if (m.chatKey != null
+                && !m.chatKey.equals(currentChat)) {
+            builder.setPositiveButton("Open chat",
+                    (d, w) -> openChat(m.chatKey));
+        }
+        builder.show();
+    }
+
+    /** Station details (long-press in Stations); tap chats. */
+    private void showStationDetails(Station station) {
+        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Last heard: ")
+                .append(fmt.format(new Date(station.lastAt))).append('\n');
+        if (!station.grid.isEmpty()) {
+            sb.append("Grid: ").append(station.grid).append('\n');
+        }
+        String distance = distanceLabel(Distance.parseGrid(station.grid));
+        if (!distance.isEmpty()) {
+            sb.append("Distance: ").append(distance).append('\n');
+        }
+        if (station.snr != null) {
+            sb.append("SNR: ").append(String.format(Locale.US,
+                    "%.0f", station.snr)).append(" dB\n");
+        }
+        TextView body = text(sb.toString().trim(), 15, TEXT);
+        body.setPadding(dp(20), dp(16), dp(20), dp(8));
+        new AlertDialog.Builder(this)
+                .setTitle(station.identity)
+                .setView(body)
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Chat with " + station.identity,
+                        (d, w) -> openStationChat(station.identity))
+                .show();
+    }
+
     // ------------------------------------------------------------ Stations
     private View buildStationsTab() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = page();
         scroll.addView(page);
         page.addView(sectionTitle("Heard stations"));
+        page.addView(text("Tap a station to chat with it right "
+                + "away; long-press for station details.", 13, MUTED));
         if (stations.isEmpty()) {
             page.addView(text("Nobody heard yet. Stations appear here when a JL1 "
                     + "frame is decoded.", 15, MUTED));
@@ -1152,45 +2009,52 @@ public class MainActivity extends Activity {
                     + (distance.isEmpty() ? "" : " · 📍 " + distance);
             row.addView(name);
             row.addView(text(detail, 13, MUTED));
-            row.setOnClickListener(v -> {
-                chatFor(s.identity);
-                openChat(s.identity);
+            // Tap goes straight to the directed chat, composer
+            // targeted at this station and focused; details
+            // stay one long-press away.
+            row.setOnClickListener(v -> openStationChat(s.identity));
+            row.setOnLongClickListener(v -> {
+                showStationDetails(s);
+                return true;
             });
             page.addView(row);
         }
         Button hello = actionButton("Send HELLO (broadcast)");
-        hello.setOnClickListener(v -> {
-            if (connectionMode == 1) {
-                sendTextViaMonkey("HELLO " + callsign, BROADCAST);
-            } else {
-                synchronized (session) { session.hello("JL1 Chat Android",
-                        sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); }
-                Msg m = new Msg();
-                m.from = callsign; m.dst = BROADCAST;
-                m.text = "HELLO " + callsign
-                        + (sendLocation == SendLocation.Mode.OFF
-                                ? "" : " " + effectiveGrid());
-                m.at = System.currentTimeMillis(); m.mine = true;
-                m.status = "broadcast · no ACK";
-                addOwnMessage(BROADCAST, m);
-            }
-        });
+        hello.setOnClickListener(v -> sendHello());
         page.addView(hello);
         Button cq = actionButton("Send CQ");
-        cq.setOnClickListener(v -> {
-            if (connectionMode == 1) {
-                sendTextViaMonkey("CQ " + callsign, BROADCAST);
-            } else {
-                String cqText = withLocation("CQ " + callsign);
-                synchronized (session) { session.cq(cqText); }
-                Msg m = new Msg();
-                m.from = callsign; m.dst = BROADCAST; m.text = cqText;
-                m.at = System.currentTimeMillis(); m.mine = true;
-                m.status = "broadcast · no ACK";
-                addOwnMessage(BROADCAST, m);
-            }
-        });
+        cq.setOnClickListener(v -> sendCq());
         page.addView(cq);
+        // Periodic HELLO beacon: one now, then every 5 minutes
+        // (JungleLink Studio's default), through the same route
+        // as the HELLO button. Stops on toggle-off, Bluetooth
+        // disconnect and connection-mode switch; a refused or
+        // impossible send stops it too. Never double-sends.
+        boolean beaconOn = beacon != null && beacon.isOn();
+        Button beaconButton = actionButton(beaconOn
+                ? "Beacon: ON (HELLO every 5 min) — tap to stop"
+                : "Beacon: OFF — tap to send HELLO every 5 min");
+        beaconButton.setOnClickListener(v -> {
+            if (beacon.isOn()) {
+                beacon.stop();
+                setStatus("Beacon stopped");
+                toast("Beacon stopped");
+            } else if (beacon.start()) {
+                setStatus("Beacon on — HELLO now, then every 5 min");
+                toast("Beacon on — HELLO every 5 min");
+            }
+            showTab(1);
+        });
+        page.addView(beaconButton);
+        page.addView(text(connectionMode == 1
+                ? "HELLO, CQ and the beacon go through the Monkey "
+                        + "Talkie over Bluetooth (binary JL1); the "
+                        + "header and a toast show queued/refused."
+                : "HELLO, CQ and the beacon go out acoustically; "
+                        + (voxActive()
+                                ? "VOX keys the radio automatically."
+                                : "hold the radio PTT for each tone."),
+                13, MUTED));
         return scroll;
     }
 
@@ -1200,18 +2064,27 @@ public class MainActivity extends Activity {
         LinearLayout page = page();
         scroll.addView(page);
         page.addView(sectionTitle("Quick Send"));
-        page.addView(text("Tap sends to the channel with your callsign in front, "
-                + "e.g. \"" + callsign + " QRV VOICE\". Long-press sets your favourite.",
+        page.addView(text(connectionMode == 1
+                ? "Tap sends the template through the Monkey Talkie "
+                        + "over Bluetooth; the radio puts its own "
+                        + "callsign in front, e.g. \"QRV VOICE\" goes "
+                        + "out as the radio's callsign + QRV VOICE. "
+                        + "Long-press sets your favourite."
+                : "Tap sends to the channel with your callsign in front, "
+                        + "e.g. \"" + callsign + " QRV VOICE\". "
+                        + "Long-press sets your favourite.",
                 14, MUTED));
-        Button fav = actionButton("★ Favourite: " + callsign + " " + TEMPLATES[favourite]);
-        fav.setOnClickListener(v -> sendText(callsign + " " + TEMPLATES[favourite], BROADCAST));
+        Button fav = actionButton("★ Favourite: "
+                + (connectionMode == 1 ? "" : callsign + " ")
+                + TEMPLATES[favourite]);
+        fav.setOnClickListener(v -> sendQuick(favourite));
         page.addView(fav);
         for (int i = 0; i < TEMPLATES.length; i++) {
             final int index = i;
             Button b = actionButton(String.format(Locale.US, "%02d  %s%s",
                     i + 1, TEMPLATES[i], i == favourite ? "  ★" : ""));
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> sendText(callsign + " " + TEMPLATES[index], BROADCAST));
+            b.setOnClickListener(v -> sendQuick(index));
             b.setOnLongClickListener(v -> {
                 favourite = index;
                 prefs.edit().putInt("favourite", favourite).apply();
@@ -1229,6 +2102,12 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = page();
         scroll.addView(page);
+        // Identity lives in the radio in Monkey Talkie mode
+        // (v0.2.15): no app callsign/grid/send-location fields
+        // there — the stored Audio-mode values stay untouched
+        // for the way back, and the radio identity shows
+        // read-only. SendRouter decides the visibility.
+        if (SendRouter.appIdentitySettingsVisible(connectionMode == 1)) {
         page.addView(sectionTitle("Station"));
         page.addView(text("Callsign", 13, MUTED));
         EditText callInput = new EditText(this);
@@ -1244,7 +2123,7 @@ public class MainActivity extends Activity {
             callsign = call;
             prefs.edit().putString("callsign", callsign).apply();
             buildSession();
-            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            configurePsk();
             toast("Callsign " + callsign);
         });
         page.addView(saveCall);
@@ -1270,7 +2149,7 @@ public class MainActivity extends Activity {
             gridInput.setSelection(grid.length());
             if (locationStatusView != null)
                 locationStatusView.setText(locationStatus());
-            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            configurePsk();
             toast(grid.isEmpty()
                     ? "Manual grid cleared — phone grid is used again"
                     : "Grid " + grid + " saved (manual)");
@@ -1280,13 +2159,32 @@ public class MainActivity extends Activity {
                 + "A fresh install starts as NOCALL until you set your own. "
                 + "Your callsign and grid are only sent to PSK Reporter when "
                 + "reporting is on, below.", 13, MUTED));
+        } else if (SendRouter.radioIdentityVisible(connectionMode == 1)) {
+            page.addView(sectionTitle("Station (on the radio)"));
+            radioIdentityView = text(radioIdentityText(), 15, TEXT);
+            page.addView(radioIdentityView);
+            page.addView(text("In Monkey Talkie mode the identity "
+                    + "lives in the radio: the app sends plain text "
+                    + "and the Monkey Talkie adds its own callsign, "
+                    + "grid and location. There is no app callsign "
+                    + "or grid to set here. Change them on the "
+                    + "radio: callsign MENU 0 8 6 1, send location "
+                    + "MENU 0 4 7 7, fixed position MENU 0 6 9. "
+                    + "Your Audio-mode callsign, grid and send-"
+                    + "location settings are kept for when you "
+                    + "switch back.", 14, MUTED));
+        }
 
         page.addView(sectionTitle("Connection"));
         page.addView(text("Audio (default) uses the phone microphone and "
-                + "speaker next to a radio. Monkey Talkie talks to the "
-                + "radio over Bluetooth (Ferrite link protocol, "
-                + "experimental, receiving confirmed on hardware): its own JL1 decoder feeds Chats and "
-                + "sending goes through the radio — no audio.", 14, MUTED));
+                + "speaker next to a radio, with the app callsign "
+                + "and grid above. Monkey Talkie talks to the radio "
+                + "over Bluetooth (experimental): its own JL1 "
+                + "decoder feeds Chats and sending (chat, CQ, Quick "
+                + "Send) goes through the radio — no audio, and "
+                + "the radio's own identity is used. Older "
+                + "firmware without binary JL1 still receives; "
+                + "update it to send.", 14, MUTED));
         page.addView(dropdown(
                 new String[]{"Audio (microphone / speaker)",
                         "Monkey Talkie (Bluetooth)"},
@@ -1295,20 +2193,35 @@ public class MainActivity extends Activity {
                     if (index == connectionMode) return;
                     connectionMode = index;
                     prefs.edit().putInt("connectionMode", index).apply();
+                    // A beacon never survives a mode switch: it was
+                    // started for the old transport. Neither does
+                    // queued audio TX (VOX/manual is Audio-only).
+                    if (beacon != null) beacon.stop();
+                    stopTxQueue();
+                    applyScopeVisibility();
                     if (index == 1) {
                         audio.stopRx();
                         rxOn = false;
+                        // Phone position feeds Audio settings
+                        // only; the radio reports its own.
+                        stopLocationUpdates();
+                        radioStatus = null;
                         btUserDisconnected = false;
                         setStatus("Monkey Talkie mode");
                         autoConnectMonkey();
                     } else {
                         disconnectMonkey();
+                        if (sendLocation != SendLocation.Mode.OFF) {
+                            startLocationUpdates();
+                        }
                         startRx();
                     }
+                    configurePsk();
                     showTab(3);
                 }));
         if (connectionMode == 1) page.addView(buildMonkeyPanel());
 
+        if (SendRouter.appIdentitySettingsVisible(connectionMode == 1)) {
         page.addView(sectionTitle("Send location"));
         page.addView(text("Like the Monkey Talkie (MENU 0 4 7 7): append your "
                 + "Maidenhead grid to CQ, Quick Send and messages. "
@@ -1328,6 +2241,7 @@ public class MainActivity extends Activity {
         locationStatusView = text(locationStatus(), 13, AMBER);
         locationStatusView.setPadding(0, dp(6), 0, 0);
         page.addView(locationStatusView);
+        }
 
         if (connectionMode == 0) {
         page.addView(sectionTitle("Modem"));
@@ -1358,6 +2272,59 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar s) { showTab(3); }
         });
         page.addView(level);
+
+        page.addView(text("PTT mode (Audio mode only)", 13, MUTED));
+        LinearLayout pttRow = new LinearLayout(this);
+        for (PttSettings.Mode mode : PttSettings.Mode.values()) {
+            Button b = chip(mode.label, mode == pttMode);
+            b.setOnClickListener(v -> {
+                pttMode = mode;
+                prefs.edit().putInt("pttMode", mode.ordinal()).apply();
+                setStatus(mode == PttSettings.Mode.VOX
+                        ? "VOX on — the radio will transmit automatically"
+                        : "Manual PTT — hold PTT and tap Transmit");
+                showTab(3);
+            });
+            pttRow.addView(b);
+        }
+        page.addView(pttRow);
+        page.addView(text("Manual PTT (default): the app prompts, you "
+                + "hold the radio PTT and tap Transmit. VOX: the app "
+                + "plays the TX audio immediately and the radio's VOX "
+                + "keys the transmitter — ⚠ the radio will transmit "
+                + "automatically for every message, ACK reply, CQ, "
+                + "HELLO/beacon and Quick Send. Only use VOX with VOX "
+                + "switched on at the radio, and mind where the phone "
+                + "speaker points. Stop on the transmit dialog halts "
+                + "playback and drops the queue. VOX does not apply "
+                + "in Monkey Talkie (Bluetooth) mode.",
+                14, pttMode == PttSettings.Mode.VOX ? AMBER : MUTED));
+        final TextView voxLabel = text(voxDelayLabel(), 13, MUTED);
+        voxLabel.setPadding(0, dp(8), 0, 0);
+        page.addView(voxLabel);
+        SeekBar voxDelay = new SeekBar(this);
+        voxDelay.setMax(PttSettings.MAX_DELAY_MS
+                / PttSettings.DELAY_STEP_MS); // 0..1000 ms, 50 ms steps
+        voxDelay.setProgress(voxDelayMs / PttSettings.DELAY_STEP_MS);
+        voxDelay.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p,
+                    boolean user) {
+                voxDelayMs = PttSettings.clampDelayMs(
+                        p * PttSettings.DELAY_STEP_MS);
+                prefs.edit().putInt("voxDelayMs", voxDelayMs).apply();
+                voxLabel.setText(voxDelayLabel());
+            }
+            @Override public void onStartTrackingTouch(SeekBar s) { }
+            @Override public void onStopTrackingTouch(SeekBar s) { }
+        });
+        page.addView(voxDelay);
+        page.addView(text("VOX delay is a lead-in tone before the data "
+                + "so VOX keys the radio before the JL1 preamble "
+                + "arrives. 300 ms suits most radios; raise it if the "
+                + "start gets clipped, lower it for a faster turnaround.",
+                13, MUTED));
+
         page.addView(text("This app is a pure audio tool: it does not set any "
                 + "frequency. Tune the radio yourself — 434.750 FM is the "
                 + "frequency most JL1 stations use. Keep levels low: FM limiters "
@@ -1392,17 +2359,26 @@ public class MainActivity extends Activity {
         page.addView(soundToggle);
 
         page.addView(sectionTitle("PSK Reporter"));
-        page.addView(text("Report heard JL1 stations to pskreporter.info "
-                + "(mode JL1), like JungleLink Studio does. The app only hears "
-                + "audio, so pick the band your radio is on: that band's JL1 "
-                + "frequency is what gets reported.", 14, MUTED));
+        page.addView(text(connectionMode == 1
+                ? "Report heard JL1 stations to pskreporter.info "
+                        + "(mode JL1), like JungleLink Studio does, "
+                        + "as the radio identity above. Pick the "
+                        + "band the Monkey Talkie is on: that "
+                        + "band's JL1 frequency is what gets "
+                        + "reported."
+                : "Report heard JL1 stations to pskreporter.info "
+                        + "(mode JL1), like JungleLink Studio does. "
+                        + "The app only hears audio, so pick the "
+                        + "band your radio is on: that band's JL1 "
+                        + "frequency is what gets reported.",
+                14, MUTED));
         Button pskToggle = actionButton(pskEnabled
                 ? "PSK Reporter: ON — tap to turn off"
                 : "PSK Reporter: OFF — tap to turn on");
         pskToggle.setOnClickListener(v -> {
             pskEnabled = !pskEnabled;
             prefs.edit().putBoolean("pskEnabled", pskEnabled).apply();
-            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            configurePsk();
             showTab(3);
         });
         page.addView(pskToggle);
@@ -1417,7 +2393,7 @@ public class MainActivity extends Activity {
         page.addView(dropdown(bandLabels, bandIndex, index -> {
             pskBand = bands[index];
             prefs.edit().putString("pskBand", pskBand.name()).apply();
-            psk.configure(pskEnabled, callsign, effectiveGrid(), pskBand);
+            configurePsk();
             if (pskStatusView != null) {
                 pskStatusView.setText("Status: " + psk.lastStatus());
             }
@@ -1440,11 +2416,14 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.11 — audio tool or Monkey Talkie "
-                + "Bluetooth companion (experimental). Audio scope + "
-                + "waterfall, PSK Reporter reporting, Quick Send templates "
-                + "and directed chats with ACK, raw-audio capture and an "
-                + "audio debug panel with clipping alert.", 14, MUTED));
+        page.addView(text("DX Jungle JL1 Chat v0.2.15 — audio tool or Monkey Talkie "
+                + "Bluetooth companion (experimental). In Monkey "
+                + "Talkie mode the identity lives in the radio and "
+                + "an ACK shows as a green check on your sent "
+                + "message. Audio scope + waterfall, PSK Reporter "
+                + "reporting, Quick Send templates and directed "
+                + "chats, raw-audio capture and an audio debug "
+                + "panel with clipping alert.", 14, MUTED));
         return scroll;
     }
 
@@ -1452,11 +2431,14 @@ public class MainActivity extends Activity {
     private View buildMonkeyPanel() {
         LinearLayout panel = card();
         panel.addView(text("Monkey Talkie Bluetooth (experimental) — "
-                + "Ferrite link protocol, no audio. Receiving is "
-                + "confirmed on hardware: JL1 from the radio decoder "
-                + "lands in Chats and All messages. Sending uses the "
-                + "proposed jl1 terminal command; until the firmware has "
-                + "it, the radio will refuse and you will see that here.",
+                + "no audio. JL1 from the radio "
+                + "decoder lands in Chats and All messages, and sending "
+                + "(chat, CQ, Quick Send) goes through the radio "
+                + "with its own identity. "
+                + "Firmware without binary JL1 support still receives; "
+                + "update the Monkey Talkie firmware to send via "
+                + "Bluetooth. The terminal below only works on bench "
+                + "firmware builds.",
                 14, MUTED));
         btStatusView = text(btStatusText, 13, AMBER);
         btStatusView.setPadding(0, dp(6), 0, 0);
@@ -1545,7 +2527,19 @@ public class MainActivity extends Activity {
         });
         panel.addView(savePin);
 
-        panel.addView(text("Terminal (Ferrite CMD) — try: help, slot, ui",
+        Button jl1Status = actionButton("JL1 status (binary)");
+        jl1Status.setOnClickListener(v -> {
+            if (!bt.isReady()) {
+                btConsole("Not connected.");
+                return;
+            }
+            ferrite.jl1Status((status, output) -> ui.post(() ->
+                    btConsole(output.trim())));
+        });
+        panel.addView(jl1Status);
+        panel.addView(text("Terminal (bench builds only) — "
+                + "try: help, slot, ui · jl1 status shows the binary "
+                + "JL1 decoder status",
                 13, MUTED));
         EditText cmdInput = new EditText(this);
         cmdInput.setHint("terminal command…");
@@ -1704,6 +2698,10 @@ public class MainActivity extends Activity {
                 + "away — digital trim cannot undo an overloaded microphone.",
                 13, MUTED));
 
+        lastRxView = text("Last decoded: " + lastRxNote, 13, AMBER);
+        lastRxView.setPadding(0, dp(8), 0, 0);
+        panel.addView(lastRxView);
+
         audioDebugView = text(audioDebugText(), 13, TEXT);
         audioDebugView.setTypeface(Typeface.MONOSPACE);
         audioDebugView.setBackground(rounded(TILE, dp(10), LINE));
@@ -1734,6 +2732,12 @@ public class MainActivity extends Activity {
         panel.addView(copyReport);
         startAudioDebugLoop();
         return panel;
+    }
+
+    private String voxDelayLabel() {
+        return "VOX delay (lead-in tone): " + voxDelayMs + " ms"
+                + (pttMode == PttSettings.Mode.VOX
+                        ? "" : " — only used in VOX mode");
     }
 
     private String rxTrimLabel() {
@@ -1780,13 +2784,16 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.10\n"
+                + "App: v0.2.15\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
                 + "Callsign: " + callsign + "\n"
                 + "Modem speed: " + SPEED_NAMES[speed]
                 + " · TX level: " + txLevel + "%\n"
+                + "PTT mode: " + pttMode.label
+                + " · VOX delay: " + voxDelayMs + " ms\n"
+                + "Last decoded: " + lastRxNote + "\n"
                 + audioDebugText() + "\n"
                 + "DX Jungle — dxjungle.nl";
     }
@@ -1831,6 +2838,7 @@ public class MainActivity extends Activity {
     // ------------------------------------- Monkey Talkie link control
     /** User tapped a device: connect + start the screen-off service. */
     private void connectMonkey(String name, String address) {
+        radioStatus = null;
         btManualDisconnect = false;
         btUserDisconnected = false;
         btEverReady = false;
@@ -1863,6 +2871,8 @@ public class MainActivity extends Activity {
 
     /** Manual disconnect: no auto-reconnect, service stops. */
     private void disconnectMonkey() {
+        if (beacon != null) beacon.stop();
+        radioStatus = null;
         btManualDisconnect = true;
         btUserDisconnected = true;
         btEverReady = false;
@@ -1936,7 +2946,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 setStatus("BLE connected: " + name);
                 btStatusText = "BLE connected: " + name
-                        + " — starting Ferrite session…";
+                        + " — starting Monkey Talkie session…";
                 if (btStatusView != null) btStatusView.setText(btStatusText);
                 BtForegroundService.updateStatus(
                         MainActivity.this, btStatusText);
@@ -1957,6 +2967,12 @@ public class MainActivity extends Activity {
         @Override public void onDisconnected() {
             ui.post(() -> {
                 ferrite.onTransportDown();
+                // Link down: the beacon stops, it does not queue
+                // sends for a radio that is not there.
+                if (beacon != null && beacon.isOn()) {
+                    beacon.stop();
+                    btConsole("Beacon stopped (Bluetooth disconnected)");
+                }
                 if (ReconnectBackoff.shouldAutoReconnect(
                         btManualDisconnect, btEverReady,
                         connectionMode == 1, btAddress)) {

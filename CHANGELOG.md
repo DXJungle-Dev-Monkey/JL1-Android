@@ -3,6 +3,223 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.15 — 2026-12-24
+
+Identity in the radio: in Monkey Talkie (Bluetooth) mode the
+Monkey Talkie owns the identity, and an ACK is a green check on
+your sent message instead of a bubble of its own. Audio mode
+gains a VOX PTT option and an ACK receive fix (rebuild, same
+version). Needs the matching Monkey Talkie firmware for the
+radio to compose CQ/HELLO identity/grid and to report its
+identity; older firmware keeps working (see below).
+
+- **Connection is called Monkey Talkie** — Settings choice,
+  labels, status text and console headings say Monkey Talkie
+  everywhere; the underlying link protocol name only remains
+  in technical documentation.
+- **No app identity in Bluetooth mode** — the app callsign,
+  grid and send-location settings are hidden in Monkey Talkie
+  mode (stored Audio-mode values are kept untouched for the
+  way back). Settings instead shows the radio identity
+  read-only — callsign, grid, send-location mode, position —
+  read from the extended JL1 STATUS answer, with the radio
+  menu paths to change them: callsign MENU 0 8 6 1, send
+  location MENU 0 4 7 7, fixed position MENU 0 6 9. Older
+  firmware without the extension shows "identity unknown —
+  update radio firmware" and everything else keeps working.
+- **Plain text to the radio** — Bluetooth sending carries
+  plain user text only (directed sub-op 1, CQ/HELLO/beacon
+  sub-op 2 as just "CQ"/"HELLO", Quick Send sub-op 3 template
+  index). The app appends no callsign, grid or GPS; the radio
+  composes the on-air text from its own identity. Bubbles
+  show the plain text/template. Routing, is-for-me and
+  own-echo decisions use the radio identity when known.
+- **ACK = green check on the sent bubble** (`AckTracker`) —
+  an ACK never appears as a separate chat bubble anymore, in
+  the directed chat or All messages, on Bluetooth or Audio.
+  A sent directed bubble shows a subtle "… waiting ACK", then
+  a green ✓ when the ACK lands (matched by destination +
+  message id, else oldest pending to that station), or the
+  refusal/failure reason on the bubble. Duplicate ACKs are
+  deduped; an ACK for an unknown/old message or another
+  station is a console note only — no stray bubble, no
+  unread badge, no sound. Tap the bubble for ACK status/time.
+- **Audio ACK receive fix** — a received ACK in Audio mode was
+  not decoded/translated while chat arrived fine (field report
+  2026-12-24). The frame format and matching were correct
+  (pinned by a hand-built firmware-format ACK fixture through
+  the PCM stream decoder); the weak point was sync: an
+  automatic ACK starts while the operator is still releasing
+  PTT, so radio turnaround/squelch clips its first ~50 ms,
+  and the Schmidl-Cox sync needs that first preamble symbol
+  intact (anything past ~40 ms clipped was lost). The modem
+  now falls back to a template scan on the known second
+  preamble symbol, recovering ACKs with up to ~60 ms clipped.
+  Audio ACKs also match like Bluetooth (station + id, oldest
+  pending fallback), a late ACK revives a "no ACK" bubble, the
+  ACK timer runs from the real transmission instead of the
+  prompt, TX frames queue one at a time instead of stacking
+  prompts, and the audio debug panel shows the last decoded
+  frame so "not decoded" vs "not matched" is visible.
+- **VOX PTT option (Audio mode)** — Settings → Modem → PTT
+  mode: Manual PTT (default, unchanged) or VOX (automatic).
+  In VOX the app plays TX audio immediately — messages, ACK
+  replies, CQ/HELLO/beacon, Quick Send — with a lead-in tone
+  (VOX delay 0–1000 ms, default 300 ms) so the radio's VOX
+  keys before the data starts. The transmit dialog warns the
+  radio will transmit automatically and Stop halts playback
+  and drops the queue. Mode + delay persist; VOX never
+  applies in Monkey Talkie (Bluetooth) mode.
+
+## v0.2.14 — 2026-12-24
+
+Fixes after the successful Bluetooth hardware test the same day
+(firmware testbuild + v0.2.13: manual chat sending/receiving via
+the binary JL1 request works on real hardware). Remaining field
+issues: Quick Send, CQ and HELLO/beacon looked dead over
+Bluetooth, the scope panel was pointless in Bluetooth mode, and
+retransmitted messages repeated in Chats.
+
+- **Every send entry point, one route** (`SendRouter`) — composer
+  (directed sub-op 1, broadcast sub-op 2), CQ button, HELLO
+  button, beacon (sub-op 2) and Quick Send templates incl.
+  favourite (sub-op 3, template index) all go through the same
+  binary JL1 path in Monkey Talkie mode; Audio mode is unchanged.
+  Root cause of "does not work": those buttons already used the
+  binary path, but only updated a bubble in Channel — off the
+  Chats tab there was no visible queued/refusal feedback at all.
+  Now every send shows feedback where you tapped: header status
+  always, a toast off the Chats tab, plus the bubble. The Quick
+  Send bubble is honest: it shows the template only, because the
+  radio prepends its own callsign.
+- **Beacon** — Stations tab toggle: HELLO now, then every
+  5 minutes (JungleLink Studio's default interval), through the
+  same route as the HELLO button. Stops on toggle-off, Bluetooth
+  disconnect and connection-mode switch; a refused/impossible
+  send stops it; starting twice never double-sends.
+- **No scope in Bluetooth mode** — the scope + waterfall panel is
+  hidden entirely in Monkey Talkie mode (space goes to chats and
+  console) and no microphone capture runs for it; Audio mode
+  keeps the panel as before.
+- **Retransmission dedupe** (`MessageDedupe`) — the same
+  sender + destination + text (or message id on the acoustic
+  path) within 10 minutes shows once with a "×N
+  (retransmitted)" count and updated time; ACKs dedupe too.
+  Applies to the Bluetooth log path and the acoustic path,
+  catch-up after reconnect included; unread badge and received
+  sound count once. A genuinely repeated identical message
+  after the window shows again.
+- **Clean chat bubbles** (`MessageDisplay`) — a bubble shows
+  only the message: `CQ PD1XYZ JO22NC` shows `CQ`,
+  `PD1XYZ QRV VOICE JO22NC` (plus GPS) shows `QRV VOICE`, an
+  ACK shows `ACK ✓`. Callsign, grid and GPS stay in the
+  protocol text for PSK Reporter and distance (wire format
+  unchanged), but move behind a tap/long-press on the bubble:
+  sender, destination, time, grid, GPS, distance/bearing,
+  SNR, ACK status, retransmissions and the exact on-air text,
+  with a Reply button to the directed chat. All messages
+  keeps a small sender header per group so the overview stays
+  readable. Genuine text is not mangled: a grid-like token
+  mid-sentence and a mention of another station stay as typed.
+- **Tap a station, chat right away** (`StationTap`) — tapping
+  a station in the Stations list or a station chip in the
+  chat picker opens its directed chat with the composer
+  targeted at that station and focused (keyboard up), ready
+  to send. Long-press a station for its details; All
+  messages/Channel chips just open as before.
+- **Composer above the keyboard** (`KeyboardInsets`) — the
+  on-screen keyboard covered the text field and Send button,
+  so sending needed the keyboard dismissed first. The
+  manifest now declares `adjustResize` and, on API 30+, the
+  root view pads for the IME inset: the chat list shrinks,
+  scrolls to the last message, and the composer + Send sit
+  directly above the keyboard in Channel, All messages and
+  directed chats.
+- Receiving, All messages, unread badge, sound, auto-connect
+  and the foreground service are unchanged.
+- 381 JVM tests green (93 new in this round: every entry
+  point routes to the binary sub-op in BT mode / audio in
+  Audio mode incl. wire frames, beacon
+  interval/stop/no-double/refusal, scope hidden + no capture
+  in BT mode, dedupe burst/window expiry/ACK/unread+sound
+  once/catch-up, display-text cleaning (CQ/Quick
+  Send+grid+GPS/ACK/HELLO, directed text and mid-sentence
+  grid preserved), station-tap routing, keyboard-inset
+  padding + manifest `adjustResize` regression).
+
+## v0.2.13 — 2026-12-24
+
+Binary JL1 sending over Bluetooth, from the hardware test the same
+day: v0.2.12 connected (Ferrite v0.9.18, protocol 1, caps `0x0`),
+event-log subscribe and receiving worked, but sending was refused —
+production firmware has no terminal commands (LINE_CMDS is
+bench-only by design), so the proposed `jl1` terminal command was
+the wrong path.
+
+- **Binary JL1 request (type `0x65`, answer `0xE5`, HELLO caps
+  bit 8)** — chat send, CQ and Quick Send in Monkey Talkie mode now
+  use sub-ops 1 (directed), 2 (CQ) and 3 (Quick Send template
+  1–16); the radio answers queued + message id, or a refusal with
+  its reason, shown in the chat status and console. Sub-op 0
+  (status: decoder state, frequency, heard count, last heard)
+  shows in the console after connect, via the new **JL1 status**
+  button, and by typing `jl1 status` in the terminal console.
+- **Old firmware fallback** — without caps bit 8, receiving and
+  subscribing are unchanged and sending says plainly "Update
+  Monkey Talkie firmware to send via Bluetooth" instead of a
+  LINE_CMDS refusal; typing `jl1 …` in the console explains the
+  binary path. The terminal console itself still works on bench
+  builds with LINE_CMDS.
+- **HELLO timeout retry** — a second connect in the same field log
+  got no answer to HELLO at all; HELLO now retries on timeout too
+  (max 4 attempts total, like the bad-frame retry), with a clear
+  console line and no duplicate session/subscription after a
+  successful retry.
+- 288 JVM tests green (34 new: binary JL1 codec for all sub-ops,
+  answers, refusal and status parsing, old-firmware fallback,
+  console handling, HELLO timeout retry and its bound).
+
+## v0.2.12 — 2026-12-24
+
+Bluetooth write-corruption fix, from a field screenshot the same
+morning: the app connected to the Monkey Talkie, notifications on
+`ffe1`, but HELLO and `jl1 cq` CMD frames arrived garbled — the
+radio answered each with a bad-frame reply (type 0x80, seq 0) and
+the app timed out (`jl1 refused (status -1)`), while receiving had
+worked earlier that morning.
+
+- **Root cause in the app write path** — it preferred
+  write-without-response (no acknowledgement), paced 20-byte chunks
+  only 30 ms apart, let a fresh `write()` bypass that pacing gap,
+  ignored the GATT write status (a failed chunk silently garbled
+  the frame), and when Android refused to start a write it logged
+  "retrying shortly" but never retried, leaving the chunk stuck at
+  the head of the queue. MTU negotiation and service discovery were
+  also fired back-to-back, and the Ferrite HELLO was queued before
+  the notification descriptor writes had completed. The firmware
+  already knew the module drops bytes at 30 ms pacing (LINK-36:
+  40 ms lost none, it uses 50 ms).
+- **Serialised, paced write queue** (`GattWriteQueue`, pure Java,
+  unit-tested with a fake transport) — one GATT write outstanding,
+  chunks of at most 20 bytes and at most MTU-3, a 60 ms quiet gap
+  after every chunk that enqueueing cannot bypass,
+  write-with-response preferred whenever the characteristic offers
+  it, and bounded retries (4 attempts, then a clear console line)
+  for refused starts and failed statuses.
+- **Connect sequence serialised** — MTU negotiation completes
+  before service discovery (with a fallback if no MTU answer
+  comes), and notification descriptor writes complete before the
+  transport reports ready, so HELLO never races them. The console
+  now shows the write type, negotiated MTU and chunk size.
+- **HELLO bad-frame retry** — a bad-frame answer (0x80 seq 0)
+  retries HELLO promptly (max 4 attempts, 400 ms apart) with a
+  clear console line instead of sitting out the 8 s timeout; other
+  requests log the garbled frame and keep waiting, and a timeout
+  after bad-frame answers says so plainly.
+- 254 JVM tests green (23 new: write-queue serialisation, pacing,
+  MTU chunking, refused/failed chunk retries, HELLO bad-frame
+  retry and its bound).
+
 ## v0.2.11 — 2026-12-24
 
 Field reports the same morning: messages from a station that had
