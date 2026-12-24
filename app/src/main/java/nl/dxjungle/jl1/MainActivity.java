@@ -2,6 +2,7 @@ package nl.dxjungle.jl1;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -50,6 +51,11 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -120,6 +126,17 @@ public class MainActivity extends Activity {
         String failReason = "";
         /** Retransmissions collapsed into this bubble (dedupe). */
         int repeatCount = 1;
+        /** Plain text as typed, for manual Send again (v0.2.16):
+         *  Audio resends re-append location, BT resends plain. */
+        String rawText;
+        /** Sent via Monkey Talkie (radio owns ACK retries). */
+        boolean viaBt;
+        /** Persistent history record id (v0.2.17); 0 = none. */
+        long historyId;
+        /** Also shown in Channel (directed, not for us). */
+        boolean alsoChannel;
+        /** Unread flag, mirrored in the history record. */
+        boolean unread;
     }
 
     /** Result of addIncoming: the bubble + whether it was a repeat. */
@@ -207,9 +224,32 @@ public class MainActivity extends Activity {
     private int rxTrimDb; // -24..+12, digital, before the decoder
     private TextView audioDebugView;
     private boolean audioDebugLoopRunning;
+    /** Directed ACK attempt budget 1..5, default 3 (v0.2.16). */
+    private int ackAttempts = AckRetry.DEFAULT_ATTEMPTS;
+    /** Operator wants acoustic RX (watchdog restarts it). */
+    private boolean rxIntended;
+    private long rxRestartAtMs;
+    private int rxRestartFailures;
+    private int rxRestarts;
+    /** Persisted-state fixes applied at startup, for debug. */
+    private String sanityNote = "";
+    private boolean lowEndDevice;
     private int favourite; // template index
     private String currentChat = BROADCAST;
     private int currentTab = 0;
+
+    /** Persistent message history (v0.2.17), see MessageHistory. */
+    private MessageHistory history = new MessageHistory();
+    /** History load/save problem worth showing in Settings. */
+    private String historyNote = "";
+    private FrameLayout rootFrame;
+    private LinearLayout undoBar;
+    private Runnable undoHideRunnable;
+    // Undo snapshot for the last single-message delete.
+    private Msg undoMsg;
+    private MessageHistory.Record undoRecord;
+    private int undoAllIndex, undoChatIndex, undoChannelIndex;
+    private int undoHistoryIndex;
 
     private final Map<String, List<Msg>> chats = new LinkedHashMap<>();
     /** Every message, chronological, for the All-messages overview. */
@@ -250,10 +290,52 @@ public class MainActivity extends Activity {
         rxTrimDb = Math.max(-24, Math.min(12, prefs.getInt("rxTrimDb", 0)));
         favourite = prefs.getInt("favourite", 1);
         connectionMode = prefs.getInt("connectionMode", 0);
+        ackAttempts = prefs.getInt("ackAttempts",
+                AckRetry.DEFAULT_ATTEMPTS);
         btPin = prefs.getString("btPin", "");
         btAddress = prefs.getString("btAddress", "");
         btName = prefs.getString("btName", "");
+        // Persisted-state sanity (v0.2.16): a bad stored value
+        // must never brick every restart (speed/favourite out
+        // of range crashed, a rejected callsign threw in
+        // onCreate). Correct, write back, name it in debug.
+        PrefsSanity.Result sanity = PrefsSanity.check(
+                callsign, grid, speed, txLevel, favourite,
+                TEMPLATES.length, connectionMode, ackAttempts,
+                prefs.getLong("btLastLogSeq", -1));
+        callsign = sanity.callsign;
+        grid = sanity.grid;
+        speed = sanity.speed;
+        txLevel = sanity.txLevel;
+        favourite = sanity.favourite;
+        connectionMode = sanity.connectionMode;
+        ackAttempts = sanity.ackAttempts;
+        if (sanity.hadFixes()) {
+            sanityNote = sanity.fixesLabel();
+            prefs.edit()
+                    .putString("callsign", callsign)
+                    .putString("grid", grid)
+                    .putInt("speed", speed)
+                    .putInt("txLevel", txLevel)
+                    .putInt("favourite", favourite)
+                    .putInt("connectionMode", connectionMode)
+                    .putInt("ackAttempts", ackAttempts)
+                    .putLong("btLastLogSeq", sanity.btLastLogSeq)
+                    .apply();
+        }
+        ActivityManager activityManager = (ActivityManager)
+                getSystemService(Context.ACTIVITY_SERVICE);
+        lowEndDevice = AudioWatchdog.looksLowEnd(
+                activityManager != null
+                        && activityManager.isLowRamDevice(),
+                Runtime.getRuntime().maxMemory(),
+                Build.VERSION.SDK_INT,
+                Runtime.getRuntime().availableProcessors());
         chats.put(BROADCAST, new ArrayList<>());
+        // Restore the message history before anything can add
+        // to it; a corrupt file skips bad records, never
+        // crashes startup (MessageHistory.parse).
+        loadHistory();
 
         buildSession();
         decoder = new Jl1Modem.StreamDecoder(result -> {
@@ -278,7 +360,19 @@ public class MainActivity extends Activity {
                 }
             });
         });
-        audio = new AudioEngine(this, samples -> decoder.push(samples));
+        audio = new AudioEngine(this, samples -> {
+            // Decoder isolation (v0.2.16): a decoder failure
+            // loses one chunk and resets the stream buffer,
+            // never the capture thread / waterfall.
+            try {
+                decoder.push(samples);
+            } catch (Throwable t) {
+                decoder.reset();
+                lastRxNote = "decoder error ("
+                        + t.getClass().getSimpleName()
+                        + ") — stream reset, RX continues";
+            }
+        });
         audio.setSourceChoice(audioSource);
         audio.setTrimDb(rxTrimDb);
         psk = new PskReporter(status -> ui.post(() -> {
@@ -308,7 +402,7 @@ public class MainActivity extends Activity {
             startLocationUpdates();
         }
 
-        FrameLayout rootFrame = new FrameLayout(this);
+        rootFrame = new FrameLayout(this);
         rootFrame.addView(buildRoot());
         rootFrame.addView(buildSplash(rootFrame));
         applyKeyboardInsets(rootFrame);
@@ -322,12 +416,13 @@ public class MainActivity extends Activity {
         super.onResume();
         activityResumed = true;
         // Whatever arrived with the screen off is seen now.
-        if (currentTab == 0) unread.openChat(currentChat);
+        if (currentTab == 0) markChatRead(currentChat);
         updateUnreadBadges();
     }
 
     @Override protected void onPause() {
         activityResumed = false;
+        persistHistory();
         super.onPause();
     }
 
@@ -373,12 +468,99 @@ public class MainActivity extends Activity {
                 });
             }
         });
+        session.setMaxAttempts(ackAttempts);
     }
 
     private void tickLoop() {
         synchronized (session) { session.tick(); }
         if (psk != null) psk.tick();
+        audioWatchdogTick();
+        refreshAckProgress();
         ui.postDelayed(this::tickLoop, 1000);
+    }
+
+    /**
+     * Capture watchdog (v0.2.16): if acoustic RX is wanted
+     * but the microphone heartbeat went stale (RX thread
+     * died, read error, old phone choked), restart capture
+     * with backoff and say so — never silent death, never a
+     * tight restart loop. Permission loss stops the loop
+     * with a visible status instead of retrying blindly.
+     */
+    private void audioWatchdogTick() {
+        if (audio == null) return;
+        boolean intended = rxIntended && connectionMode == 0;
+        long now = System.currentTimeMillis();
+        AudioWatchdog.Action action = AudioWatchdog.decide(
+                intended, now, audio.getLastCaptureAtMs(),
+                audio.getCaptureStartedAtMs(), rxRestartAtMs,
+                rxRestartFailures);
+        if (action == AudioWatchdog.Action.NONE) {
+            if (intended && audio.isRunning()) {
+                rxRestartFailures = 0;
+                rxOn = true;
+            }
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            rxIntended = false;
+            rxOn = false;
+            setStatus("Microphone permission needed for acoustic RX");
+            return;
+        }
+        if (action == AudioWatchdog.Action.WAIT) {
+            rxOn = false;
+            setStatus("Audio RX stopped ("
+                    + audio.getLastError()
+                    + ") — restarting…");
+            return;
+        }
+        rxRestartAtMs = now;
+        rxRestarts++;
+        audio.stopRx();
+        rxOn = audio.startRx();
+        if (rxOn) {
+            rxRestartFailures = 0;
+            setStatus("Audio RX restarted (watchdog #"
+                    + rxRestarts + ") · " + SPEED_NAMES[speed]);
+        } else {
+            rxRestartFailures++;
+            setStatus("Audio RX restart failed: "
+                    + audio.getLastError() + " — retrying");
+        }
+        if (currentTab == 3) refreshAudioDebug();
+    }
+
+    /**
+     * Keep pending bubbles honest (v0.2.16): Audio shows
+     * attempt x/N + countdown from the session, Bluetooth
+     * shows the radio waiting time. Refreshes the chat once
+     * a second only while something is pending.
+     */
+    private void refreshAckProgress() {
+        boolean anyPending = false;
+        for (Msg m : allMessages) {
+            if (!m.mine || m.ackEntry == null
+                    || m.ackEntry.state
+                            != AckTracker.State.PENDING) {
+                continue;
+            }
+            anyPending = true;
+            if (!m.viaBt && session != null) {
+                Jl1Protocol.Session.Progress progress;
+                synchronized (session) {
+                    progress = session.progress(m.msgId);
+                }
+                if (progress != null) {
+                    ackTracker.noteAttempt(m.ackEntry,
+                            progress.attempt,
+                            progress.maxAttempts,
+                            progress.nextAttemptAtMs);
+                }
+            }
+        }
+        if (anyPending && currentTab == 0) refreshChat();
     }
 
     private void requestPermissionsIfNeeded() {
@@ -685,17 +867,31 @@ public class MainActivity extends Activity {
         // decoder and not for the scope (SendRouter decides).
         if (!SendRouter.audioCaptureAllowed(connectionMode == 1)) {
             rxOn = false;
+            rxIntended = false;
             setStatus("Monkey Talkie mode — audio RX/TX off");
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
+            rxIntended = false;
             setStatus("Microphone permission needed for acoustic RX");
             return;
         }
+        // Intended even when this start fails: the watchdog
+        // keeps retrying with backoff and shows the error.
+        rxIntended = true;
         rxOn = audio.startRx();
         setStatus(rxOn ? "Listening (acoustic) · " + SPEED_NAMES[speed]
-                : "Could not start microphone");
+                : "Could not start microphone: "
+                        + audio.getLastError() + " — retrying");
+    }
+
+    /** Operator stop: watchdog must not resurrect RX. */
+    private void stopRxByUser() {
+        rxIntended = false;
+        rxOn = false;
+        audio.stopRx();
+        setStatus("RX stopped");
     }
 
     // ------------------------------------------------------------ TX path
@@ -853,9 +1049,16 @@ public class MainActivity extends Activity {
             int msgId; synchronized (session) { msgId = session.sendChat(text, dst); }
             Msg m = new Msg();
             m.from = callsign; m.dst = dst; m.text = text;
+            m.rawText = rawText; m.viaBt = false;
             m.at = System.currentTimeMillis(); m.msgId = msgId; m.mine = true;
             m.ackEntry = ackTracker.register(dst, text, msgId, m.at, m);
-            m.status = BROADCAST.equals(dst) ? "broadcast · no ACK" : "sent · waiting ACK";
+            if (m.ackEntry != null) {
+                ackTracker.noteAttempt(m.ackEntry, 1,
+                        ackAttempts, 0);
+            }
+            m.status = BROADCAST.equals(dst) ? "broadcast · no ACK"
+                    : "sent · " + AckRetry.waitingLabel(1,
+                            ackAttempts, 0, m.at);
             addOwnMessage(dst, m);
             if (currentTab == 0) refreshChat();
         } catch (Exception e) {
@@ -956,6 +1159,7 @@ public class MainActivity extends Activity {
                                String dst, int quickIndex, String label) {
         Msg m = new Msg();
         m.from = effectiveIdentity(); m.dst = dst; m.mine = true;
+        m.viaBt = true;
         m.at = System.currentTimeMillis();
         String text = null;
         if (route == SendRouter.Route.BT_QUICK) {
@@ -964,6 +1168,7 @@ public class MainActivity extends Activity {
             text = rawText == null ? "" : rawText.trim();
             m.text = text;
         }
+        m.rawText = text;
         if (route == SendRouter.Route.BT_DIRECTED) {
             m.ackEntry = ackTracker.register(dst, text, -1, m.at, m);
         }
@@ -993,11 +1198,15 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     String out = output == null ? "" : output.trim();
                     if (status == FerriteLink.STATUS_OK) {
-                        ackTracker.setMsgId(m.ackEntry,
-                                AckTracker.parseQueuedMsgId(out));
+                        m.msgId = AckTracker.parseQueuedMsgId(out);
+                        ackTracker.setMsgId(m.ackEntry, m.msgId);
                         m.status = label + " via Monkey Talkie · " + out
                                 + (m.ackEntry != null
-                                        ? " · waiting ACK" : "")
+                                        ? " · " + AckRetry
+                                                .radioWaitingLabel(
+                                                        m.at,
+                                                        System.currentTimeMillis())
+                                        : "")
                                 + " · radio identity";
                         btConsole("JL1 " + label + ": " + out);
                     } else if (out.startsWith("Update Monkey")) {
@@ -1016,6 +1225,7 @@ public class MainActivity extends Activity {
                                 + out);
                         if (beaconSend && beacon != null) beacon.stop();
                     }
+                    syncMessage(m);
                     // Visible wherever the user tapped: header
                     // always, toast when the bubble is off-screen.
                     setStatus(m.status);
@@ -1141,6 +1351,7 @@ public class MainActivity extends Activity {
             Msg head = btLongMessages.get(jl1.from + "/" + record.id);
             if (head != null) {
                 head.text = head.text + jl1.text;
+                syncMessage(head);
                 if (currentTab == 0) refreshChat();
                 return;
             }
@@ -1169,6 +1380,450 @@ public class MainActivity extends Activity {
         setStatus("Heard " + jl1.from + " via Monkey Talkie");
     }
 
+
+    // ------------------------------------------------- message history
+    // Persistent history + delete (v0.2.17). The model, caps
+    // and corruption tolerance live in MessageHistory; here we
+    // own the app-private file and keep bubbles, unread badge,
+    // dedupe and the ACK tracker in step with the records.
+
+    private File historyFile() {
+        return new File(getFilesDir(), "message-history.txt");
+    }
+
+    /**
+     * Restore chats, All messages, unread badge, stations,
+     * dedupe and ACK states from the stored history. A message
+     * that was still waiting for its ACK when the app stopped
+     * comes back UNKNOWN (green check only if a late ACK with
+     * the exact id still lands), never stuck waiting. Any
+     * failure starts empty with a note in Settings — startup
+     * must never crash on stored state.
+     */
+    private void loadHistory() {
+        try {
+            File file = historyFile();
+            if (!file.exists()) return;
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (FileInputStream in = new FileInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    bytes.write(buffer, 0, read);
+                }
+            }
+            MessageHistory.Loaded loaded = MessageHistory.parse(
+                    new String(bytes.toByteArray(),
+                            StandardCharsets.UTF_8));
+            history = loaded.history;
+            if (loaded.skipped > 0) {
+                historyNote = loaded.skipped
+                        + " corrupt history record(s) were skipped "
+                        + "on load; the rest was restored.";
+            }
+            long now = System.currentTimeMillis();
+            for (MessageHistory.Record r : history.records()) {
+                Msg m = msgFromRecord(r);
+                chatFor(m.chatKey).add(m);
+                if (m.alsoChannel) chatFor(BROADCAST).add(m);
+                allMessages.add(m);
+                if (!m.mine) {
+                    // Heard stations come back with the history
+                    // (no PSK re-report for old messages).
+                    if (m.from != null && !"?".equals(m.from)) {
+                        Station station = stations.get(m.from);
+                        if (station == null) {
+                            station = new Station();
+                            station.identity = m.from;
+                            stations.put(m.from, station);
+                        }
+                        if (m.at >= station.lastAt) {
+                            station.lastAt = m.at;
+                            if (m.snr != null) station.snr = m.snr;
+                            Distance.Parsed heard =
+                                    Distance.parse(m.text);
+                            if (heard != null
+                                    && !heard.grid.isEmpty()) {
+                                station.grid = heard.grid;
+                            }
+                        }
+                    }
+                    // A retransmission right after the restart
+                    // still collapses into this bubble (xN).
+                    if (now - m.at < MessageDedupe.WINDOW_MS) {
+                        dedupe.restore(m.from, m.dst, m.text,
+                                m.ack, m.msgId, m.at,
+                                m.repeatCount);
+                        dedupeBubbles.put(MessageDedupe.key(
+                                m.from, m.dst, m.text, m.ack,
+                                m.msgId), m);
+                    }
+                }
+            }
+            unread.restore(history.unreadCounts());
+        } catch (Throwable t) {
+            history = new MessageHistory();
+            chats.clear();
+            chats.put(BROADCAST, new ArrayList<>());
+            allMessages.clear();
+            historyNote = "Message history could not be loaded ("
+                    + t.getClass().getSimpleName()
+                    + ") — starting empty; new messages are "
+                    + "stored again.";
+        }
+    }
+
+    private Msg msgFromRecord(MessageHistory.Record r) {
+        Msg m = new Msg();
+        m.historyId = r.id;
+        m.chatKey = r.chatKey;
+        m.alsoChannel = r.alsoChannel;
+        m.from = r.from;
+        m.dst = r.dst;
+        m.text = r.text;
+        m.rawText = r.rawText.isEmpty() ? null : r.rawText;
+        m.status = r.status;
+        m.failReason = r.failReason;
+        m.mine = r.mine;
+        m.ack = r.ack;
+        m.viaBt = r.viaBt;
+        m.unread = r.unread;
+        m.at = r.at;
+        m.msgId = r.msgId;
+        m.repeatCount = r.repeatCount;
+        m.snr = r.hasSnr ? r.snr : null;
+        if (m.mine
+                && r.ackState != MessageHistory.AckState.NONE) {
+            AckTracker.Entry entry = ackTracker.register(
+                    r.dst, r.text, r.msgId, r.at, m);
+            if (entry != null) {
+                entry.state = AckTracker.State.valueOf(
+                        r.ackState.name());
+                entry.ackAt = r.ackAt;
+                entry.failReason = r.ackFailReason;
+                entry.maxAttempts = r.ackMaxAttempts;
+                entry.attempt = r.ackMaxAttempts;
+                m.ackEntry = entry;
+            }
+        }
+        return m;
+    }
+
+    private void fillRecord(MessageHistory.Record r, Msg m) {
+        r.chatKey = m.chatKey == null ? BROADCAST : m.chatKey;
+        r.alsoChannel = m.alsoChannel;
+        r.from = m.from == null ? "" : m.from;
+        r.dst = m.dst == null ? BROADCAST : m.dst;
+        r.text = m.text == null ? "" : m.text;
+        r.rawText = m.rawText == null ? "" : m.rawText;
+        r.status = m.status == null ? "" : m.status;
+        r.failReason = m.failReason == null ? "" : m.failReason;
+        r.mine = m.mine;
+        r.ack = m.ack;
+        r.viaBt = m.viaBt;
+        r.unread = m.unread;
+        r.at = m.at;
+        r.msgId = m.msgId;
+        r.repeatCount = Math.max(1, m.repeatCount);
+        r.hasSnr = m.snr != null;
+        r.snr = m.snr == null ? 0 : m.snr;
+        if (m.ackEntry == null) {
+            r.ackState = MessageHistory.AckState.NONE;
+            r.ackAt = -1;
+            r.ackMaxAttempts = 0;
+            r.ackFailReason = "";
+        } else {
+            r.ackState = MessageHistory.AckState.valueOf(
+                    m.ackEntry.state.name());
+            r.ackAt = m.ackEntry.ackAt;
+            r.ackMaxAttempts = m.ackEntry.maxAttempts;
+            r.ackFailReason = m.ackEntry.failReason == null
+                    ? "" : m.ackEntry.failReason;
+        }
+    }
+
+    /** Store a new bubble; pruned oldest bubbles go with it. */
+    private void registerHistory(Msg m) {
+        MessageHistory.Record record = new MessageHistory.Record();
+        fillRecord(record, m);
+        List<MessageHistory.Record> pruned = history.add(record);
+        m.historyId = record.id;
+        for (MessageHistory.Record old : pruned) {
+            Msg bubble = bubbleByHistoryId(old.id);
+            if (bubble != null && bubble != m) {
+                removeBubble(bubble);
+            }
+        }
+        persistHistory();
+    }
+
+    /** A bubble changed (ACK, repeat, status): store it again. */
+    private void syncMessage(Msg m) {
+        if (m == null || m.historyId <= 0) return;
+        MessageHistory.Record record = history.byId(m.historyId);
+        if (record == null) return;
+        fillRecord(record, m);
+        persistHistory();
+    }
+
+    /** Write the history file (temp file + rename, atomic). */
+    private void persistHistory() {
+        try {
+            File file = historyFile();
+            File tmp = new File(getFilesDir(),
+                    "message-history.txt.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(history.serialize()
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(file)) {
+                try (FileOutputStream out =
+                        new FileOutputStream(file)) {
+                    out.write(history.serialize()
+                            .getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.delete();
+            }
+        } catch (Throwable t) {
+            historyNote = "Message history could not be saved ("
+                    + t.getClass().getSimpleName() + ").";
+        }
+    }
+
+    private Msg bubbleByHistoryId(long historyId) {
+        for (Msg m : allMessages) {
+            if (m.historyId == historyId) return m;
+        }
+        return null;
+    }
+
+    /**
+     * Take one bubble out of every list and tracker it lives
+     * in (chat, Channel copy, All messages, dedupe, ACK,
+     * long-message parts). The history record is the caller's
+     * job. Deleting forgets the dedupe entry: hearing the
+     * same message again afterwards shows it as new.
+     */
+    private void removeBubble(Msg m) {
+        allMessages.remove(m);
+        List<Msg> chat = chats.get(m.chatKey);
+        if (chat != null) chat.remove(m);
+        if (m.alsoChannel) {
+            List<Msg> channel = chats.get(BROADCAST);
+            if (channel != null) channel.remove(m);
+        }
+        if (!m.mine) {
+            dedupe.forget(m.from, m.dst, m.text, m.ack, m.msgId);
+        }
+        dedupeBubbles.values().removeIf(b -> b == m);
+        btLongMessages.values().removeIf(b -> b == m);
+        ackTracker.forget(m.ackEntry);
+    }
+
+    /** Badge counts always derive from the stored flags. */
+    private void syncUnread() {
+        unread.restore(history.unreadCounts());
+        updateUnreadBadges();
+    }
+
+    /**
+     * Opening a chat (or All messages) clears its unread
+     * flags in the history too, so the badge is right after
+     * a restart as well.
+     */
+    private void markChatRead(String key) {
+        if (key == null) return;
+        int changed = history.markRead(key);
+        if (changed > 0) {
+            boolean all = UnreadChats.ALL.equals(key);
+            for (Msg m : allMessages) {
+                if (m.unread && (all || key.equals(m.chatKey))) {
+                    m.unread = false;
+                }
+            }
+            persistHistory();
+        }
+        syncUnread();
+    }
+
+    /**
+     * Delete one message everywhere it shows, with an Undo
+     * bar (no confirmation needed for a single message).
+     */
+    private void deleteMessage(Msg m) {
+        if (m == null) return;
+        undoMsg = m;
+        MessageHistory.Record record = history.byId(m.historyId);
+        undoRecord = record == null ? null : record.copy();
+        undoHistoryIndex = history.indexOf(m.historyId);
+        undoAllIndex = allMessages.indexOf(m);
+        List<Msg> chat = chats.get(m.chatKey);
+        undoChatIndex = chat == null ? -1 : chat.indexOf(m);
+        List<Msg> channel = chats.get(BROADCAST);
+        undoChannelIndex = m.alsoChannel && channel != null
+                ? channel.indexOf(m) : -1;
+        history.delete(m.historyId);
+        removeBubble(m);
+        syncUnread();
+        persistHistory();
+        if (currentTab == 0) refreshChat();
+        showUndoBar();
+    }
+
+    /** Put the last deleted message back exactly where it was. */
+    private void undoDelete() {
+        hideUndoBar();
+        Msg m = undoMsg;
+        if (m == null || undoRecord == null) return;
+        undoMsg = null;
+        history.restoreAt(undoHistoryIndex, undoRecord);
+        undoRecord = null;
+        insertAt(allMessages, undoAllIndex, m);
+        insertAt(chatFor(m.chatKey), undoChatIndex, m);
+        if (m.alsoChannel) {
+            insertAt(chatFor(BROADCAST), undoChannelIndex, m);
+        }
+        if (m.ackEntry != null) {
+            AckTracker.Entry old = m.ackEntry;
+            AckTracker.Entry entry = ackTracker.register(
+                    m.dst, m.text, m.msgId, m.at, m);
+            if (entry != null) {
+                entry.state = old.state;
+                entry.ackAt = old.ackAt;
+                entry.failReason = old.failReason;
+                entry.maxAttempts = old.maxAttempts;
+                entry.attempt = old.attempt;
+                m.ackEntry = entry;
+            }
+        }
+        if (!m.mine
+                && System.currentTimeMillis() - m.at
+                        < MessageDedupe.WINDOW_MS) {
+            dedupe.restore(m.from, m.dst, m.text, m.ack,
+                    m.msgId, m.at, m.repeatCount);
+            dedupeBubbles.put(MessageDedupe.key(m.from, m.dst,
+                    m.text, m.ack, m.msgId), m);
+        }
+        syncUnread();
+        persistHistory();
+        if (currentTab == 0) refreshChat();
+    }
+
+    private static void insertAt(List<Msg> list, int index, Msg m) {
+        int at = index < 0 ? list.size()
+                : Math.min(index, list.size());
+        list.add(at, m);
+    }
+
+    /** Small Undo bar over the chat, gone after a few seconds. */
+    private void showUndoBar() {
+        if (rootFrame == null) return;
+        hideUndoBar();
+        undoBar = new LinearLayout(this);
+        undoBar.setOrientation(LinearLayout.HORIZONTAL);
+        undoBar.setGravity(Gravity.CENTER_VERTICAL);
+        undoBar.setBackground(rounded(PANEL, dp(14), LINE));
+        undoBar.setPadding(dp(16), dp(6), dp(8), dp(6));
+        TextView label = text("Message deleted", 15, TEXT);
+        undoBar.addView(label, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button undo = new Button(this);
+        undo.setText("Undo");
+        undo.setTextColor(GREEN2);
+        undo.setAllCaps(false);
+        undo.setBackgroundColor(Color.TRANSPARENT);
+        undo.setOnClickListener(v -> undoDelete());
+        undoBar.addView(undo);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM;
+        lp.setMargins(dp(12), 0, dp(12), dp(84));
+        rootFrame.addView(undoBar, lp);
+        undoHideRunnable = this::hideUndoBar;
+        ui.postDelayed(undoHideRunnable, 6000);
+    }
+
+    private void hideUndoBar() {
+        if (undoHideRunnable != null) {
+            ui.removeCallbacks(undoHideRunnable);
+            undoHideRunnable = null;
+        }
+        if (undoBar != null && rootFrame != null) {
+            rootFrame.removeView(undoBar);
+        }
+        undoBar = null;
+    }
+
+    /**
+     * Clear one chat (or everything from All messages), after
+     * a destructive confirmation that says what goes: the
+     * messages also leave All messages, and directed messages
+     * shown in Channel leave their own chat too (one record).
+     * Heard stations stay — they are not messages.
+     */
+    private void confirmClearChat(String key) {
+        int count = history.countInChat(key);
+        String label = UnreadChats.ALL.equals(key)
+                ? "all messages" : chatLabel(key);
+        if (count == 0) {
+            toast("Nothing to clear in " + label);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Clear " + label + "?")
+                .setMessage("Delete " + count + " message"
+                        + (count == 1 ? "" : "s") + " from "
+                        + label + "? They also disappear from "
+                        + "All messages"
+                        + (BROADCAST.equals(key)
+                                ? " and from their own directed "
+                                        + "chats" : "")
+                        + ". This cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) ->
+                        clearChatMessages(key))
+                .show();
+    }
+
+    private void clearChatMessages(String key) {
+        List<MessageHistory.Record> removed =
+                history.clearChat(key);
+        for (MessageHistory.Record r : removed) {
+            Msg bubble = bubbleByHistoryId(r.id);
+            if (bubble != null) removeBubble(bubble);
+        }
+        hideUndoBar();
+        undoMsg = null;
+        undoRecord = null;
+        syncUnread();
+        persistHistory();
+        if (currentTab == 0) refreshChat();
+        toast("Cleared " + removed.size() + " message"
+                + (removed.size() == 1 ? "" : "s"));
+    }
+
+    /** Settings: clear the whole stored history, confirmed. */
+    private void confirmClearAllHistory() {
+        int count = history.size();
+        if (count == 0) {
+            toast("Message history is already empty");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Clear all message history?")
+                .setMessage("Delete all " + count + " stored "
+                        + "message" + (count == 1 ? "" : "s")
+                        + " from every chat and All messages? "
+                        + "This cannot be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete all", (d, w) -> {
+                    clearChatMessages(UnreadChats.ALL);
+                    if (currentTab == 3) showTab(3);
+                })
+                .show();
+    }
+
     // ------------------------------------------------------------ RX events
     private List<Msg> chatFor(String key) {
         List<Msg> list = chats.get(key);
@@ -1179,8 +1834,10 @@ public class MainActivity extends Activity {
     /** Own message: in its chat and in All messages, never unread. */
     private void addOwnMessage(String dst, Msg m) {
         m.chatKey = dst;
+        m.unread = false;
         chatFor(dst).add(m);
         allMessages.add(m);
+        registerHistory(m);
     }
 
     private String chatLabel(String key) {
@@ -1209,7 +1866,7 @@ public class MainActivity extends Activity {
     /** Open a chat (or All messages) and clear its unread badge. */
     private void openChat(String key) {
         currentChat = key;
-        unread.openChat(key);
+        markChatRead(key);
         showTab(0);
     }
 
@@ -1248,6 +1905,7 @@ public class MainActivity extends Activity {
                 existing.repeatCount = deduped.count;
                 existing.at = now;
                 if (snr != null) existing.snr = snr;
+                syncMessage(existing);
                 in.msg = existing;
                 in.duplicate = true;
                 // Still heard: keep the station fresh, but no new
@@ -1274,19 +1932,24 @@ public class MainActivity extends Activity {
                                 : " · radio ACKs automatically"
                         : "");
         m.chatKey = route.chatKey;
+        m.msgId = msgId;
+        m.alsoChannel = route.alsoChannel;
         chatFor(route.chatKey).add(m);
         if (route.alsoChannel) chatFor(BROADCAST).add(m);
         allMessages.add(m);
         dedupeBubbles.put(dedupeKey, m);
         if (dedupeBubbles.size() > 512) dedupeBubbles.clear();
-        ensureChatChip(route.chatKey);
         boolean visible = activityResumed && currentTab == 0
                 && (route.chatKey.equals(currentChat)
                         || UnreadChats.ALL.equals(currentChat)
                         || (route.alsoChannel
                                 && BROADCAST.equals(currentChat)));
-        unread.incoming(route.chatKey, visible);
-        updateUnreadBadges();
+        // Unread is a flag on the stored record (v0.2.17), so
+        // the badge survives a restart and deletes stay exact.
+        m.unread = !visible;
+        registerHistory(m);
+        ensureChatChip(route.chatKey);
+        syncUnread();
         // A grid sent with the message also places the station (and
         // feeds PSK Reporter), not just the distance label. The
         // station is auto-created: no manual adding needed.
@@ -1394,6 +2057,7 @@ public class MainActivity extends Activity {
         if (m != null) {
             m.status = "ACK received \u2713 from " + from;
             m.failReason = "";
+            syncMessage(m);
         }
         if (r.duplicate) {
             btConsole("ACK from " + from + " again (duplicate) — "
@@ -1424,6 +2088,7 @@ public class MainActivity extends Activity {
             Msg m = (Msg) r.entry.ref;
             m.status = "ACK received \u2713 from " + from;
             m.failReason = "";
+            syncMessage(m);
         }
         setStatus(r.duplicate
                 ? "ACK \u2713 from " + from + " again (duplicate)"
@@ -1440,12 +2105,14 @@ public class MainActivity extends Activity {
             Msg m = (Msg) r.entry.ref;
             m.status = "ACK received \u2713";
             m.failReason = "";
+            syncMessage(m);
         } else {
             // Fallback for a bubble the tracker does not know.
             for (Msg m : allMessages) {
                 if (m.mine && m.msgId == msgId) {
                     m.status = "ACK received \u2713";
                     m.failReason = "";
+                    syncMessage(m);
                 }
             }
         }
@@ -1460,19 +2127,26 @@ public class MainActivity extends Activity {
             markAck(msgId);
             return;
         }
-        AckTracker.Entry e = ackTracker.failById(msgId, "no ACK");
+        // Attempt budget exhausted: gave-up state, distinct
+        // from a refusal; tap the bubble to send again. A
+        // late ACK still revives it to the green check.
+        AckTracker.Entry e = ackTracker.gaveUpById(msgId,
+                ackAttempts);
         if (e != null && e.ref instanceof Msg) {
             Msg m = (Msg) e.ref;
-            m.status = "no ACK";
-            m.failReason = "no ACK received";
+            m.status = AckRetry.gaveUpLabel(ackAttempts);
+            m.failReason = m.status;
+            syncMessage(m);
         } else {
             for (Msg m : allMessages) {
-                if (m.mine && m.msgId == msgId) {
-                    m.status = "no ACK";
-                    m.failReason = "no ACK received";
+                if (m.mine && m.msgId == msgId && !m.viaBt) {
+                    m.status = AckRetry.gaveUpLabel(ackAttempts);
+                    m.failReason = m.status;
+                    syncMessage(m);
                 }
             }
         }
+        setStatus(AckRetry.gaveUpLabel(ackAttempts));
         if (currentTab == 0) refreshChat();
     }
 
@@ -1528,6 +2202,7 @@ public class MainActivity extends Activity {
         // look at: the panel is hidden entirely and the space goes
         // to the chats/console below (no capture runs for it).
         scope = new AudioScopeView(this);
+        scope.setLowEndMode(lowEndDevice);
         LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
         scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
@@ -1640,7 +2315,7 @@ public class MainActivity extends Activity {
                 StationTap.forStation(identity, effectiveIdentity());
         if (target.directed) chatFor(target.chatKey);
         currentChat = target.chatKey;
-        unread.openChat(target.chatKey);
+        markChatRead(target.chatKey);
         showTab(0);
         if (target.focusComposer) focusComposer();
     }
@@ -1655,7 +2330,7 @@ public class MainActivity extends Activity {
 
     private void showTab(int tab) {
         currentTab = tab;
-        if (tab == 0) unread.openChat(currentChat);
+        if (tab == 0) markChatRead(currentChat);
         for (int i = 0; i < tabButtons.length; i++) {
             tabButtons[i].setTextColor(i == tab ? GREEN2 : MUTED);
         }
@@ -1693,12 +2368,24 @@ public class MainActivity extends Activity {
                     openChat(key);
                 }
             });
+            // Long-press a chat chip clears that chat (with
+            // confirmation); All messages clears everything.
+            b.setOnLongClickListener(v -> {
+                confirmClearChat(key);
+                return true;
+            });
             chatPickerButtons.put(key, b);
             picker.addView(b);
         }
         Button newChat = chip("+ Station", false);
         newChat.setOnClickListener(v -> promptNewChat());
         picker.addView(newChat);
+        Button clearChat = chip(UnreadChats.ALL.equals(currentChat)
+                ? "\uD83D\uDDD1 Clear all" : "\uD83D\uDDD1 Clear chat",
+                false);
+        clearChat.setOnClickListener(v ->
+                confirmClearChat(currentChat));
+        picker.addView(clearChat);
         page.addView(pickerScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
 
@@ -1828,12 +2515,34 @@ public class MainActivity extends Activity {
                 TextView check = text("\u2713", 13, GREEN2);
                 check.setGravity(Gravity.END);
                 bubble.addView(check);
+            } else if (m.mine && m.ackEntry != null
+                    && m.ackEntry.state
+                            == AckTracker.State.GAVE_UP) {
+                // Gave up after the full attempt budget:
+                // distinct from pending and from a refusal.
+                bubble.addView(text("\u26a0 " + AckRetry
+                        .gaveUpLabel(m.ackEntry.maxAttempts > 0
+                                ? m.ackEntry.maxAttempts
+                                : ackAttempts), 12, AMBER));
             } else if (m.mine && m.failReason != null
                     && !m.failReason.isEmpty()) {
                 bubble.addView(text("\u26a0 " + m.failReason, 12, AMBER));
             } else if (m.mine && m.ackEntry != null
                     && m.ackEntry.state == AckTracker.State.PENDING) {
-                TextView pending = text("\u2026 waiting ACK", 11, MUTED);
+                // Show what the app is doing (v0.2.16): Audio
+                // attempt x/N + countdown, BT radio waiting
+                // time (radio retries, app does not resend).
+                long now = System.currentTimeMillis();
+                String pendingLabel = m.viaBt
+                        ? "\u2026 " + AckRetry.radioWaitingLabel(
+                                m.at, now)
+                        : "\u2026 " + AckRetry.waitingLabel(
+                                Math.max(1, m.ackEntry.attempt),
+                                m.ackEntry.maxAttempts > 0
+                                        ? m.ackEntry.maxAttempts
+                                        : ackAttempts,
+                                m.ackEntry.nextAttemptAt, now);
+                TextView pending = text(pendingLabel, 11, MUTED);
                 pending.setGravity(Gravity.END);
                 bubble.addView(pending);
             }
@@ -1872,7 +2581,7 @@ public class MainActivity extends Activity {
         sb.append("To: ").append(BROADCAST.equals(m.dst)
                 ? "Channel (all stations)" : m.dst).append('\n');
         sb.append("Time: ").append(new SimpleDateFormat(
-                "HH:mm:ss", Locale.US).format(new Date(m.at)))
+                "dd MMM HH:mm:ss", Locale.US).format(new Date(m.at)))
                 .append('\n');
         String grid = display.grid;
         Station station = stations.get(m.from);
@@ -1899,6 +2608,7 @@ public class MainActivity extends Activity {
         }
         if (m.ackEntry != null) {
             sb.append("ACK: ");
+            long now = System.currentTimeMillis();
             switch (m.ackEntry.state) {
                 case ACKED:
                     sb.append("received \u2713");
@@ -1908,12 +2618,32 @@ public class MainActivity extends Activity {
                                         new Date(m.ackEntry.ackAt)));
                     }
                     break;
+                case GAVE_UP:
+                    sb.append(AckRetry.gaveUpLabel(
+                            m.ackEntry.maxAttempts > 0
+                                    ? m.ackEntry.maxAttempts
+                                    : ackAttempts));
+                    sb.append("\nSend again below resends it "
+                            + "manually as a new message.");
+                    break;
                 case FAILED:
                     sb.append("failed — ")
                             .append(m.ackEntry.failReason);
                     break;
+                case UNKNOWN:
+                    sb.append(AckRetry.unknownLabel());
+                    sb.append("\nSend again below resends it "
+                            + "manually as a new message.");
+                    break;
                 default:
-                    sb.append("waiting \u2026");
+                    sb.append(m.viaBt
+                            ? AckRetry.radioWaitingLabel(m.at, now)
+                            : AckRetry.waitingLabel(
+                                    Math.max(1, m.ackEntry.attempt),
+                                    m.ackEntry.maxAttempts > 0
+                                            ? m.ackEntry.maxAttempts
+                                            : ackAttempts,
+                                    m.ackEntry.nextAttemptAt, now));
                     break;
             }
             sb.append('\n');
@@ -1930,9 +2660,26 @@ public class MainActivity extends Activity {
         }
         TextView body = text(sb.toString().trim(), 15, TEXT);
         body.setPadding(dp(20), dp(16), dp(20), dp(8));
+        // Delete lives in the details (long-press a bubble):
+        // one message, everywhere it shows, with Undo after.
+        LinearLayout details = new LinearLayout(this);
+        details.setOrientation(LinearLayout.VERTICAL);
+        details.addView(body);
+        Button delete = new Button(this);
+        delete.setText("\uD83D\uDDD1 Delete message");
+        delete.setTextColor(AMBER);
+        delete.setAllCaps(false);
+        delete.setBackground(rounded(SECONDARY, dp(12),
+                SECONDARY_BORDER));
+        LinearLayout.LayoutParams deleteLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        deleteLp.setMargins(dp(20), dp(8), dp(20), dp(16));
+        details.addView(delete, deleteLp);
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(display.text)
-                .setView(body)
+                .setView(details)
                 .setNegativeButton("Close", null);
         // Reply target: the peer of a directed chat, else the
         // sender of a broadcast (never ourselves).
@@ -1954,7 +2701,29 @@ public class MainActivity extends Activity {
             builder.setPositiveButton("Open chat",
                     (d, w) -> openChat(m.chatKey));
         }
-        builder.show();
+        // Manual retry (v0.2.16): always the operator's call.
+        // Audio gave-up/failed and BT pending/failed directed
+        // messages can be resent; the app never resends a BT
+        // message by itself (the radio owns its retry).
+        if (m.mine && m.ackEntry != null
+                && m.rawText != null && !m.rawText.isEmpty()
+                && m.ackEntry.state != AckTracker.State.ACKED) {
+            builder.setNeutralButton("Send again",
+                    (d, w) -> resendMessage(m));
+        }
+        AlertDialog dialog = builder.create();
+        delete.setOnClickListener(v -> {
+            dialog.dismiss();
+            deleteMessage(m);
+        });
+        dialog.show();
+    }
+
+    /** Manual resend of a directed message, same route as now. */
+    private void resendMessage(Msg m) {
+        if (m == null || m.rawText == null || m.dst == null) return;
+        setStatus("Sending again to " + m.dst + "…");
+        sendText(m.rawText, m.dst);
     }
 
     /** Station details (long-press in Stations); tap chats. */
@@ -2200,6 +2969,7 @@ public class MainActivity extends Activity {
                     stopTxQueue();
                     applyScopeVisibility();
                     if (index == 1) {
+                        rxIntended = false;
                         audio.stopRx();
                         rxOn = false;
                         // Phone position feeds Audio settings
@@ -2220,6 +2990,35 @@ public class MainActivity extends Activity {
                     showTab(3);
                 }));
         if (connectionMode == 1) page.addView(buildMonkeyPanel());
+
+        // ACK attempt budget (v0.2.16): visible in both modes
+        // so the behaviour is explainable everywhere; the app
+        // only resends in Audio mode (radio owns BT retries).
+        page.addView(sectionTitle("ACK retries"));
+        page.addView(text("Max attempts for a directed message "
+                + "without ACK (first send included, default 3)",
+                13, MUTED));
+        LinearLayout ackRow = new LinearLayout(this);
+        for (int n = AckRetry.MIN_ATTEMPTS;
+                n <= AckRetry.MAX_ATTEMPTS; n++) {
+            final int attempts = n;
+            Button b = chip(String.valueOf(n),
+                    n == ackAttempts);
+            b.setOnClickListener(v -> {
+                ackAttempts = AckRetry.clampAttempts(attempts);
+                prefs.edit().putInt("ackAttempts", ackAttempts)
+                        .apply();
+                synchronized (session) {
+                    session.setMaxAttempts(ackAttempts);
+                }
+                setStatus("ACK attempts: max " + ackAttempts
+                        + " (Audio; radio retries over Bluetooth)");
+                showTab(3);
+            });
+            ackRow.addView(b);
+        }
+        page.addView(ackRow);
+        page.addView(text(AckRetry.settingsNote(), 14, MUTED));
 
         if (SendRouter.appIdentitySettingsVisible(connectionMode == 1)) {
         page.addView(sectionTitle("Send location"));
@@ -2259,6 +3058,7 @@ public class MainActivity extends Activity {
             speedRow.addView(b);
         }
         page.addView(speedRow);
+        page.addView(text(AudioLevels.levelGuidance(), 13, MUTED));
         page.addView(text("TX audio level: " + txLevel + "%", 13, MUTED));
         SeekBar level = new SeekBar(this);
         level.setMax(100);
@@ -2329,9 +3129,9 @@ public class MainActivity extends Activity {
                 + "frequency. Tune the radio yourself — 434.750 FM is the "
                 + "frequency most JL1 stations use. Keep levels low: FM limiters "
                 + "distort loud data audio.", 14, MUTED));
-        Button rxToggle = actionButton(rxOn ? "Stop acoustic RX" : "Start acoustic RX");
+        Button rxToggle = actionButton(rxOn || rxIntended ? "Stop acoustic RX" : "Start acoustic RX");
         rxToggle.setOnClickListener(v -> {
-            if (rxOn) { audio.stopRx(); rxOn = false; setStatus("RX stopped"); }
+            if (rxOn || rxIntended) stopRxByUser();
             else startRx();
             showTab(3);
         });
@@ -2405,6 +3205,26 @@ public class MainActivity extends Activity {
                 + "minutes, as PSK Reporter asks. Nothing is reported while "
                 + "this is off.", 13, MUTED));
 
+        page.addView(sectionTitle("Message history"));
+        page.addView(text("Sent and received messages are stored "
+                + "on this phone and come back after a restart — "
+                + "per chat and in All messages, with unread "
+                + "badges and ACK checks. At most "
+                + MessageHistory.MAX_TOTAL + " messages are kept ("
+                + MessageHistory.MAX_PER_CHAT + " per chat); the "
+                + "oldest are removed first. Long-press a message "
+                + "to delete it (with Undo); long-press a chat "
+                + "chip or use Clear chat in Chats to clear a "
+                + "whole chat."
+                + (historyNote.isEmpty() ? "" : "\n" + historyNote),
+                14, MUTED));
+        Button clearHistory = actionButton(
+                "Clear all message history (" + history.size()
+                        + " stored)");
+        clearHistory.setOnClickListener(v ->
+                confirmClearAllHistory());
+        page.addView(clearHistory);
+
         page.addView(sectionTitle("Credits"));
         TextView creditsMark = new TextView(this);
         creditsMark.setText(wordmark(""));
@@ -2416,14 +3236,16 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.15 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.17 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
                 + "message. Audio scope + waterfall, PSK Reporter "
                 + "reporting, Quick Send templates and directed "
                 + "chats, raw-audio capture and an audio debug "
-                + "panel with clipping alert.", 14, MUTED));
+                + "panel with clipping alert. Message history "
+                + "survives a restart; long-press a message to "
+                + "delete it.", 14, MUTED));
         return scroll;
     }
 
@@ -2662,7 +3484,7 @@ public class MainActivity extends Activity {
                 audioSource = choice;
                 prefs.edit().putInt("audioSource", choice.ordinal()).apply();
                 audio.setSourceChoice(choice);
-                if (rxOn) {
+                if (rxOn || rxIntended) {
                     audio.stopRx();
                     rxOn = false;
                     startRx();
@@ -2763,6 +3585,44 @@ public class MainActivity extends Activity {
         sb.append("Noise suppressor: ").append(audio.getNsStatus()).append("\n");
         sb.append("Auto gain (AGC): ").append(audio.getAgcStatus()).append("\n");
         sb.append("RX trim: ").append(rxTrimDb).append(" dB\n");
+        // Capture health / watchdog (v0.2.16): death is never
+        // silent anymore — heartbeat age, restarts, errors.
+        long nowMs = System.currentTimeMillis();
+        long captureAge = audio.getLastCaptureAtMs() > 0
+                ? nowMs - audio.getLastCaptureAtMs() : -1;
+        sb.append("Capture: ").append(audio.isRunning()
+                        ? "running" : audio.isCaptureDead()
+                                ? "DEAD — watchdog restarting"
+                                : "stopped")
+          .append(captureAge >= 0
+                        ? " · last audio " + captureAge + " ms ago"
+                        : " · no audio yet")
+          .append(" · watchdog restarts ").append(rxRestarts)
+          .append("\n");
+        sb.append("Errors: capture ").append(audio.getCaptureErrors())
+          .append(" · scope ").append(audio.getScopeErrors())
+          .append(" · decoder ").append(audio.getDecoderErrors());
+        if (audio.isScopeDegraded()) {
+            sb.append(" · SCOPE DISABLED (decoder continues)");
+        }
+        sb.append("\n");
+        if (!audio.getLastError().isEmpty()) {
+            sb.append("Last error: ").append(audio.getLastError())
+              .append("\n");
+        }
+        if (scope != null) {
+            sb.append("Scope: ").append(scope.paceLabel())
+              .append(" · frames ").append(scope.getFrames())
+              .append(" · paced ").append(scope.getPacedFrames())
+              .append(lowEndDevice ? " · low-end profile" : "")
+              .append("\n");
+        }
+        if (!sanityNote.isEmpty()) {
+            sb.append("Settings repaired at startup: ")
+              .append(sanityNote).append("\n");
+        }
+        sb.append("ACK attempts: max ").append(ackAttempts)
+          .append(" (Audio; radio retries over Bluetooth)\n");
         if (st == null) {
             sb.append("Peak/RMS: no audio yet");
         } else {
@@ -2770,9 +3630,18 @@ public class MainActivity extends Activity {
                     "Peak %.1f dBFS · RMS %.1f dBFS · headroom %.1f dB\n",
                     st.peakDbfs, st.rmsDbfs, st.headroomDb));
             sb.append(String.format(Locale.US,
-                    "Clipping last 10 s: %d samples (%.2f%%)",
+                    "Clipping last 10 s: %d samples (%.2f%%)\n",
                     audio.getClipCountLast10s(),
                     audio.getClipPercentLast10s()));
+            // Signal quality readout (v0.2.16, EN+NL): judge
+            // while a signal is audible; target peaks
+            // -24..-6 dBFS for every speed, Robust needs the
+            // least SNR (~2 dB vs ~7 Normal, ~12 Fast).
+            sb.append("Signal: ").append(st.quality().label())
+              .append(" · target peak -24..-6 dBFS · ")
+              .append(SPEED_NAMES[speed]).append(" needs ~")
+              .append(AudioLevels.snrNeededDb(speed))
+              .append(" dB SNR");
             if (st.alert() == AudioLevels.Alert.CLIPPING) {
                 sb.append("\n\u26a0 CLIPPING — TOO LOUD / TE HARD");
             } else if (st.alert() == AudioLevels.Alert.HOT) {
@@ -2784,7 +3653,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.15\n"
+                + "App: v0.2.17\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

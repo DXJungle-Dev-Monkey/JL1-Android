@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 658 KB)
+- ± 1 MB vrije ruimte (de app is 674 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)**
+**[JL1Chat-v0.2.17.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.15 is
-`cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.17 is
+`481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.15.apk`.
+  `JL1Chat-v0.2.17.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -149,6 +149,25 @@ verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
 status staat in Settings en op de notificatie. Verbreken in Settings
 of via de notificatie stopt alles voor deze app-sessie.
 
+**Nieuw in v0.2.17 — historie, ACK-retries, watchdog:**
+verzonden en ontvangen berichten worden op de telefoon
+bewaard en komen na een app-herstart terug (per chat en in
+All messages, met ACK-status en ongelezen-vlaggen); lang
+indrukken op een bubbel verwijdert een bericht (met Undo),
+een hele chat wissen kan ook, of alles wissen via
+Settings → Message history. Een gericht bericht probeert het
+nu standaard maximaal **3 keer** (Settings → ACK retries
+kiest 1–5): de bubbel toont de poging en de volgende poging,
+daarna een duidelijke opgegeven-status — tik erop voor
+**Send again**; een late ACK maakt er alsnog het groene ✓
+van. Op oude telefoons herstart een watchdog dode ontvangst
+vanzelf met zichtbare status, vertraagt de waterfall zichzelf
+in plaats van vast te lopen, en toont Settings → Audio debug
+de ontvangstgezondheid plus signaaladvies in gewone taal:
+Robust heeft een schoon signaal nodig, geen harder signaal
+(te zacht / goed / heet / clipping, doel-piek -24..-6 dBFS
+terwijl een signaal hoorbaar is).
+
 **Identiteit in de porto + ACK-vinkje (v0.2.15):** in Monkey
 Talkie-modus leeft de identiteit in de porto — er is in die
 modus geen app-callsign, grid of send-location-instelling (je
@@ -238,8 +257,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.15.apk` heet en volledig is gedownload
-(658 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.17.apk` heet en volledig is gedownload
+(674 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download
@@ -265,8 +284,9 @@ TX-niveau lager (Settings), snelheid op Robust, telefoon iets verder van
 de porto-microfoon. FM-limiters houden niet van hard data-audio.
 
 **Moet de app open blijven staan?**
-Ja, voorlopig wel: berichten staan alleen in het geheugen en er is geen
-achtergrond-service. Instellingen blijven wel bewaard.
+Om in Audio-modus te ontvangen wel: er is nog geen
+achtergrond-ontvangst. Je berichten en instellingen worden wel op de
+telefoon bewaard — de historie komt na een herstart terug.
 
 ## Meer weten
 
@@ -274,6 +294,7 @@ achtergrond-service. Instellingen blijven wel bewaard.
 - Broncode en releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
 - Het JL1-protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
 - Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
+- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.13): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
 
 JL1 Chat wordt ontwikkeld door **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌

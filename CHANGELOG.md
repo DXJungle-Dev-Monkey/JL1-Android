@@ -3,6 +3,91 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.17 — 2026-12-24
+
+Message history + delete, on top of the v0.2.16 changes below
+(v0.2.16 was a testbuild only and was never published as a
+release; everything in it ships in v0.2.17).
+
+- **Message history** — sent and received messages are stored
+  on the phone (app-private file, no new dependency) and come
+  back after an app restart: per chat and in All messages,
+  with timestamps, sender/destination, ACK state (green
+  check / gave-up / failed), retransmission xN count and
+  unread flags, so the red badge is right after a restart
+  too. Heard stations return with the history. Bounded at
+  1000 messages (300 per chat), oldest pruned first. A
+  corrupt record is skipped and counted in Settings, never a
+  startup crash. A directed message still waiting for its
+  ACK when the app stopped returns as "ACK unknown (app
+  restarted)" — never stuck waiting; a late ACK with the
+  exact message id still turns it into the green check, and
+  Send again stays available. Retransmissions heard right
+  after a restart still collapse into the restored bubble.
+- **Delete messages** — long-press a bubble (details) ->
+  Delete message, with an Undo bar; the message leaves its
+  chat, Channel (when shown there) and All messages, and
+  unread counts follow. Hearing a deleted message again
+  shows it as new. Clear a whole chat via the Clear chat
+  chip in Chats or long-pressing a chat chip, and clear
+  everything via All messages or Settings -> Message
+  history — both ask for confirmation first. Heard stations
+  are not deleted with messages.
+
+## v0.2.16 — testbuild only, shipped in v0.2.17 (2026-12-24)
+
+Backlog points 4/5/6 from the field reports of 2026-12-24.
+Built as a testbuild first; included in the v0.2.17 release.
+
+- **Old phone: waterfall stops, app stops, also after
+  restart (point 4)** — likely causes found in the old
+  pipeline: any scope-FFT or decoder exception killed the
+  single RX thread silently while the app still thought RX
+  was running (no restart, no error), an AudioRecord read
+  error did the same, negative read results spun at full
+  CPU, a slow decoder scan blocked capture + waterfall
+  together, and a bad persisted value (speed/favourite out
+  of range, a callsign the session rejects) could crash
+  every restart. Now: scope and decoder callbacks are
+  isolated from capture and each other (repeated scope
+  failures disable only the scope, decoder keeps running),
+  read errors end capture with a recorded reason, a capture
+  heartbeat + watchdog restarts dead RX with backoff and a
+  visible status, the scope FFT/waterfall paces itself down
+  adaptively on slow/low-end devices (reused buffers, no
+  per-bar gradient allocations), persisted settings are
+  sanity-checked and repaired on startup, and the audio
+  debug panel shows capture health, watchdog restarts,
+  error counts, last error, scope pacing and any repaired
+  settings.
+- **Does Robust need a better audio signal? (point 5)** —
+  No: measured in JVM loopback, Robust (BPSK) decodes
+  reliably from ~2 dB in-band SNR, Normal (QPSK) needs
+  ~6-8 dB, Fast (16-QAM) ~12 dB. A clean signal 40-60 dB
+  down still decodes digitally; acoustically what matters
+  is level versus room/microphone noise (too soft) and
+  clipping/FM-limiter distortion (too loud, Fast first).
+  The audio debug panel now shows a plain-language signal
+  quality readout (too soft / good / hot / clipping,
+  English + Dutch) with the target peak window
+  (-24..-6 dBFS while a signal is audible) and the SNR the
+  chosen speed needs; the same guidance sits with the
+  speed choice in Settings.
+- **Retransmission without ACK (point 6)** — directed
+  messages now send at most 3 attempts by default (first
+  send included; Settings → ACK retries picks 1-5,
+  persisted), instead of 1 + 8 retries. The bubble shows
+  "attempt x/N · waiting ACK · next try in … s", then a
+  distinct gave-up state ("no ACK after N attempts — gave
+  up, tap for Send again"); tap the bubble for details and
+  a manual Send again. A late ACK still turns a gave-up
+  bubble into the green check. In Monkey Talkie
+  (Bluetooth) mode the radio queues, transmits and waits
+  for the ACK itself, so the app never resends on a timer
+  there (no double sending against the firmware): the
+  bubble shows the radio waiting time and Send again stays
+  a manual choice in the bubble details.
+
 ## v0.2.15 — 2026-12-24
 
 Identity in the radio: in Monkey Talkie (Bluetooth) mode the

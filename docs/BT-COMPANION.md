@@ -300,6 +300,33 @@ an ACK for an unknown/old message or addressed to another
 station is a console note only, with no unread badge and no
 sound. Bubble tap-details show ACK status and time.
 
+## ACK retries + message history (v0.2.17)
+
+Directed messages send at most **3 attempts** by default
+(Settings → ACK retries picks 1–5, persisted; `AckRetry`).
+In Audio mode the bubble shows "attempt x/N · waiting ACK ·
+next try in … s", then a distinct gave-up state with a manual
+**Send again** in the bubble details; a late ACK still turns
+a gave-up bubble into the green ✓. In Monkey Talkie
+(Bluetooth) mode the radio queues, transmits and waits for
+the ACK itself, so the app never resends on a timer there
+(no double sending against the firmware): the bubble shows
+the radio waiting time and Send again stays a manual choice.
+
+Sent and received messages persist on the phone
+(`MessageHistory`, app-private file, bounded at 1000
+messages / 300 per chat) and return after an app restart
+with ACK state, ×N count and unread flags. Long-press a
+bubble to delete a message (Undo bar), clear a whole chat,
+or clear everything in Settings → Message history. A message
+still waiting for its ACK when the app stopped returns as
+"ACK unknown (app restarted)"; a late ACK with the exact
+message id still turns it into the green check.
+
+The matching Monkey Talkie firmware is JL1 Chat Edition
+v1.0.13, in the web flash tool:
+https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+
 ## Honest limits
 
 - Connecting, receiving and manual chat sending are confirmed

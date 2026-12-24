@@ -29,8 +29,10 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>Directed chat needs no CONNECT handshake: {@code sendChat} sends
  *       immediately with ACK_REQUESTED and selective-repeat retries via
- *       {@code tick()} (max 8 retries, 9 s base timeout, same backoff as
- *       JS). Session id is always 0 on frames we originate.</li>
+ *       {@code tick()} (attempt budget set by the host, default
+ *       3 attempts total incl. the first send — v0.2.16; the JS
+ *       session retries 8 times — 9 s base timeout, same backoff
+ *       as JS). Session id is always 0 on frames we originate.</li>
  *   <li>Every received chat message is reported through
  *       {@code Events.onChat} with its destination, including directed
  *       messages addressed to other stations (overheard traffic is
@@ -59,6 +61,7 @@ public final class Jl1Protocol {
     public static final int MAX_MESSAGE_BYTES = 4096;
     public static final int MAX_FRAGMENTS = 24;
     public static final int WINDOW = 4;
+    /** JS-parity retry ceiling; the session budget is host-set. */
     public static final int MAX_RETRIES = 8;
 
     // Frame types (low nibble of byte 2).
@@ -547,6 +550,8 @@ public final class Jl1Protocol {
         private final Events events;
         private Clock clock;
         private long ackTimeoutMs = 9000;
+        /** Attempts per directed message, first send included. */
+        private int maxAttempts = AckRetry.DEFAULT_ATTEMPTS;
         private int nextMsgId;
         private final Map<Integer, Outbound> outbound =
                 new LinkedHashMap<Integer, Outbound>();
@@ -604,6 +609,65 @@ public final class Jl1Protocol {
         /** Base ACK timeout in ms (default 9000, as JS). */
         public void setAckTimeoutMs(long ackTimeoutMs) {
             this.ackTimeoutMs = ackTimeoutMs;
+        }
+
+        /**
+         * Attempt budget for directed messages (v0.2.16):
+         * total transmissions including the first, clamped
+         * to 1..5, default 3. Applies to messages sent after
+         * the change and to the remaining retries of messages
+         * already in flight (lowering it can give up sooner,
+         * never resurrects a finished message).
+         */
+        public void setMaxAttempts(int attempts) {
+            this.maxAttempts = AckRetry.clampAttempts(attempts);
+        }
+
+        public int getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        /** Live attempt progress of one outbound message. */
+        public static final class Progress {
+            /** Attempt in progress, 1-based (first send = 1). */
+            public int attempt;
+            public int maxAttempts;
+            /** When the next attempt is due; 0 on the last one. */
+            public long nextAttemptAtMs;
+            /** ACK deadline of the current attempt. */
+            public long deadlineMs;
+        }
+
+        /**
+         * Progress for the bubble's "attempt x/N · next try
+         * in …" line, or null when the message is unknown /
+         * finished (ACKed, gave up, broadcast). Attempt is
+         * the most-retried unacked fragment + 1; the deadline
+         * is the earliest unacked fragment's ACK timeout.
+         */
+        public Progress progress(int msgId) {
+            Outbound msg = outbound.get(Integer.valueOf(msgId));
+            if (msg == null || msg.broadcast) return null;
+            Progress progress = new Progress();
+            progress.maxAttempts = maxAttempts;
+            int attempt = 1;
+            long deadline = 0;
+            for (int index = 0; index < msg.fragments.length; index++) {
+                if (msg.acked[index] || !msg.sent[index]) continue;
+                attempt = Math.max(attempt, msg.retries[index] + 1);
+                double timeout = ackTimeoutMs
+                        * Math.min(4, 1 + msg.retries[index] * 0.5);
+                long fragmentDeadline = msg.sentAt[index]
+                        + (long) timeout;
+                if (deadline == 0 || fragmentDeadline < deadline) {
+                    deadline = fragmentDeadline;
+                }
+            }
+            progress.attempt = Math.min(maxAttempts, attempt);
+            progress.deadlineMs = deadline;
+            progress.nextAttemptAtMs = progress.attempt < maxAttempts
+                    ? deadline : 0;
+            return progress;
         }
 
         private long now() {
@@ -752,7 +816,7 @@ public final class Jl1Protocol {
                     int retries = msg.retries[index];
                     double timeout = ackTimeoutMs * Math.min(4, 1 + retries * 0.5);
                     if (now - msg.sentAt[index] <= timeout) continue;
-                    if (retries >= MAX_RETRIES) {
+                    if (retries >= AckRetry.retriesFor(maxAttempts)) {
                         failedMsg = true;
                         break;
                     }

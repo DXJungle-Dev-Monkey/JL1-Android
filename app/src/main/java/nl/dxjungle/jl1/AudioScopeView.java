@@ -21,6 +21,13 @@ import android.view.View;
  * the microphone itself, so it cannot disturb the JL1 decoder. Shows RX
  * audio coming in and TX audio going out, so you can see the analogue
  * audio actually arriving at / leaving the phone.
+ *
+ * Low-end guard (v0.2.16): the FFT/waterfall step is paced
+ * adaptively ({@link AudioWatchdog.ScopePacer}) — a slow
+ * phone gets a slower waterfall instead of a frozen app —
+ * buffers and the Hann window are reused instead of allocated
+ * per chunk, onDraw allocates no per-bar gradients, and
+ * pushSamples never throws into the capture thread.
  */
 public class AudioScopeView extends View {
     public enum Mode { IDLE, RX, TX }
@@ -51,20 +58,36 @@ public class AudioScopeView extends View {
     private final Paint waterfallPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Path path = new Path();
     private final RectF waterfallRect = new RectF();
+    private final RectF barRect = new RectF();
 
     // Waterfall history: one row per ~90 ms of FFT data, newest on top,
     // older rows sink down. Pixels live in a reused array + bitmap, so
     // onDraw never allocates for the waterfall.
     private static final int WATERFALL_COLS = 144;
     private static final int WATERFALL_ROWS = 48;
-    private static final long WATERFALL_ROW_MS = 180;
     private final int[] waterfallPixels = new int[WATERFALL_COLS * WATERFALL_ROWS];
     private final Bitmap waterfallBitmap = Bitmap.createBitmap(
             WATERFALL_COLS, WATERFALL_ROWS, Bitmap.Config.ARGB_8888);
     private long lastWaterfallAt;
+    // Reused FFT workspace + window (was allocated per chunk).
+    private final float[] fftRe = new float[FFT_SIZE];
+    private final float[] fftIm = new float[FFT_SIZE];
+    private final float[] hann = new float[FFT_SIZE];
+    // Adaptive pacing + health for the audio debug panel.
+    private AudioWatchdog.ScopePacer pacer =
+            new AudioWatchdog.ScopePacer(false);
+    private long lastStepAt;
+    private volatile long lastPushAt;
+    private volatile long frames;
+    private volatile long pacedFrames;
+    private volatile int scopeErrors;
 
     public AudioScopeView(Context context) {
         super(context);
+        for (int i = 0; i < FFT_SIZE; i++) {
+            hann[i] = 0.5f - 0.5f * (float) Math.cos(
+                    2 * Math.PI * i / (FFT_SIZE - 1));
+        }
         for (int i = 0; i < BINS; i++) { spectrumDb[i] = DB_FLOOR; peakDb[i] = DB_FLOOR; }
         java.util.Arrays.fill(waterfallPixels, WaterfallPalette.colorForFraction(0f));
         waterfallBitmap.setPixels(waterfallPixels, 0, WATERFALL_COLS,
@@ -76,6 +99,17 @@ public class AudioScopeView extends View {
     }
 
     public Mode getMode() { return mode; }
+
+    /** Start paced down on a low-end device (host decides). */
+    public void setLowEndMode(boolean lowEnd) {
+        pacer = new AudioWatchdog.ScopePacer(lowEnd);
+    }
+
+    public String paceLabel() { return pacer.label(); }
+    public long getLastPushAtMs() { return lastPushAt; }
+    public long getFrames() { return frames; }
+    public long getPacedFrames() { return pacedFrames; }
+    public int getScopeErrors() { return scopeErrors; }
 
     /**
      * Level alert from the raw capture path (pre-trim RX) or the TX
@@ -103,10 +137,28 @@ public class AudioScopeView extends View {
         }
     }
 
-    /** Feed 12 kHz samples from the RX capture or TX playback path. */
+    /**
+     * Feed 12 kHz samples from the RX capture or TX playback
+     * path. Never throws: a scope failure is counted and the
+     * chunk dropped, capture/decoder carry on (the old code
+     * let a scope exception kill the RX thread). The FFT +
+     * waterfall step is paced: on a slow device chunks still
+     * update the ring/level, but the expensive step runs at
+     * the pacer's interval instead of every chunk.
+     */
     public void pushSamples(float[] samples, Mode sampleMode) {
         if (samples == null || samples.length == 0) return;
+        try {
+            pushSamplesInner(samples, sampleMode);
+        } catch (Throwable t) {
+            scopeErrors++;
+        }
+    }
+
+    private void pushSamplesInner(float[] samples, Mode sampleMode) {
         mode = sampleMode;
+        lastPushAt = System.currentTimeMillis();
+        frames++;
         synchronized (ring) {
             for (float s : samples) {
                 ring[ringPos] = s;
@@ -121,14 +173,22 @@ public class AudioScopeView extends View {
         // or RX trim pushed into digital clipping).
         setLevelAlert(AudioLevels.analyze(samples, samples.length),
                 sampleMode == Mode.TX);
-        computeSpectrum();
-        maybeAddWaterfallRow();
+        long now = System.currentTimeMillis();
+        if (pacer.due(now, lastStepAt)) {
+            long stepStart = System.nanoTime();
+            computeSpectrum();
+            maybeAddWaterfallRow();
+            lastStepAt = now;
+            pacer.noteStepMs(
+                    (System.nanoTime() - stepStart) / 1_000_000);
+        } else {
+            pacedFrames++;
+        }
         float rms = 0f;
         for (float s : samples) rms += s * s;
         rms = (float) Math.sqrt(rms / samples.length);
         float db = rms > 1e-6f ? (float) (20 * Math.log10(rms)) : DB_FLOOR;
         levelDb = Math.max(DB_FLOOR, db);
-        long now = System.currentTimeMillis();
         if (db >= peakLevelDb || now - lastPeakAt > 1500) {
             peakLevelDb = Math.max(DB_FLOOR, db);
             lastPeakAt = now;
@@ -138,13 +198,12 @@ public class AudioScopeView extends View {
     }
 
     private void computeSpectrum() {
-        float[] re = new float[FFT_SIZE];
-        float[] im = new float[FFT_SIZE];
+        float[] re = fftRe;
+        float[] im = fftIm;
         synchronized (ring) {
             for (int i = 0; i < FFT_SIZE; i++) {
-                // Hann window.
-                float w = 0.5f - 0.5f * (float) Math.cos(2 * Math.PI * i / (FFT_SIZE - 1));
-                re[i] = waveform[i] * w;
+                re[i] = waveform[i] * hann[i];
+                im[i] = 0f;
             }
         }
         fft(re, im);
@@ -169,7 +228,7 @@ public class AudioScopeView extends View {
      */
     private void maybeAddWaterfallRow() {
         long now = System.currentTimeMillis();
-        if (now - lastWaterfallAt < WATERFALL_ROW_MS) return;
+        if (now - lastWaterfallAt < pacer.waterfallIntervalMs()) return;
         lastWaterfallAt = now;
         // Older rows sink one step down.
         System.arraycopy(waterfallPixels, 0, waterfallPixels,
@@ -286,14 +345,15 @@ public class AudioScopeView extends View {
             float x = specLeft + bar * barW;
             float y = dbToY(db, specTop, specBottom);
             float frac = (db - DB_FLOOR) / (DB_CEIL - DB_FLOOR);
-            paint.setShader(new LinearGradient(0, specBottom, 0, specTop,
-                    Color.parseColor("#263A2B"),
-                    frac > 0.82f ? Color.parseColor("#E8BC60")
-                            : tx ? Color.parseColor("#E8BC60") : Color.parseColor("#9AF36B"),
-                    Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(new RectF(x + 0.5f, y, x + barW - 0.5f, specBottom),
+            // Solid colour, no per-bar gradient allocation:
+            // 72 gradients per frame is real work on an old
+            // phone's UI thread (v0.2.16 low-end guard).
+            paint.setColor(frac > 0.82f || tx
+                    ? Color.parseColor("#E8BC60")
+                    : Color.parseColor("#9AF36B"));
+            barRect.set(x + 0.5f, y, x + barW - 0.5f, specBottom);
+            canvas.drawRoundRect(barRect,
                     2 * density, 2 * density, paint);
-            paint.setShader(null);
             // Peak-hold tick.
             float peakY = dbToY(peak, specTop, specBottom);
             paint.setColor(Color.argb(220, 255, 255, 255));

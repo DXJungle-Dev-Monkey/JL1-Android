@@ -21,7 +21,11 @@
 //     app/src/main/java/nl/dxjungle/jl1/StationTap.java \
 //     app/src/main/java/nl/dxjungle/jl1/KeyboardInsets.java \
 //     app/src/main/java/nl/dxjungle/jl1/AckTracker.java \
+//     app/src/main/java/nl/dxjungle/jl1/AckRetry.java \
+//     app/src/main/java/nl/dxjungle/jl1/AudioWatchdog.java \
+//     app/src/main/java/nl/dxjungle/jl1/PrefsSanity.java \
 //     app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
+//     app/src/main/java/nl/dxjungle/jl1/MessageHistory.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -51,6 +55,10 @@ import nl.dxjungle.jl1.StationTap;
 import nl.dxjungle.jl1.KeyboardInsets;
 import nl.dxjungle.jl1.AckTracker;
 import nl.dxjungle.jl1.PttSettings;
+import nl.dxjungle.jl1.AckRetry;
+import nl.dxjungle.jl1.AudioWatchdog;
+import nl.dxjungle.jl1.PrefsSanity;
+import nl.dxjungle.jl1.MessageHistory;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -578,7 +586,8 @@ public class Jl1Test {
         check("CQ event", eventsB.cqs.size() == 1
                 && eventsB.cqs.get(0).equals("PA0TEST@EXAMPLE|CQ CQ de PA0TEST"));
 
-        // Retries exhausted: 1 initial + 8 retries, then delivery failure.
+        // Retries exhausted: default budget is 3 attempts total
+        // (v0.2.16), then delivery failure / gave-up.
         final long[] virtualNow = {0};
         RecordingEvents eventsRetry = new RecordingEvents();
         Capture txRetry = new Capture();
@@ -595,9 +604,9 @@ public class Jl1Test {
             virtualNow[0] += 250;
             retryStation.tick();
         }
-        check("directed retries max 8 then delivery failure",
-                txRetry.frames.size() == 9
-                        && retryStation.retransmissions == 8
+        check("directed default max 3 attempts then delivery failure",
+                txRetry.frames.size() == 3
+                        && retryStation.retransmissions == 2
                         && eventsRetry.deliveries.size() == 1
                         && !eventsRetry.deliveries.get(0).ok
                         && !eventsRetry.deliveries.get(0).confirmed,
@@ -3324,6 +3333,526 @@ public class Jl1Test {
                 voxPackets.size() + " packet(s)");
     }
 
+    // ------------------------------------- backlog 4/5/6 (v0.2.16)
+    private static void backlog416Tests() {
+        System.out.println("\n== Backlog 4: watchdog + sanity ==");
+        // Watchdog: alive heartbeat = no action.
+        check("watchdog quiet while capture alive",
+                AudioWatchdog.decide(true, 10_000, 9_500, 0, 0, 0)
+                        == AudioWatchdog.Action.NONE);
+        check("watchdog quiet when RX not wanted",
+                AudioWatchdog.decide(false, 999_999, 0, 0, 0, 0)
+                        == AudioWatchdog.Action.NONE);
+        check("watchdog grace for a fresh start",
+                AudioWatchdog.decide(true, 12_000, 0, 10_000, 0, 0)
+                        == AudioWatchdog.Action.NONE);
+        check("watchdog restarts stale capture",
+                AudioWatchdog.decide(true, 20_000, 10_000, 10_000,
+                        0, 0) == AudioWatchdog.Action.RESTART);
+        check("watchdog restarts never-started capture",
+                AudioWatchdog.decide(true, 20_000, 0, 10_000, 0, 0)
+                        == AudioWatchdog.Action.RESTART);
+        check("watchdog backoff waits between restarts",
+                AudioWatchdog.decide(true, 22_000, 10_000, 10_000,
+                        20_000, 1) == AudioWatchdog.Action.WAIT);
+        check("watchdog retries again after backoff (no silent give-up)",
+                AudioWatchdog.decide(true, 26_000, 10_000, 10_000,
+                        20_000, 1) == AudioWatchdog.Action.RESTART);
+        check("watchdog backoff ladder",
+                AudioWatchdog.backoffMs(0) == 0
+                        && AudioWatchdog.backoffMs(1) == 5000
+                        && AudioWatchdog.backoffMs(2) == 10000
+                        && AudioWatchdog.backoffMs(3) == 20000
+                        && AudioWatchdog.backoffMs(9) == 30000);
+
+        // Scope pacer: slow steps pace down, cheap streak up.
+        AudioWatchdog.ScopePacer pacer =
+                new AudioWatchdog.ScopePacer(false);
+        check("scope pacer starts at 100 ms",
+                pacer.intervalMs() == 100);
+        pacer.noteStepMs(80);
+        check("scope pacer paces down on slow step",
+                pacer.intervalMs() == 200
+                        && pacer.waterfallIntervalMs() == 400);
+        pacer.noteStepMs(80);
+        pacer.noteStepMs(80);
+        pacer.noteStepMs(80);
+        check("scope pacer floor is 800 ms",
+                pacer.intervalMs() == 800);
+        for (int i = 0; i < 20; i++) pacer.noteStepMs(2);
+        check("scope pacer speeds back up after cheap streak",
+                pacer.intervalMs() == 400);
+        check("scope pacer due gate",
+                !pacer.due(1000, 900) && pacer.due(1400, 1000));
+        check("low-end scope starts paced down",
+                new AudioWatchdog.ScopePacer(true).intervalMs() == 300);
+        check("low-end detection",
+                AudioWatchdog.looksLowEnd(true, 1L << 30, 34, 8)
+                        && AudioWatchdog.looksLowEnd(false,
+                                128L * 1024 * 1024, 34, 8)
+                        && AudioWatchdog.looksLowEnd(false,
+                                1L << 30, 26, 8)
+                        && AudioWatchdog.looksLowEnd(false,
+                                1L << 30, 34, 2)
+                        && !AudioWatchdog.looksLowEnd(false,
+                                1L << 30, 34, 8));
+
+        // Persisted-state sanity: good values untouched.
+        PrefsSanity.Result good = PrefsSanity.check(
+                "PD1XYZ", "JO22NC", 0, 70, 1, 16, 0, 3, 42);
+        check("sanity leaves good prefs alone",
+                !good.hadFixes() && good.callsign.equals("PD1XYZ")
+                        && good.grid.equals("JO22NC")
+                        && good.ackAttempts == 3);
+        // The brick-on-restart values are repaired + named.
+        PrefsSanity.Result bad = PrefsSanity.check(
+                "*", "not-a-grid", 7, 250, 99, 16, 5, 9, -50);
+        check("sanity repairs brick-on-restart prefs",
+                bad.callsign.equals(SendLocation.DEFAULT_CALLSIGN)
+                        && bad.grid.isEmpty() && bad.speed == 2
+                        && bad.txLevel == 100 && bad.favourite == 15
+                        && bad.connectionMode == 1
+                        && bad.ackAttempts == 5
+                        && bad.btLastLogSeq == -1 && bad.hadFixes(),
+                bad.fixesLabel());
+        check("sanity repairs negative + junk callsign",
+                PrefsSanity.check("!!", "", -3, -5, -1, 16, -1,
+                        0, -1).callsign
+                        .equals(SendLocation.DEFAULT_CALLSIGN));
+        check("sanity normalizes lowercase callsign",
+                PrefsSanity.check("pd1xyz", "", 1, 50, 0, 16, 0,
+                        3, -1).callsign.equals("PD1XYZ"));
+    }
+
+    private static void backlog5Tests() {
+        System.out.println("\n== Backlog 5: Robust level/SNR ==");
+        check("quality silent/too soft/good/hot/clipping",
+                AudioLevels.quality(-80, 0)
+                        == AudioLevels.Quality.SILENT
+                        && AudioLevels.quality(-40, 0)
+                        == AudioLevels.Quality.TOO_SOFT
+                        && AudioLevels.quality(-15, 0)
+                        == AudioLevels.Quality.GOOD
+                        && AudioLevels.quality(-3, 0)
+                        == AudioLevels.Quality.HOT
+                        && AudioLevels.quality(-15, 3)
+                        == AudioLevels.Quality.CLIPPING
+                        && AudioLevels.quality(-0.5, 0)
+                        == AudioLevels.Quality.CLIPPING);
+        check("quality label is EN + NL",
+                AudioLevels.Quality.TOO_SOFT.label()
+                        .contains("too soft")
+                        && AudioLevels.Quality.TOO_SOFT.label()
+                        .contains("te zacht"));
+        check("Robust needs least SNR, Fast most",
+                AudioLevels.snrNeededDb(0) == 2
+                        && AudioLevels.snrNeededDb(1) == 7
+                        && AudioLevels.snrNeededDb(2) == 12
+                        && AudioLevels.snrNeededDb(9) == -1);
+        check("guidance says Robust needs least (EN+NL)",
+                AudioLevels.levelGuidance().contains("least")
+                        && AudioLevels.levelGuidance()
+                                .contains("minste"));
+
+        // Measured ordering: at 4 dB in-band SNR Robust
+        // decodes, Fast does not; at 12 dB all decode.
+        byte[] msg = "CQ PD1XYZ JO22NC test 0123456789"
+                .getBytes(UTF8);
+        int robustOk = 0;
+        int fastOk = 0;
+        for (int trial = 0; trial < 10; trial++) {
+            Jl1Modem.Result r = Jl1Modem.demodulate(
+                    addNoise(Jl1Modem.modulate(msg, 0), 4));
+            if (r != null && Arrays.equals(r.bytes, msg)) robustOk++;
+            Jl1Modem.Result f = Jl1Modem.demodulate(
+                    addNoise(Jl1Modem.modulate(msg, 2), 4));
+            if (f != null && Arrays.equals(f.bytes, msg)) fastOk++;
+        }
+        check("Robust decodes at 4 dB SNR where Fast cannot",
+                robustOk >= 9 && fastOk <= 1,
+                "robust " + robustOk + "/10 fast " + fastOk + "/10");
+
+        // Absolute level alone is not the requirement: a clean
+        // Robust signal 40 dB down (16-bit quantized) decodes.
+        float[] quiet = Jl1Modem.modulate(msg, 0);
+        float gain = (float) Math.pow(10, -40.0 / 20);
+        for (int i = 0; i < quiet.length; i++) {
+            quiet[i] = (float) (Math.round(
+                    quiet[i] * gain * 32768) / 32768.0);
+        }
+        Jl1Modem.Result quietResult = Jl1Modem.demodulate(quiet);
+        check("clean Robust 40 dB down still decodes",
+                quietResult != null
+                        && Arrays.equals(quietResult.bytes, msg));
+    }
+
+    private static void backlog6Tests() {
+        System.out.println("\n== Backlog 6: ACK attempts ==");
+        check("attempt clamp 1..5 default 3",
+                AckRetry.clampAttempts(0) == 1
+                        && AckRetry.clampAttempts(3) == 3
+                        && AckRetry.clampAttempts(9) == 5
+                        && AckRetry.DEFAULT_ATTEMPTS == 3
+                        && AckRetry.retriesFor(3) == 2
+                        && AckRetry.retriesFor(1) == 0);
+        check("app retries only in Audio, never over BT",
+                AckRetry.appRetries(false)
+                        && !AckRetry.appRetries(true));
+        check("waiting label attempt + countdown",
+                AckRetry.waitingLabel(2, 3, 17_000, 10_000)
+                        .equals("attempt 2/3 \u00b7 waiting ACK"
+                                + " \u00b7 next try in 7 s"));
+        check("waiting label last attempt has no countdown",
+                AckRetry.waitingLabel(3, 3, 99_000, 10_000)
+                        .equals("attempt 3/3 \u00b7 waiting ACK"));
+        check("radio waiting label says app does not resend",
+                AckRetry.radioWaitingLabel(0, 42_000)
+                        .contains("42 s")
+                        && AckRetry.radioWaitingLabel(0, 42_000)
+                                .contains("does not resend"));
+        check("gave-up label distinct + manual retry hint",
+                AckRetry.gaveUpLabel(3).contains("no ACK after 3")
+                        && AckRetry.gaveUpLabel(3)
+                                .contains("Send again")
+                        && AckRetry.gaveUpLabel(1)
+                                .contains("1 attempt"));
+
+        // Session budget 1 / 5 + progress reporting.
+        for (int budget : new int[]{1, 5}) {
+            final long[] now = {0};
+            RecordingEvents events = new RecordingEvents();
+            Capture tx = new Capture();
+            Jl1Protocol.Session station = new Jl1Protocol.Session(
+                    "PD1XYZ", tx, events);
+            station.setClock(() -> now[0]);
+            station.setMaxAttempts(budget);
+            int msgId = station.sendChat("test", "19XX01");
+            Jl1Protocol.Session.Progress progress =
+                    station.progress(msgId);
+            check("session progress attempt 1/" + budget,
+                    progress != null && progress.attempt == 1
+                            && progress.maxAttempts == budget
+                            && (budget == 1
+                                    ? progress.nextAttemptAtMs == 0
+                                    : progress.nextAttemptAtMs > 0));
+            for (int i = 0; i < 2000
+                    && events.deliveries.isEmpty(); i++) {
+                now[0] += 250;
+                station.tick();
+            }
+            check("session sends exactly " + budget + " attempt(s)",
+                    tx.frames.size() == budget
+                            && events.deliveries.size() == 1
+                            && !events.deliveries.get(0).ok,
+                    tx.frames.size() + " TX frames");
+            check("session progress gone after gave-up",
+                    station.progress(msgId) == null);
+        }
+        check("session budget clamped",
+                clampCheck());
+
+        // AckTracker gave-up state + late ACK revival.
+        AckTracker tracker = new AckTracker();
+        AckTracker.Entry entry = tracker.register(
+                "19XX01", "hoi", 11, 1000, new Object());
+        tracker.noteAttempt(entry, 2, 3, 9000);
+        check("tracker noteAttempt for bubble",
+                entry.attempt == 2 && entry.maxAttempts == 3
+                        && entry.nextAttemptAt == 9000
+                        && entry.state == AckTracker.State.PENDING);
+        AckTracker.Entry gaveUp = tracker.gaveUpById(11, 3);
+        check("tracker gave-up distinct from failed",
+                gaveUp == entry
+                        && entry.state == AckTracker.State.GAVE_UP
+                        && entry.failReason.contains("gave up"));
+        AckTracker.Result late = tracker.onAck("19XX01", 11, 20000);
+        check("late ACK revives gave-up bubble to check",
+                late.matched()
+                        && entry.state == AckTracker.State.ACKED);
+        AckTracker.Entry entry2 = tracker.register(
+                "19XX01", "weer", 12, 1000, new Object());
+        tracker.gaveUp(entry2, 1);
+        AckTracker.Result late2 = tracker.onAckById(12, 30000);
+        check("late ACK by id revives gave-up",
+                late2.matched()
+                        && entry2.state == AckTracker.State.ACKED);
+    }
+
+    private static boolean clampCheck() {
+        Jl1Protocol.Session station = new Jl1Protocol.Session(
+                "PD1XYZ", new Capture(), new RecordingEvents());
+        station.setMaxAttempts(99);
+        boolean high = station.getMaxAttempts() == 5;
+        station.setMaxAttempts(0);
+        return high && station.getMaxAttempts() == 1;
+    }
+
+
+    // ------------------------------------------------- message history
+    // v0.2.17: persistent history + delete. Fictional calls only.
+    private static MessageHistory.Record histRecord(
+            String chatKey, String from, String dst, String text,
+            boolean mine, boolean unread, long at) {
+        MessageHistory.Record r = new MessageHistory.Record();
+        r.chatKey = chatKey;
+        r.from = from;
+        r.dst = dst;
+        r.text = text;
+        r.mine = mine;
+        r.unread = unread;
+        r.at = at;
+        return r;
+    }
+
+    private static void historyTests() {
+        // Round-trip: every field that matters survives, incl.
+        // tabs/newlines/backslashes in the text.
+        MessageHistory h = new MessageHistory();
+        MessageHistory.Record sent = histRecord("19XX01", "PD1XYZ",
+                "19XX01", "hoi\tjungle\n\\ 73", true, false, 1000);
+        sent.rawText = "hoi jungle 73";
+        sent.status = "ACK received";
+        sent.viaBt = true;
+        sent.msgId = 42;
+        sent.ackState = MessageHistory.AckState.ACKED;
+        sent.ackAt = 2000;
+        sent.ackMaxAttempts = 3;
+        h.add(sent);
+        MessageHistory.Record heard = histRecord("19XX01", "19XX01",
+                "PD1XYZ", "19XX01 JO22NC hallo", false, true, 3000);
+        heard.repeatCount = 3;
+        heard.hasSnr = true;
+        heard.snr = -7.5;
+        heard.msgId = 9;
+        h.add(heard);
+        MessageHistory.Record channel = histRecord("*", "19XX01",
+                "*", "CQ CQ", false, true, 4000);
+        h.add(channel);
+        MessageHistory.Loaded loaded =
+                MessageHistory.parse(h.serialize());
+        check("history round-trip keeps all messages",
+                loaded.history.size() == 3 && loaded.skipped == 0);
+        MessageHistory.Record sentBack = loaded.history.records().get(0);
+        check("history round-trip sent fields + escaping",
+                sentBack.mine && sentBack.viaBt
+                        && "hoi\tjungle\n\\ 73".equals(sentBack.text)
+                        && "hoi jungle 73".equals(sentBack.rawText)
+                        && sentBack.msgId == 42
+                        && sentBack.ackState
+                                == MessageHistory.AckState.ACKED
+                        && sentBack.ackAt == 2000
+                        && sentBack.at == 1000
+                        && "19XX01".equals(sentBack.dst));
+        MessageHistory.Record heardBack =
+                loaded.history.records().get(1);
+        check("history round-trip dedupe count + SNR + unread",
+                heardBack.repeatCount == 3 && heardBack.hasSnr
+                        && heardBack.snr == -7.5 && heardBack.unread
+                        && heardBack.msgId == 9);
+
+        // Unread survives restart, derived counts agree.
+        UnreadChats unread = new UnreadChats();
+        unread.restore(loaded.history.unreadCounts());
+        check("unread badge restored from history",
+                unread.total() == 2 && unread.count("19XX01") == 1
+                        && unread.count("*") == 1);
+        check("mark chat read clears only that chat",
+                loaded.history.markRead("19XX01") == 1
+                        && loaded.history.unreadCounts()
+                                .get(UnreadChats.ALL) == 1);
+        check("mark All read clears everything",
+                loaded.history.markRead(UnreadChats.ALL) == 1
+                        && loaded.history.unreadCounts().isEmpty());
+        check("own messages never restore as unread",
+                MessageHistory.parse(ownUnreadLine())
+                        .history.unreadCounts().isEmpty());
+
+        // Pending at shutdown -> UNKNOWN, never stuck waiting;
+        // a late exact-id ACK still revives it to the check.
+        MessageHistory pending = new MessageHistory();
+        MessageHistory.Record waiting = histRecord("19XX01",
+                "PD1XYZ", "19XX01", "wacht", true, false, 5000);
+        waiting.msgId = 77;
+        waiting.ackState = MessageHistory.AckState.PENDING;
+        pending.add(waiting);
+        MessageHistory.Record gaveUp = histRecord("19XX01",
+                "PD1XYZ", "19XX01", "opgegeven", true, false, 6000);
+        gaveUp.ackState = MessageHistory.AckState.GAVE_UP;
+        gaveUp.ackMaxAttempts = 3;
+        pending.add(gaveUp);
+        MessageHistory.Loaded restarted =
+                MessageHistory.parse(pending.serialize());
+        MessageHistory.Record unknown =
+                restarted.history.records().get(0);
+        check("pending becomes UNKNOWN after restart",
+                unknown.ackState == MessageHistory.AckState.UNKNOWN
+                        && unknown.failReason
+                                .equals(AckRetry.unknownLabel()));
+        check("gave-up stays gave-up after restart",
+                restarted.history.records().get(1).ackState
+                        == MessageHistory.AckState.GAVE_UP);
+        AckTracker tracker = new AckTracker();
+        AckTracker.Entry restored = tracker.register(unknown.dst,
+                unknown.text, unknown.msgId, unknown.at,
+                new Object());
+        restored.state = AckTracker.State.UNKNOWN;
+        AckTracker.Result lateAck = tracker.onAck("19XX01", 77,
+                9000);
+        check("late exact-id ACK revives UNKNOWN to check",
+                lateAck.matched()
+                        && restored.state == AckTracker.State.ACKED);
+        AckTracker.Entry restored2 = tracker.register("19XX01",
+                "nog een", 78, 5000, new Object());
+        restored2.state = AckTracker.State.UNKNOWN;
+        check("id-less ACK does not claim an UNKNOWN message",
+                !tracker.onAck("19XX01", -1, 9000).matched()
+                        || tracker.onAck("19XX01", -1, 9000).entry
+                                != restored2);
+
+        // Corruption tolerance: bad lines skipped, good kept.
+        String corrupt = "JL1HIST1\n"
+                + "not a record\n"
+                + "1\t2\t3\n"
+                + h.serialize().split("\n", 2)[1]
+                + "999999999999999999999\t1\t*\t0\tX\t*\tt\t\t\t\t"
+                + "0\t0\t0\t0\t-1\t1\t0\t\tNONE\t-1\t0\t\n"
+                + "\n\n";
+        MessageHistory.Loaded tolerant =
+                MessageHistory.parse(corrupt);
+        check("corrupt records skipped, good ones kept",
+                tolerant.history.size() == 3
+                        && tolerant.skipped == 3,
+                "size=" + tolerant.history.size()
+                        + " skipped=" + tolerant.skipped);
+        check("empty/null/garbage history loads empty",
+                MessageHistory.parse(null).history.size() == 0
+                        && MessageHistory.parse("").history.size() == 0
+                        && MessageHistory.parse("garbage\nmore")
+                                .history.size() == 0);
+        String noHeader = h.serialize().split("\n", 2)[1];
+        check("missing header does not lose records",
+                MessageHistory.parse(noHeader).history.size() == 3);
+        String dupIds = noHeader + noHeader.split("\n")[0] + "\n";
+        MessageHistory.Loaded dup = MessageHistory.parse(dupIds);
+        check("duplicate ids renumbered, message kept",
+                dup.history.size() == 4
+                        && dup.history.records().get(3).id
+                                != dup.history.records().get(0).id);
+
+        // Caps: per chat and total, oldest pruned first.
+        MessageHistory capped = new MessageHistory();
+        for (int i = 0; i < MessageHistory.MAX_PER_CHAT + 5; i++) {
+            capped.add(histRecord("19XX01", "19XX01", "PD1XYZ",
+                    "m" + i, false, false, 10000 + i));
+        }
+        check("per-chat cap prunes oldest",
+                capped.size() == MessageHistory.MAX_PER_CHAT
+                        && "m5".equals(
+                                capped.records().get(0).text));
+        MessageHistory total = new MessageHistory();
+        List<MessageHistory.Record> prunedAll =
+                new ArrayList<>();
+        for (int i = 0; i < MessageHistory.MAX_TOTAL + 10; i++) {
+            prunedAll.addAll(total.add(histRecord(
+                    "CHAT" + (i % 10), "19XX01", "*", "t" + i,
+                    false, false, 20000 + i)));
+        }
+        check("total cap prunes oldest, pruned reported",
+                total.size() == MessageHistory.MAX_TOTAL
+                        && prunedAll.size() == 10
+                        && "t10".equals(total.records().get(0).text));
+
+        // Delete single / clear chat / clear all + unread sync.
+        MessageHistory del = new MessageHistory();
+        MessageHistory.Record d1 = histRecord("19XX01", "19XX01",
+                "PD1XYZ", "een", false, true, 1000);
+        MessageHistory.Record d2 = histRecord("19XX01", "19XX01",
+                "PD1XYZ", "twee", false, true, 2000);
+        MessageHistory.Record d3 = histRecord("*", "19XX01",
+                "PD1XYZ", "drie", false, false, 3000);
+        d3.chatKey = "19XX01";
+        d3.alsoChannel = true;
+        MessageHistory.Record d4 = histRecord("*", "PD1XYZ",
+                "*", "vier", true, false, 4000);
+        del.add(d1); del.add(d2); del.add(d3); del.add(d4);
+        check("count in chat incl. also-Channel copy",
+                del.countInChat("19XX01") == 3
+                        && del.countInChat("*") == 2
+                        && del.countInChat(UnreadChats.ALL) == 4);
+        check("delete single removes it and its unread",
+                del.delete(d1.id) == d1 && del.size() == 3
+                        && del.unreadCounts()
+                                .get(UnreadChats.ALL) == 1);
+        check("delete unknown id is a no-op",
+                del.delete(424242) == null && del.size() == 3);
+        List<MessageHistory.Record> clearedChannel =
+                del.clearChat("*");
+        check("clear Channel also removes directed copy",
+                clearedChannel.size() == 2 && del.size() == 1
+                        && del.records().get(0) == d2);
+        check("clear chat removes the rest of that chat",
+                del.clearChat("19XX01").size() == 1
+                        && del.size() == 0
+                        && del.unreadCounts().isEmpty());
+        del.add(histRecord("*", "19XX01", "*", "x", false,
+                true, 5000));
+        check("clear all empties history and unread",
+                del.clearAll().size() == 1 && del.size() == 0
+                        && del.unreadCounts().isEmpty());
+
+        // Undo restore puts the record back at its old place.
+        MessageHistory undo = new MessageHistory();
+        MessageHistory.Record u1 = histRecord("*", "19XX01", "*",
+                "a", false, false, 1000);
+        MessageHistory.Record u2 = histRecord("*", "19XX01", "*",
+                "b", false, true, 2000);
+        MessageHistory.Record u3 = histRecord("*", "19XX01", "*",
+                "c", false, false, 3000);
+        undo.add(u1); undo.add(u2); undo.add(u3);
+        int undoIndex = undo.indexOf(u2.id);
+        MessageHistory.Record removed = undo.delete(u2.id);
+        undo.restoreAt(undoIndex, removed.copy());
+        check("undo restores order and unread",
+                undo.size() == 3
+                        && "b".equals(undo.records().get(1).text)
+                        && undo.unreadCounts()
+                                .get(UnreadChats.ALL) == 1);
+
+        // Dedupe across restart and after delete: a restored
+        // bubble still collapses retransmissions (xN grows);
+        // after deleting it, the same message is new again.
+        MessageDedupe dedupe = new MessageDedupe();
+        dedupe.restore("19XX01", "PD1XYZ", "hallo", false, -1,
+                100000, 3);
+        MessageDedupe.Result again = dedupe.note("19XX01",
+                "PD1XYZ", "hallo", false, -1, 100000 + 60000);
+        check("retransmission after restart collapses with xN",
+                again.duplicate && again.count == 4);
+        dedupe.forget("19XX01", "PD1XYZ", "hallo", false, -1);
+        MessageDedupe.Result fresh = dedupe.note("19XX01",
+                "PD1XYZ", "hallo", false, -1, 100000 + 120000);
+        check("deleted message heard again is new, not vanished",
+                !fresh.duplicate && fresh.count == 1);
+
+        // ACK tracker forget: ACK for a deleted bubble is a
+        // console-only unknown, never a stray check.
+        AckTracker forgetTracker = new AckTracker();
+        AckTracker.Entry gone = forgetTracker.register("19XX01",
+                "weg", 55, 1000, new Object());
+        forgetTracker.forget(gone);
+        check("ACK for deleted message matches nothing",
+                !forgetTracker.onAck("19XX01", 55, 2000).matched());
+    }
+
+    /** One stored line: own message wrongly flagged unread. */
+    private static String ownUnreadLine() {
+        MessageHistory h = new MessageHistory();
+        MessageHistory.Record r = histRecord("*", "PD1XYZ", "*",
+                "eigen", true, true, 1000);
+        h.add(r);
+        return h.serialize();
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -3355,6 +3884,10 @@ public class Jl1Test {
         keyboardInsetsTests();
         identityAckTests();
         audioAckVoxTests();
+        backlog416Tests();
+        backlog5Tests();
+        backlog6Tests();
+        historyTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

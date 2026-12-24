@@ -43,6 +43,23 @@ public final class UnreadChats {
         else counts.put(ALL, all);
     }
 
+    /**
+     * Replace all counts with the ones derived from the
+     * persistent history (v0.2.17), so badge, picker and
+     * stored unread flags can never drift apart — across an
+     * app restart, a delete or a clear included.
+     */
+    public void restore(Map<String, Integer> derived) {
+        counts.clear();
+        if (derived == null) return;
+        for (Map.Entry<String, Integer> e : derived.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null
+                    && e.getValue() > 0) {
+                counts.put(e.getKey(), e.getValue());
+            }
+        }
+    }
+
     public int count(String chatKey) {
         Integer n = counts.get(chatKey);
         return n == null ? 0 : n;

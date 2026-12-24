@@ -22,6 +22,100 @@ public final class AudioLevels {
 
     public enum Alert { NONE, HOT, CLIPPING }
 
+    /**
+     * Plain-language signal quality for the operator (v0.2.16,
+     * backlog point 5: "does Robust need a better audio
+     * signal?"). Measured in the JVM loopback tests: Robust
+     * (BPSK) decodes reliably from ~2 dB in-band SNR, Normal
+     * (QPSK) needs ~6-8 dB, Fast (16-QAM) ~12 dB — Robust
+     * needs the *least* signal quality, not the most. The
+     * absolute level barely matters digitally (a clean signal
+     * 60 dB down still decodes in simulation); what matters
+     * acoustically is level versus room/microphone noise and
+     * distortion. Too soft loses SNR to noise/AGC, too loud
+     * clips and the FM limiter mangles the carriers (Fast
+     * first). So all speeds share one target window and
+     * Robust is the forgiving choice inside it.
+     */
+    public enum Quality {
+        SILENT("no signal", "geen signaal"),
+        TOO_SOFT("too soft — turn the radio up / move closer",
+                "te zacht — radio harder / dichterbij"),
+        GOOD("good level", "goed niveau"),
+        HOT("hot — near clipping, a little softer",
+                "heet — bijna clipping, iets zachter"),
+        CLIPPING("clipping — too loud, turn it down",
+                "clipping — te hard, zachter zetten");
+
+        public final String en;
+        public final String nl;
+
+        Quality(String en, String nl) {
+            this.en = en;
+            this.nl = nl;
+        }
+
+        /** "good level / goed niveau" for debug + guidance. */
+        public String label() {
+            return en + " / " + nl;
+        }
+    }
+
+    /** Peak below this (during a signal) is too soft acoustically. */
+    public static final double TOO_SOFT_PEAK_DBFS = -30.0;
+    /** Peak below this is effectively silence, not a soft signal. */
+    public static final double SILENT_PEAK_DBFS = -55.0;
+    /** Target peak window while a JL1 signal is audible. */
+    public static final double TARGET_PEAK_MIN_DBFS = -24.0;
+    public static final double TARGET_PEAK_MAX_DBFS = HOT_PEAK_DBFS;
+
+    /**
+     * Classify one chunk's raw levels. Between transmissions
+     * this reads SILENT/TOO_SOFT on room noise — judge it
+     * while a signal is audible, as the guidance says.
+     */
+    public static Quality quality(double peakDbfs, int clipCount) {
+        if (clipCount > 0 || peakDbfs >= CLIP_PEAK_DBFS) {
+            return Quality.CLIPPING;
+        }
+        if (peakDbfs >= HOT_PEAK_DBFS) return Quality.HOT;
+        if (peakDbfs < SILENT_PEAK_DBFS) return Quality.SILENT;
+        if (peakDbfs < TOO_SOFT_PEAK_DBFS) return Quality.TOO_SOFT;
+        return Quality.GOOD;
+    }
+
+    /**
+     * Approximate in-band SNR each speed needs to decode
+     * reliably (JVM loopback measurement, v0.2.16): Robust
+     * ~2 dB, Normal ~7 dB, Fast ~12 dB. -1 for unknown speed.
+     */
+    public static int snrNeededDb(int speed) {
+        switch (speed) {
+            case 0: return 2;   // Robust BPSK
+            case 1: return 7;   // Normal QPSK
+            case 2: return 12;  // Fast 16-QAM
+            default: return -1;
+        }
+    }
+
+    /** Guidance shown with the speed choice + audio debug. */
+    public static String levelGuidance() {
+        return "Robust does NOT need a better/louder signal — "
+                + "it needs the least: roughly 2 dB SNR decodes "
+                + "Robust, Normal needs ~7 dB and Fast ~12 dB "
+                + "(measured). Aim for peaks around "
+                + "-24..-6 dBFS while a signal is audible "
+                + "(scope/debug readout). Too soft loses the "
+                + "signal in room/microphone noise; too loud "
+                + "clips and the FM limiter distorts it (Fast "
+                + "breaks first). / Robust heeft juist het "
+                + "minste signaal nodig (~2 dB SNR, Normal ~7, "
+                + "Fast ~12). Mik op pieken van -24..-6 dBFS "
+                + "terwijl je een signaal hoort; te zacht "
+                + "verdwijnt in de ruis, te hard clipt en "
+                + "vervormt in de FM-limiter.";
+    }
+
     /** Level statistics for one chunk of audio. */
     public static final class Stats {
         public final int sampleCount;
@@ -45,6 +139,9 @@ public final class AudioLevels {
         }
 
         public Alert alert() { return AudioLevels.alert(peakDbfs, clipCount); }
+        public Quality quality() {
+            return AudioLevels.quality(peakDbfs, clipCount);
+        }
     }
 
     public static Alert alert(double peakDbfs, int clipCount) {

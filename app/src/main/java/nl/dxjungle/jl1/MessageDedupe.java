@@ -119,6 +119,39 @@ public final class MessageDedupe {
         return text.trim().replaceAll("\\s+", " ");
     }
 
+    /**
+     * Seed one entry from restored history (v0.2.17), so a
+     * retransmission heard right after an app restart still
+     * collapses into the restored bubble with its xN count
+     * instead of landing as a new message. The caller only
+     * seeds copies still inside the window; an existing newer
+     * entry is kept.
+     */
+    public void restore(String from, String dst, String text,
+                        boolean ack, int msgId, long firstAtMs,
+                        int count) {
+        String key = key(from, dst, text, ack, msgId);
+        Seen existing = seen.get(key);
+        if (existing != null && existing.firstAtMs >= firstAtMs) {
+            return;
+        }
+        Seen s = new Seen();
+        s.firstAtMs = firstAtMs;
+        s.count = Math.max(1, count);
+        seen.put(key, s);
+    }
+
+    /**
+     * Forget one message (its bubble was deleted, v0.2.17):
+     * hearing it again afterwards shows it as a new message.
+     * The operator deleted the copy; a fresh copy on air is a
+     * fresh message, never a silent vanish.
+     */
+    public void forget(String from, String dst, String text,
+                       boolean ack, int msgId) {
+        seen.remove(key(from, dst, text, ack, msgId));
+    }
+
     /** Drop entries whose window has passed; cap the size. */
     private void prune(long nowMs) {
         Iterator<Map.Entry<String, Seen>> it =

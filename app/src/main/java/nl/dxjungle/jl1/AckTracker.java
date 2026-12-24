@@ -33,8 +33,21 @@ import java.util.List;
  */
 public final class AckTracker {
 
-    /** Bubble state of one sent directed message. */
-    public enum State { PENDING, ACKED, FAILED }
+    /**
+     * Bubble state of one sent directed message. GAVE_UP is
+     * distinct from FAILED (v0.2.16): FAILED is "never sent /
+     * refused", GAVE_UP is "sent the full attempt budget,
+     * no ACK came" — the operator can send again manually,
+     * and a late ACK still revives it to the green check.
+     */
+    public enum State {
+        PENDING, ACKED, FAILED, GAVE_UP,
+        /** Was PENDING when the app stopped (v0.2.17 history):
+         *  the ACK may or may not have arrived meanwhile.
+         *  Never shown as still waiting; an exact-id late ACK
+         *  revives it, Send again stays manual. */
+        UNKNOWN
+    }
 
     /** How far back an ACK may still claim a pending message. */
     public static final long MATCH_WINDOW_MS = 30 * 60 * 1000L;
@@ -51,6 +64,13 @@ public final class AckTracker {
         public State state = State.PENDING;
         public long ackAt = -1;
         public String failReason = "";
+        /** Audio attempt in progress (1-based) + budget, for
+         *  the bubble's "attempt x/N" line; 0 = not tracked
+         *  (Bluetooth: the radio owns the attempts). */
+        public int attempt;
+        public int maxAttempts;
+        /** When the next Audio attempt is due; 0 = none/unknown. */
+        public long nextAttemptAt;
 
         Entry(String dst, String text, long at, Object ref) {
             this.dst = dst;
@@ -100,6 +120,31 @@ public final class AckTracker {
         if (entry == null || entry.state == State.ACKED) return;
         entry.state = State.FAILED;
         entry.failReason = reason == null ? "" : reason;
+        entry.nextAttemptAt = 0;
+    }
+
+    /**
+     * The full attempt budget was sent and no ACK came
+     * (Audio ARQ exhausted): gave-up state on the bubble,
+     * distinct from a refusal. A late ACK still revives it.
+     */
+    public void gaveUp(Entry entry, int maxAttempts) {
+        if (entry == null || entry.state == State.ACKED) return;
+        entry.state = State.GAVE_UP;
+        entry.maxAttempts = AckRetry.clampAttempts(maxAttempts);
+        entry.attempt = entry.maxAttempts;
+        entry.nextAttemptAt = 0;
+        entry.failReason = AckRetry.gaveUpLabel(entry.maxAttempts);
+    }
+
+    /** Live Audio attempt progress for the bubble line. */
+    public void noteAttempt(Entry entry, int attempt,
+                            int maxAttempts, long nextAttemptAt) {
+        if (entry == null || entry.state != State.PENDING) return;
+        entry.maxAttempts = AckRetry.clampAttempts(maxAttempts);
+        entry.attempt = Math.max(1,
+                Math.min(entry.maxAttempts, attempt));
+        entry.nextAttemptAt = nextAttemptAt;
     }
 
     /**
@@ -120,7 +165,8 @@ public final class AckTracker {
                 }
                 continue;
             }
-            // An exact-id ACK also revives a FAILED entry: manual
+            // An exact-id ACK also revives a FAILED/GAVE_UP
+            // entry: manual
             // PTT delays can burn the retry budget before the peer
             // answers, and a late ACK is still the truth. The
             // oldest-pending fallback stays PENDING-only.
@@ -136,6 +182,7 @@ public final class AckTracker {
             match.state = State.ACKED;
             match.ackAt = now;
             match.failReason = "";
+            match.nextAttemptAt = 0;
             r.entry = match;
             return r;
         }
@@ -157,11 +204,14 @@ public final class AckTracker {
                 r.duplicate = true;
                 return r;
             }
-            if (e.state == State.PENDING || e.state == State.FAILED) {
+            if (e.state == State.PENDING || e.state == State.FAILED
+                    || e.state == State.GAVE_UP
+                    || e.state == State.UNKNOWN) {
                 // Late ACK after the no-ACK verdict: it was ACKed.
                 e.state = State.ACKED;
                 e.ackAt = now;
                 e.failReason = "";
+                e.nextAttemptAt = 0;
                 r.entry = e;
                 return r;
             }
@@ -179,6 +229,30 @@ public final class AckTracker {
             }
         }
         return null;
+    }
+
+    /**
+     * Audio session exhausted the attempt budget for this id:
+     * gave-up state (not a refusal). Returns the entry or null.
+     */
+    public Entry gaveUpById(int msgId, int maxAttempts) {
+        if (msgId < 0) return null;
+        for (Entry e : entries) {
+            if (e.msgId == msgId && e.state == State.PENDING) {
+                gaveUp(e, maxAttempts);
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Forget one entry (its bubble was deleted, v0.2.17): a
+     * later ACK for it matches nothing, exactly like an ACK
+     * for a message this session never sent.
+     */
+    public void forget(Entry entry) {
+        if (entry != null) entries.remove(entry);
     }
 
     /**

@@ -30,6 +30,17 @@ import java.util.List;
  * Levels are analysed on the raw 48 kHz PCM before decimation and
  * before the digital RX trim, so clipping at the microphone is seen
  * (and counted) exactly as it arrives.
+ *
+ * Self-healing (v0.2.16, backlog point 4 — old phone: waterfall
+ * stops, app stops, also after restart): the RX thread used to
+ * die silently on any scope/decoder exception or read error
+ * while {@code running} stayed true, so nothing restarted it
+ * and no error was shown. Now every callback is isolated (a
+ * scope failure can never kill capture or the decoder, and
+ * vice versa), read errors end the loop with a recorded
+ * reason, a capture heartbeat lets the host watchdog restart
+ * a dead capture with backoff, and all of it is visible in
+ * the audio debug panel. See {@link AudioWatchdog}.
  */
 public class AudioEngine {
     public interface RxListener { void onSamples(float[] samples12k); }
@@ -71,6 +82,19 @@ public class AudioEngine {
     private Thread rxThread;
     private AudioRecord record;
 
+    // Capture health for the watchdog + audio debug (v0.2.16).
+    private volatile long lastCaptureAtMs;
+    private volatile long captureStartedAtMs;
+    private volatile String lastError = "";
+    private volatile int captureErrors;
+    private volatile int scopeErrors;
+    private volatile int decoderErrors;
+    private volatile boolean scopeDegraded;
+    private volatile boolean captureDead;
+    /** Bumped per start/stop so a dying old RX thread cannot
+     *  mark a fresh capture dead (watchdog restart race). */
+    private volatile int rxGeneration;
+
     private volatile SourceChoice sourceChoice = SourceChoice.AUTO;
     private volatile int trimDb;
     private volatile int actualSource = -1;
@@ -96,6 +120,22 @@ public class AudioEngine {
 
     public boolean isRunning() { return running; }
     public boolean isTxActive() { return txActive; }
+    /** Last successful microphone read (watchdog heartbeat). */
+    public long getLastCaptureAtMs() { return lastCaptureAtMs; }
+    public long getCaptureStartedAtMs() { return captureStartedAtMs; }
+    /** True when the RX loop ended while RX was still wanted. */
+    public boolean isCaptureDead() { return captureDead; }
+    public String getLastError() { return lastError; }
+    public int getCaptureErrors() { return captureErrors; }
+    public int getScopeErrors() { return scopeErrors; }
+    public int getDecoderErrors() { return decoderErrors; }
+    /** Scope feed disabled after repeated scope failures. */
+    public boolean isScopeDegraded() { return scopeDegraded; }
+
+    private void noteError(String where, Throwable t) {
+        lastError = where + ": " + t.getClass().getSimpleName()
+                + (t.getMessage() == null ? "" : " " + t.getMessage());
+    }
     public SourceChoice getSourceChoice() { return sourceChoice; }
     public void setSourceChoice(SourceChoice choice) {
         sourceChoice = choice == null ? SourceChoice.AUTO : choice;
@@ -182,7 +222,19 @@ public class AudioEngine {
 
     @SuppressLint("MissingPermission")
     public synchronized boolean startRx() {
-        if (running) return true;
+        if (running && !captureDead) return true;
+        captureStartedAtMs = System.currentTimeMillis();
+        if (captureDead && record != null) {
+            // Watchdog restart after a dead loop: release the
+            // corpse before opening a fresh capture.
+            try { record.stop(); } catch (Exception ignored) { }
+            try { record.release(); } catch (Exception ignored) { }
+            record = null;
+            releaseEffects();
+        }
+        captureDead = false;
+        scopeDegraded = false;
+        scopeErrors = 0;
         int minBuf = AudioRecord.getMinBufferSize(RECORD_RATE,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minBuf <= 0) return false;
@@ -223,12 +275,15 @@ public class AudioEngine {
                     : notes + "fell back to " + sourceLabel(source);
             disableEffects(record.getAudioSessionId());
             running = true;
-            rxThread = new Thread(this::rxLoop, "jl1-rx");
+            final int generation = ++rxGeneration;
+            rxThread = new Thread(() -> rxLoop(generation), "jl1-rx");
             rxThread.start();
             return true;
         }
         actualSource = -1;
         fallbackNote = notes + "no capture source worked";
+        lastError = "microphone start failed: " + fallbackNote;
+        captureErrors++;
         return false;
     }
 
@@ -301,43 +356,134 @@ public class AudioEngine {
         }
     }
 
-    private void rxLoop() {
+    private void rxLoop(int generation) {
         short[] buf = new short[RECORD_RATE / 10]; // 100 ms
         AudioRecord rec = record;
-        while (running && rec != null) {
-            int n;
+        try {
+            while (running && generation == rxGeneration
+                    && rec != null) {
+                int n;
+                try {
+                    n = rec.read(buf, 0, buf.length);
+                } catch (Throwable t) {
+                    if (running && generation == rxGeneration) {
+                        captureErrors++;
+                        noteError("microphone read", t);
+                    }
+                    break;
+                }
+                if (n < 0) {
+                    // AudioRecord error code (dead object, bad
+                    // value, invalid operation...). The old code
+                    // spun continue here at full CPU forever.
+                    if (running && generation == rxGeneration) {
+                        captureErrors++;
+                        lastError = "microphone read error " + n
+                                + " — capture will restart";
+                    }
+                    break;
+                }
+                if (n == 0) {
+                    try { Thread.sleep(20); }
+                    catch (InterruptedException e) { break; }
+                    continue;
+                }
+                // Heartbeat even while TX plays: capture is
+                // alive, only decoding our own speaker is muted.
+                lastCaptureAtMs = System.currentTimeMillis();
+                if (txActive) continue;
+                try {
+                    processChunk(buf, n);
+                } catch (Throwable t) {
+                    // One bad chunk (incl. OOM in a callback)
+                    // must never kill capture: count, surface,
+                    // keep reading. Repeated scope failures
+                    // degrade the scope only (processChunk).
+                    captureErrors++;
+                    noteError("RX processing", t);
+                }
+            }
+        } finally {
+            if (running && generation == rxGeneration) {
+                // Loop ended while RX is still wanted: say so
+                // loudly — the host watchdog restarts capture
+                // with backoff instead of silent death.
+                captureDead = true;
+                running = false;
+                if (lastError.isEmpty()) {
+                    lastError = "capture stopped unexpectedly"
+                            + " — watchdog will restart it";
+                }
+            }
+        }
+    }
+
+    /**
+     * One captured chunk: levels, decimate, scope, decoder.
+     * Scope and decoder callbacks are isolated from each
+     * other and from capture: a throwing scope (FFT/waterfall
+     * on a low-end phone) disables only the scope feed after
+     * repeated failures, a throwing decoder only loses that
+     * chunk — neither can freeze the waterfall *and* the
+     * decoder by killing the RX thread (the old bug).
+     */
+    private void processChunk(short[] buf, int n) {
+        // Raw level analysis BEFORE decimation and trim: this is
+        // where analogue clipping shows up.
+        AudioLevels.Stats stats = AudioLevels.analyze(buf, n);
+        latestStats = stats;
+        clipWindow.add(System.currentTimeMillis(),
+                stats.clipCount, stats.sampleCount);
+        ScopeListener scope = scopeListener;
+        if (scope != null && !scopeDegraded) {
             try {
-                n = rec.read(buf, 0, buf.length);
-            } catch (Exception e) {
-                break;
+                scope.onLevels(stats, false);
+            } catch (Throwable t) {
+                noteScopeError(t);
             }
-            if (n <= 0) continue;
-            if (txActive) continue; // never decode our own speaker
-            // Raw level analysis BEFORE decimation and trim: this is
-            // where analogue clipping shows up.
-            AudioLevels.Stats stats = AudioLevels.analyze(buf, n);
-            latestStats = stats;
-            clipWindow.add(System.currentTimeMillis(),
-                    stats.clipCount, stats.sampleCount);
-            ScopeListener scope = scopeListener;
-            if (scope != null) scope.onLevels(stats, false);
-            // Decimate 48k -> 12k with a 4-tap moving average (cheap FIR),
-            // then apply the digital RX trim for decoder + scope.
-            float gain = (float) AudioLevels.gainForDb(trimDb);
-            int outLen = n / 4;
-            float[] out = new float[outLen];
-            for (int i = 0; i < outLen; i++) {
-                int sum = buf[i * 4] + buf[i * 4 + 1] + buf[i * 4 + 2] + buf[i * 4 + 3];
-                float v = sum / (4f * 32768f) * gain;
-                out[i] = Math.max(-1f, Math.min(1f, v));
+        }
+        // Decimate 48k -> 12k with a 4-tap moving average (cheap FIR),
+        // then apply the digital RX trim for decoder + scope.
+        float gain = (float) AudioLevels.gainForDb(trimDb);
+        int outLen = n / 4;
+        float[] out = new float[outLen];
+        for (int i = 0; i < outLen; i++) {
+            int sum = buf[i * 4] + buf[i * 4 + 1] + buf[i * 4 + 2] + buf[i * 4 + 3];
+            float v = sum / (4f * 32768f) * gain;
+            out[i] = Math.max(-1f, Math.min(1f, v));
+        }
+        if (scope != null && !scopeDegraded) {
+            try {
+                scope.onRxSamples(out);
+            } catch (Throwable t) {
+                noteScopeError(t);
             }
-            if (scope != null) scope.onRxSamples(out);
+        }
+        try {
             listener.onSamples(out);
+        } catch (Throwable t) {
+            decoderErrors++;
+            noteError("decoder", t);
+        }
+    }
+
+    private void noteScopeError(Throwable t) {
+        scopeErrors++;
+        noteError("scope", t);
+        if (scopeErrors >= 3) {
+            // Waterfall/scope is a display: sacrifice it, keep
+            // capture + decoder alive, and say so in debug.
+            scopeDegraded = true;
+            lastError = "scope disabled after " + scopeErrors
+                    + " errors (" + t.getClass().getSimpleName()
+                    + ") — decoder keeps running";
         }
     }
 
     public synchronized void stopRx() {
         running = false;
+        captureDead = false;
+        rxGeneration++;
         if (record != null) {
             try { record.stop(); } catch (Exception ignored) { }
             record.release();
@@ -357,10 +503,16 @@ public class AudioEngine {
                 int len = Math.min(slice, samples12k.length - off);
                 float[] chunk = new float[len];
                 for (int i = 0; i < len; i++) chunk[i] = samples12k[off + i] * gain;
-                scope.onTxSamples(chunk);
-                // TX level check too: a TX level that clips here will
-                // also distort in the radio's FM limiter.
-                scope.onLevels(AudioLevels.analyze(chunk, len), true);
+                if (scopeDegraded) return;
+                try {
+                    scope.onTxSamples(chunk);
+                    // TX level check too: a TX level that clips here will
+                    // also distort in the radio's FM limiter.
+                    scope.onLevels(AudioLevels.analyze(chunk, len), true);
+                } catch (Throwable t) {
+                    noteScopeError(t);
+                    return;
+                }
                 try { Thread.sleep(50); } catch (InterruptedException e) { return; }
             }
         }, "jl1-tx-scope").start();

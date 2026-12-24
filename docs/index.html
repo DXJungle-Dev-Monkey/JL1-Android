@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.15 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.17 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk">
-      ⬇ Download JL1 Chat v0.2.15
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk">
+      ⬇ Download JL1 Chat v0.2.17
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.15</strong></li>
+      <li>Version <strong>0.2.17</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>658 KB</strong></li>
+      <li>Size <strong>674 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -257,6 +257,26 @@
         (auto-created) — also when addressed to the radio's callsign —
         and a short sound plays when a message comes in (Settings
         toggle, silent mode respected).</li>
+      <li><strong>🗂️ Message history + delete (new in v0.2.17)</strong>
+        Sent and received messages are stored on your phone and come
+        back after an app restart — per chat and in All messages, with
+        ACK state and unread flags. Long-press a bubble to delete a
+        message (with Undo), clear a whole chat, or clear everything
+        in Settings → Message history.</li>
+      <li><strong>✓ ACK retries, max 3 by default (new)</strong>
+        A directed message tries at most 3 times (Settings → ACK
+        retries picks 1–5). The bubble shows the attempt and the next
+        try, then a clear gave-up state — tap it for
+        <strong>Send again</strong>. A late ACK still turns it into
+        the green ✓.</li>
+      <li><strong>🩺 Self-healing reception on old phones (new)</strong>
+        A watchdog restarts dead reception by itself and shows its
+        status, the waterfall slows itself down on slow phones
+        instead of freezing, and broken saved settings are repaired
+        on startup. Settings → Audio debug shows the health, plus
+        plain-language signal guidance: Robust needs a clean signal,
+        not a louder one — too soft / good / hot / clipping, with
+        the target level while a signal is audible.</li>
       <li><strong>⚡ Quick Send</strong>
         The 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME) with your callsign
         in front — the same ones as on the Monkey Talkie.</li>
@@ -330,13 +350,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.15.apk</code> (658 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.17.apk</code> (674 KB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.15.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.17.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -459,8 +479,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.15.apk</code>
-        and downloaded completely (658 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.17.apk</code>
+        and downloaded completely (674 KB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -496,8 +516,10 @@
 
     <details>
       <summary>Does the app have to stay open?</summary>
-      <p>Yes, for now: messages live in memory only and there is no background
-        service. Your settings are saved, though.</p>
+      <p>To receive in Audio mode, yes: there is no background receive
+        service yet. Your messages and settings are saved on the phone,
+        though — history comes back after a restart (Monkey Talkie
+        Bluetooth mode does keep receiving with the screen off).</p>
     </details>
   </section>
 
@@ -515,7 +537,7 @@
       </a>
       <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
         <strong>Monkey Talkie 950 Pro — web flash tool</strong>
-        <span>Flash the JL1 Chat Edition firmware (Bluetooth companion for this app) with the DX Jungle web flasher. JL1 background decoder, P2000 and more.</span>
+        <span>Flash the JL1 Chat Edition v1.0.13 firmware (Bluetooth companion for this app) with the DX Jungle web flasher. JL1 background decoder, P2000 and more.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>
@@ -545,18 +567,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk">
-      ⬇ Download JL1 Chat v0.2.15
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk">
+      ⬇ Download JL1 Chat v0.2.17
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.15</strong></li>
+      <li>Versie <strong>0.2.17</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>658 KB</strong></li>
+      <li>Grootte <strong>674 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -597,6 +619,29 @@
         als het aan de callsign van de porto gericht is — en er klinkt
         een kort geluid bij een nieuw bericht (schakelaar in Settings,
         stille modus wordt gerespecteerd).</li>
+      <li><strong>🗂️ Berichtenhistorie + verwijderen (nieuw in v0.2.17)</strong>
+        Verzonden en ontvangen berichten worden op je telefoon
+        bewaard en komen na een app-herstart terug — per chat en in
+        All messages, met ACK-status en ongelezen-vlaggen. Lang
+        indrukken op een bubbel verwijdert een bericht (met Undo),
+        een hele chat wissen kan ook, of alles wissen via
+        Settings → Message history.</li>
+      <li><strong>✓ ACK-retries, max 3 standaard (nieuw)</strong>
+        Een gericht bericht probeert het maximaal 3 keer
+        (Settings → ACK retries kiest 1–5). De bubbel toont de
+        poging en de volgende poging, daarna een duidelijke
+        opgegeven-status — tik erop voor <strong>Send again</strong>.
+        Een late ACK maakt er alsnog het groene ✓ van.</li>
+      <li><strong>🩺 Zelfherstellende ontvangst op oude telefoons (nieuw)</strong>
+        Een watchdog herstart dode ontvangst vanzelf en toont zijn
+        status, de waterfall vertraagt zichzelf op trage telefoons
+        in plaats van vast te lopen, en kapotte opgeslagen
+        instellingen worden bij het starten hersteld.
+        Settings → Audio debug toont de gezondheid, plus
+        signaaladvies in gewone taal: Robust heeft een schoon
+        signaal nodig, geen harder signaal — te zacht / goed /
+        heet / clipping, met het doelniveau terwijl een signaal
+        hoorbaar is.</li>
       <li><strong>⚡ Quick Send</strong>
         De 16 JL1-templates (01 CQ CQ CQ … 16 BEER TIME) met je callsign
         ervoor — dezelfde als op de Monkey Talkie.</li>
@@ -672,13 +717,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.15.apk</code> (658 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.17.apk</code> (674 KB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.15.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.17.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -806,8 +851,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.15.apk</code> heet en
-        volledig is gedownload (658 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.17.apk</code> heet en
+        volledig is gedownload (674 KB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>
@@ -843,8 +888,11 @@
 
     <details>
       <summary>Moet de app open blijven staan?</summary>
-      <p>Ja, voorlopig wel: berichten staan alleen in het geheugen en er is geen
-        achtergrond-service. Je instellingen blijven wel bewaard.</p>
+      <p>Om in Audio-modus te ontvangen wel: er is nog geen
+        achtergrond-ontvangst. Je berichten en instellingen worden wel
+        op de telefoon bewaard — de historie komt na een herstart terug
+        (Monkey Talkie Bluetooth-modus ontvangt wel door met het scherm
+        uit).</p>
     </details>
   </section>
 
@@ -862,7 +910,7 @@
       </a>
       <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
         <strong>Monkey Talkie 950 Pro — web flash tool</strong>
-        <span>Flash de JL1 Chat Edition-firmware (Bluetooth-companion voor deze app) met de DX Jungle webflasher. JL1-achtergrond-decoder, P2000 en meer.</span>
+        <span>Flash de JL1 Chat Edition v1.0.13-firmware (Bluetooth-companion voor deze app) met de DX Jungle webflasher. JL1-achtergrond-decoder, P2000 en meer.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>

@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 658 KB)
+- About 1 MB of free space (the app is 674 KB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)**
+**[JL1Chat-v0.2.17.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.15 is
-`cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.17 is
+`481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.15.apk`.
+  `JL1Chat-v0.2.17.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -147,6 +147,23 @@ growing pauses (2 s up to 60 s); the status shows in Settings and on
 the notification. Disconnect in Settings or from the notification
 stops everything for this app session.
 
+**New in v0.2.17 — history, ACK retries, watchdog:** sent and
+received messages are stored on the phone and come back after
+an app restart (per chat and in All messages, with ACK state
+and unread flags); long-press a bubble to delete a message
+(with Undo), clear a whole chat, or clear everything in
+Settings → Message history. A directed message now tries at
+most **3 attempts** by default (Settings → ACK retries picks
+1–5): the bubble shows the attempt and next try, then a clear
+gave-up state — tap it for **Send again**; a late ACK still
+turns it into the green ✓. On old phones a watchdog restarts
+dead reception by itself with a visible status, the waterfall
+paces itself down instead of freezing, and Settings → Audio
+debug shows capture health plus plain-language signal
+guidance: Robust needs a clean signal, not a louder one
+(too soft / good / hot / clipping, target peak -24..-6 dBFS
+while a signal is audible).
+
 **Identity in the radio + ACK check (v0.2.15):** in Monkey
 Talkie mode the identity lives in the radio — there is no app
 callsign, grid or send-location setting in that mode (your
@@ -230,7 +247,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.15.apk` and downloaded completely (658 KB) —
+really called `JL1Chat-v0.2.17.apk` and downloaded completely (674 KB) —
 download it again if it is smaller.
 
 **"App not installed"**
@@ -259,8 +276,9 @@ phone a bit further from the radio microphone. FM limiters do not like
 loud data audio.
 
 **Does the app have to stay open?**
-Yes, for now: messages live in memory only and there is no background
-service. Your settings are saved.
+To receive in Audio mode, yes: there is no background receive
+service yet. Your messages and settings are saved on the phone,
+though — history comes back after a restart.
 
 ## More information
 
@@ -268,6 +286,7 @@ service. Your settings are saved.
 - Source code and releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
 - The JL1 protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
 - Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
+- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.13): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
 
 JL1 Chat is developed by **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌

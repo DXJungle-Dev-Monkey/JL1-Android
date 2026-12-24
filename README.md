@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk"><strong>⬇ Download JL1 Chat v0.2.15 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk"><strong>⬇ Download JL1 Chat v0.2.17 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 658 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 674 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.15.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.15.apk)
+- **Direct APK:** [JL1Chat-v0.2.17.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.15 release APK:
+SHA-256 of the v0.2.17 release APK:
 
 ```
-cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2
+481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487
 ```
 
 ## Screenshots
@@ -72,7 +72,46 @@ cbad46d8f22b0b845d148a1fdac3156e6de19478bcb6dc5a259eb567300c77e2
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.15)
+## Features (v0.2.17)
+
+- **Message history that survives a restart** — sent and
+  received messages are stored on the phone and come back
+  after an app restart: per chat and in All messages, with
+  timestamps, ACK state (green check / gave up / failed),
+  retransmission ×N count and unread flags, so the red badge
+  is right after a restart too. Bounded at 1000 messages
+  (300 per chat), oldest pruned first. Long-press a bubble →
+  **Delete message** (with Undo), clear a whole chat, or
+  clear everything in Settings → Message history — both ask
+  for confirmation first.
+- **ACK retries: max 3 attempts by default** — a directed
+  message now sends at most 3 attempts (first send included;
+  Settings → ACK retries picks 1–5) instead of 1 + 8 retries.
+  The bubble shows "attempt x/N · waiting ACK · next try in
+  … s", then a distinct gave-up state; tap the bubble for
+  details and a manual **Send again**. A late ACK still turns
+  a gave-up bubble into the green check. In Monkey Talkie
+  (Bluetooth) mode the radio waits for the ACK itself, so the
+  app never resends on a timer there — Send again stays a
+  manual choice.
+- **Waterfall / RX watchdog for old phones** — scope and
+  decoder failures can no longer kill reception silently: a
+  capture heartbeat + watchdog restarts dead RX with backoff
+  and a visible status, repeated scope failures disable only
+  the scope, the FFT/waterfall paces itself down on slow
+  devices, and persisted settings are sanity-checked and
+  repaired on startup. The audio debug panel shows capture
+  health, watchdog restarts, error counts and the last error.
+- **Robust signal guidance** — Robust (BPSK) does not need a
+  louder signal than the other speeds; measured in JVM
+  loopback it decodes from ~2 dB in-band SNR (Normal ~6–8 dB,
+  Fast ~12 dB). What matters acoustically is level versus
+  room/microphone noise (too soft) and clipping/FM-limiter
+  distortion (too loud). The audio debug panel shows a
+  plain-language readout (too soft / good / hot / clipping,
+  English + Dutch) with the target peak window
+  (-24..-6 dBFS while a signal is audible); the same guidance
+  sits with the speed choice in Settings.
 
 - **Identity in the radio (Monkey Talkie mode)** — the
   connection is called **Monkey Talkie** everywhere in the app.
@@ -291,8 +330,8 @@ dxjungle.nl.
 | Notifications / foreground service / wake lock | Keep the Monkey Talkie link open with the screen off | Only while connected in Monkey Talkie mode; quiet notification, no sound |
 | Internet / network state | PSK Reporter reporting | Only used when you switch PSK Reporter on (default off) |
 
-No account, no analytics, no tracking, no server of ours. Messages live
-in memory only; settings are stored on the phone. The only network
+No account, no analytics, no tracking, no server of ours. Messages and
+settings are stored on the phone only (app-private storage). The only network
 traffic the app can generate is the opt-in PSK Reporter report (your
 callsign, grid, and the stations you heard — that is what PSK Reporter is
 for). Your location is only transmitted over the radio if you explicitly
@@ -359,7 +398,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.15 (versionCode 18).
+target SDK 34, version 0.2.17 (versionCode 20).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -385,7 +424,11 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/StationTap.java \
   app/src/main/java/nl/dxjungle/jl1/KeyboardInsets.java \
   app/src/main/java/nl/dxjungle/jl1/AckTracker.java \
-  app/src/main/java/nl/dxjungle/jl1/PttSettings.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/AckRetry.java \
+  app/src/main/java/nl/dxjungle/jl1/AudioWatchdog.java \
+  app/src/main/java/nl/dxjungle/jl1/PrefsSanity.java \
+  app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
+  app/src/main/java/nl/dxjungle/jl1/MessageHistory.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
@@ -433,8 +476,9 @@ JL1 Chat is a working test build, not a finished product:
   FM limiters and squelch decide what works in practice. Robust speed and
   moderate levels give the best results; on-air testing with real radios
   is exactly what this release is for.
-- **Messages are in-memory only** and there is no background service: the
-  app must stay open to receive. Settings do persist.
+- **Message history persists** on the phone (see Features), but there
+  is no background receive service in Audio mode: the app must stay
+  open to receive acoustically. Settings persist too.
 - **Monkey Talkie Bluetooth mode is experimental** — connecting and
   receiving JL1 from the radio decoder and manual binary JL1
   chat sending are confirmed on hardware (2026-12-24, firmware
@@ -457,7 +501,7 @@ JL1 Chat is a working test build, not a finished product:
 2. Hardware testing of binary JL1 sending over Bluetooth against
    firmware with HELLO caps bit 8
    ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
-3. Persistent message history / background receive, if testers want it.
+3. Background receive in Audio mode, if testers want it.
 4. Jungle BBS gateway over radio (concept stage; protocol types are
    already reserved) — after the current version is proven on air.
 
@@ -469,7 +513,7 @@ JL1 Chat is a working test build, not a finished product:
   — the JL1 protocol, documented for other developers.
 - **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
   — handheld firmware (Ferrite-based) with the JL1 background decoder,
-  P2000 FLEX and more; JL1 Chat Edition v1.0.12 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+  P2000 FLEX and more; JL1 Chat Edition v1.0.13 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 - **JL1 Chat** (this repo) — the Android client.
 
 ## Contributing
