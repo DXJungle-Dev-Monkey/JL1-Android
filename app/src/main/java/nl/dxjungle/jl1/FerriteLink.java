@@ -24,15 +24,53 @@ public final class FerriteLink {
     public static final int MAX_PAYLOAD = 240;
     public static final int ANSWER = 0x80;
 
-    // Request types (ferrite_core::link::msg).
+    // Request types (ferrite_core::link::msg). The app only sends a
+    // few of these, but it recognises the whole published set so a
+    // late/duplicate answer or an unsolicited push from the radio is
+    // handled quietly instead of looking like an error in the console.
     public static final int HELLO = 0x01;
     public static final int INFO = 0x02;
     public static final int AUTH = 0x04;
+    public static final int READ = 0x10;
+    public static final int WRITE = 0x11;
+    public static final int DELETE = 0x12;
+    public static final int BEGIN = 0x13;
+    public static final int END = 0x14;
+    public static final int USED = 0x15;
+    public static final int SLOT = 0x16;
+    public static final int READ_MANY = 0x17;
+    public static final int WRITE_MANY = 0x18;
+    public static final int STREAM = 0x19;
+    public static final int STREAM_MORE = 0x1A;
+    public static final int BAUD = 0x20;
+    public static final int REBOOT = 0x21;
+    public static final int KEY = 0x30;
     public static final int CMD = 0x31;
     public static final int MORE = 0x32;
+    public static final int UI = 0x33;
+    public static final int STATE = 0x34;
+    public static final int TUNE = 0x35;
+    public static final int BEACON = 0x36;
+    public static final int PHONE_POS = 0x37;
+    public static final int FIXED_POS = 0x38;
+    public static final int ACARS = 0x39;
     public static final int LOG_READ = 0x40;
     public static final int SUBSCRIBE = 0x50;
     public static final int EVENT = 0x51;
+    public static final int HEARD = 0x52;
+    public static final int MSGS = 0x53;
+    public static final int MSG_SEND = 0x54;
+    public static final int MSG_STOP = 0x55;
+    public static final int AUDIO = 0x56;
+    public static final int AUDIO_DATA = 0x57;
+    public static final int AUDIO_RAW = 0x58;
+    public static final int MSG_DELETE = 0x59;
+    public static final int MSG_READ = 0x5A;
+    public static final int STOCK_RESTORE = 0x60;
+    public static final int DATA_READ = 0x61;
+    public static final int DATA_WRITE = 0x62;
+    public static final int CLOCK = 0x63;
+    public static final int SSB_WRITE = 0x64;
 
     // Status bytes (first payload byte of every answer).
     public static final int STATUS_OK = 0;
@@ -51,9 +89,71 @@ public final class FerriteLink {
     public static final int CAP_AUDIO = 2;
     public static final int CAP_LINE_CMDS = 4;
 
-    // SUBSCRIBE mask / EVENT kinds.
+    // SUBSCRIBE mask bits.
+    public static final int SUB_HEARD = 1;
+    public static final int SUB_MSGS = 2;
+    public static final int SUB_UI = 4;
     public static final int SUB_LOG = 8;
+    public static final int SUB_STATE = 16;
+    public static final int SUB_LISTS = 32;
+    public static final int SUB_ACARS = 64;
+
+    // EVENT kinds (first payload byte of an EVENT frame). We only
+    // subscribe to LOG, but the radio may still push another kind
+    // (e.g. STATE) around a renew; those are known and ignored.
+    public static final int EVENT_HEARD = 1;
+    public static final int EVENT_MSG = 2;
+    public static final int EVENT_MSG_STATE = 3;
+    public static final int EVENT_UI = 4;
     public static final int EVENT_LOG = 5;
+    public static final int EVENT_STATE = 6;
+    public static final int EVENT_LISTS = 7;
+    public static final int EVENT_ACARS = 8;
+
+    /** True for every published Ferrite link frame type (answers too). */
+    public static boolean isKnownFrameType(int type) {
+        switch (type & ~ANSWER) {
+            case HELLO: case INFO: case AUTH:
+            case READ: case WRITE: case DELETE: case BEGIN: case END:
+            case USED: case SLOT: case READ_MANY: case WRITE_MANY:
+            case STREAM: case STREAM_MORE: case BAUD: case REBOOT:
+            case KEY: case CMD: case MORE: case UI: case STATE:
+            case TUNE: case BEACON: case PHONE_POS: case FIXED_POS:
+            case ACARS: case LOG_READ: case SUBSCRIBE: case EVENT:
+            case HEARD: case MSGS: case MSG_SEND: case MSG_STOP:
+            case AUDIO: case AUDIO_DATA: case AUDIO_RAW:
+            case MSG_DELETE: case MSG_READ: case STOCK_RESTORE:
+            case DATA_READ: case DATA_WRITE: case CLOCK: case SSB_WRITE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /** True for unsolicited radio-to-app pushes (not answers). */
+    public static boolean isPushFrameType(int type) {
+        return type == EVENT || type == AUDIO_DATA || type == AUDIO_RAW
+                || type == (STREAM | ANSWER)
+                || type == (STREAM_MORE | ANSWER);
+    }
+
+    public static boolean isKnownEventKind(int kind) {
+        return kind >= EVENT_HEARD && kind <= EVENT_ACARS;
+    }
+
+    public static String eventKindName(int kind) {
+        switch (kind) {
+            case EVENT_HEARD: return "HEARD";
+            case EVENT_MSG: return "MSG";
+            case EVENT_MSG_STATE: return "MSG_STATE";
+            case EVENT_UI: return "UI";
+            case EVENT_LOG: return "LOG";
+            case EVENT_STATE: return "STATE";
+            case EVENT_LISTS: return "LISTS";
+            case EVENT_ACARS: return "ACARS";
+            default: return "kind 0x" + Integer.toHexString(kind);
+        }
+    }
 
     // Event-log record (LOG_FIXED = 23 bytes, then optional position,
     // then name and text, each length-prefixed).

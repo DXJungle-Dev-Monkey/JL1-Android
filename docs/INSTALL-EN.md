@@ -21,7 +21,7 @@ the Monkey Talkie 950 Pro.
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.7.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk)**
+**[JL1Chat-v0.2.8.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.7 is
-`24c9c772a964ecaea38317722e8bd012b58032258665a130bec3321716251146`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.8 is
+`acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.7.apk`.
+  `JL1Chat-v0.2.8.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -143,7 +143,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.7.apk` and downloaded completely (622 KB) —
+really called `JL1Chat-v0.2.8.apk` and downloaded completely (622 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

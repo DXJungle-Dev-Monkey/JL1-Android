@@ -87,6 +87,8 @@ public class MainActivity extends Activity {
 
     static class Msg {
         String from, dst, text, status;
+        /** Chat this message belongs to (for the All-messages jump). */
+        String chatKey;
         long at;
         int msgId;
         Double snr;
@@ -137,6 +139,10 @@ public class MainActivity extends Activity {
     private int currentTab = 0;
 
     private final Map<String, List<Msg>> chats = new LinkedHashMap<>();
+    /** Every message, chronological, for the All-messages overview. */
+    private final List<Msg> allMessages = new ArrayList<>();
+    private final UnreadChats unread = new UnreadChats();
+    private final Map<String, Button> chatPickerButtons = new LinkedHashMap<>();
     private final Map<String, Station> stations = new LinkedHashMap<>();
     private final List<String> btLog = new ArrayList<>();
     private final List<String[]> btDevices = new ArrayList<>(); // name,address,rssi
@@ -220,10 +226,9 @@ public class MainActivity extends Activity {
                 ui.post(() -> addIncoming(from, BROADCAST, true, "CQ: " + text, snr));
             }
             @Override public void onHello(String from, String grid, String info) {
-                ui.post(() -> {
-                    noteStation(from, null, grid);
-                    toast("HELLO from " + from + (info.isEmpty() ? "" : " — " + info));
-                });
+                ui.post(() -> addIncoming(from, BROADCAST, true,
+                        "HELLO" + (grid == null || grid.isEmpty() ? "" : " " + grid)
+                                + (info.isEmpty() ? "" : " — " + info), null));
             }
         });
     }
@@ -477,7 +482,7 @@ public class MainActivity extends Activity {
             m.from = callsign; m.dst = dst; m.text = text;
             m.at = System.currentTimeMillis(); m.msgId = msgId; m.mine = true;
             m.status = BROADCAST.equals(dst) ? "broadcast · no ACK" : "sent · waiting ACK";
-            chatFor(dst).add(m);
+            addOwnMessage(dst, m);
             if (currentTab == 0) refreshChat();
         } catch (Exception e) {
             toast(e.getMessage());
@@ -500,13 +505,13 @@ public class MainActivity extends Activity {
         m.at = System.currentTimeMillis(); m.mine = true;
         if (!bt.isReady()) {
             m.status = "not sent — Monkey Talkie not connected (Settings)";
-            chatFor(dst).add(m);
+            addOwnMessage(dst, m);
             if (currentTab == 0) refreshChat();
             toast("Connect the Monkey Talkie in Settings first");
             return;
         }
         m.status = "via Monkey Talkie · experimental — waiting for radio…";
-        chatFor(dst).add(m);
+        addOwnMessage(dst, m);
         if (currentTab == 0) refreshChat();
         btConsole("> " + command);
         ferrite.command(command, (status, output) -> ui.post(() -> {
@@ -612,6 +617,41 @@ public class MainActivity extends Activity {
         return list;
     }
 
+    /** Own message: in its chat and in All messages, never unread. */
+    private void addOwnMessage(String dst, Msg m) {
+        m.chatKey = dst;
+        chatFor(dst).add(m);
+        allMessages.add(m);
+    }
+
+    private String chatLabel(String key) {
+        if (UnreadChats.ALL.equals(key)) return "🌐 All messages";
+        if (BROADCAST.equals(key)) return "📻 Channel";
+        return key;
+    }
+
+    private String chatChipLabel(String key) {
+        return UnreadChats.badge(unread.count(key)) + chatLabel(key);
+    }
+
+    /** Refresh the red unread dots on the Chats tab and chat picker. */
+    private void updateUnreadBadges() {
+        if (tabButtons != null && tabButtons.length > 0) {
+            tabButtons[0].setText(UnreadChats.badge(unread.total())
+                    + "Chats");
+        }
+        for (Map.Entry<String, Button> e : chatPickerButtons.entrySet()) {
+            e.getValue().setText(chatChipLabel(e.getKey()));
+        }
+    }
+
+    /** Open a chat (or All messages) and clear its unread badge. */
+    private void openChat(String key) {
+        currentChat = key;
+        unread.openChat(key);
+        showTab(0);
+    }
+
     private void addIncoming(String from, String dst, boolean broadcast,
                              String text, Double snr) {
         Msg m = new Msg();
@@ -622,7 +662,14 @@ public class MainActivity extends Activity {
         // Directed chats group by peer; everything else lands in the
         // channel so traffic for others stays visible too.
         String key = (!broadcast && isForMe(dst)) ? from : BROADCAST;
+        m.chatKey = key;
         chatFor(key).add(m);
+        allMessages.add(m);
+        boolean visible = currentTab == 0
+                && (key.equals(currentChat)
+                        || UnreadChats.ALL.equals(currentChat));
+        unread.incoming(key, visible);
+        updateUnreadBadges();
         // A grid sent with the message also places the station (and
         // feeds PSK Reporter), not just the distance label.
         Distance.Parsed heard = Distance.parse(text);
@@ -752,6 +799,7 @@ public class MainActivity extends Activity {
 
     private void showTab(int tab) {
         currentTab = tab;
+        if (tab == 0) unread.openChat(currentChat);
         for (int i = 0; i < tabButtons.length; i++) {
             tabButtons[i].setTextColor(i == tab ? GREEN2 : MUTED);
         }
@@ -762,6 +810,7 @@ public class MainActivity extends Activity {
             case 2: content.addView(buildQuickTab()); break;
             default: content.addView(buildSettingsTab()); break;
         }
+        updateUnreadBadges();
     }
 
     // ------------------------------------------------------------ Chats tab
@@ -772,10 +821,14 @@ public class MainActivity extends Activity {
         picker.setOrientation(LinearLayout.HORIZONTAL);
         ScrollView pickerScroll = new ScrollView(this);
         pickerScroll.addView(picker);
-        for (String key : chats.keySet()) {
-            Button b = chip(BROADCAST.equals(key) ? "📻 Channel" : key,
-                    key.equals(currentChat));
-            b.setOnClickListener(v -> { currentChat = key; showTab(0); });
+        chatPickerButtons.clear();
+        java.util.List<String> pickerKeys = new ArrayList<>();
+        pickerKeys.add(UnreadChats.ALL);
+        pickerKeys.addAll(chats.keySet());
+        for (String key : pickerKeys) {
+            Button b = chip(chatChipLabel(key), key.equals(currentChat));
+            b.setOnClickListener(v -> openChat(key));
+            chatPickerButtons.put(key, b);
             picker.addView(b);
         }
         Button newChat = chip("+ Station", false);
@@ -795,7 +848,8 @@ public class MainActivity extends Activity {
         LinearLayout composerRow = new LinearLayout(this);
         composerRow.setPadding(dp(10), dp(6), dp(10), dp(10));
         composer = new EditText(this);
-        composer.setHint(BROADCAST.equals(currentChat)
+        composer.setHint(UnreadChats.ALL.equals(currentChat)
+                || BROADCAST.equals(currentChat)
                 ? "Message to all stations…" : "Message to " + currentChat + "…");
         composer.setTextColor(TEXT);
         composer.setHintTextColor(MUTED);
@@ -811,7 +865,8 @@ public class MainActivity extends Activity {
             String text = composer.getText().toString().trim();
             if (text.isEmpty()) return;
             composer.setText("");
-            sendText(text, currentChat);
+            sendText(text, UnreadChats.ALL.equals(currentChat)
+                    ? BROADCAST : currentChat);
         });
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -836,8 +891,7 @@ public class MainActivity extends Activity {
                     String call = input.getText().toString().trim().toUpperCase(Locale.US);
                     if (call.isEmpty()) return;
                     chatFor(call);
-                    currentChat = call;
-                    showTab(0);
+                    openChat(call);
                 })
                 .show();
     }
@@ -845,7 +899,8 @@ public class MainActivity extends Activity {
     private void refreshChat() {
         if (chatList == null) return;
         chatList.removeAllViews();
-        List<Msg> list = chatFor(currentChat);
+        List<Msg> list = UnreadChats.ALL.equals(currentChat)
+                ? allMessages : chatFor(currentChat);
         if (list.isEmpty()) {
             TextView empty = text("No messages yet.\n\nPut the phone near your radio "
                     + "speaker, watch the audio scope come alive, or send a Quick "
@@ -861,11 +916,17 @@ public class MainActivity extends Activity {
             bubble.setBackground(m.mine ? rounded(SECONDARY, dp(14), SECONDARY_BORDER)
                     : rounded(TILE, dp(14), LINE));
             bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
-            String head = (m.mine ? "You" : m.from) + " · " + fmt.format(new Date(m.at))
+            String route = (m.mine ? "You" : m.from) + " > "
+                    + (BROADCAST.equals(m.dst) ? "Channel" : m.dst);
+            String head = route + " · " + fmt.format(new Date(m.at))
                     + (m.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", m.snr) + " dB" : "");
             TextView headView = text(head, 12, m.mine ? MUTED : GREEN2);
             TextView bodyView = text(m.text, 16, TEXT);
             TextView statusView = text(m.status == null ? "" : m.status, 11, MUTED);
+            if (UnreadChats.ALL.equals(currentChat)
+                    && m.chatKey != null) {
+                bubble.setOnClickListener(v -> openChat(m.chatKey));
+            }
             bubble.addView(headView);
             bubble.addView(bodyView);
             if (m.status != null && !m.status.isEmpty()) bubble.addView(statusView);
@@ -912,8 +973,7 @@ public class MainActivity extends Activity {
             row.addView(text(detail, 13, MUTED));
             row.setOnClickListener(v -> {
                 chatFor(s.identity);
-                currentChat = s.identity;
-                showTab(0);
+                openChat(s.identity);
             });
             page.addView(row);
         }
@@ -924,6 +984,14 @@ public class MainActivity extends Activity {
             } else {
                 synchronized (session) { session.hello("JL1 Chat Android",
                         sendLocation == SendLocation.Mode.OFF ? "" : effectiveGrid()); }
+                Msg m = new Msg();
+                m.from = callsign; m.dst = BROADCAST;
+                m.text = "HELLO " + callsign
+                        + (sendLocation == SendLocation.Mode.OFF
+                                ? "" : " " + effectiveGrid());
+                m.at = System.currentTimeMillis(); m.mine = true;
+                m.status = "broadcast · no ACK";
+                addOwnMessage(BROADCAST, m);
             }
         });
         page.addView(hello);
@@ -932,7 +1000,13 @@ public class MainActivity extends Activity {
             if (connectionMode == 1) {
                 sendTextViaMonkey("CQ " + callsign, BROADCAST);
             } else {
-                synchronized (session) { session.cq(withLocation("CQ " + callsign)); }
+                String cqText = withLocation("CQ " + callsign);
+                synchronized (session) { session.cq(cqText); }
+                Msg m = new Msg();
+                m.from = callsign; m.dst = BROADCAST; m.text = cqText;
+                m.at = System.currentTimeMillis(); m.mine = true;
+                m.status = "broadcast · no ACK";
+                addOwnMessage(BROADCAST, m);
             }
         });
         page.addView(cq);
@@ -1030,7 +1104,7 @@ public class MainActivity extends Activity {
         page.addView(text("Audio (default) uses the phone microphone and "
                 + "speaker next to a radio. Monkey Talkie talks to the "
                 + "radio over Bluetooth (Ferrite link protocol, "
-                + "experimental): its own JL1 decoder feeds Chats and "
+                + "experimental, receiving confirmed on hardware): its own JL1 decoder feeds Chats and "
                 + "sending goes through the radio — no audio.", 14, MUTED));
         page.addView(dropdown(
                 new String[]{"Audio (microphone / speaker)",
@@ -1167,7 +1241,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.7 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.8 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). Audio scope + "
                 + "waterfall, PSK Reporter reporting, Quick Send templates "
                 + "and directed chats with ACK, raw-audio capture and an "
@@ -1179,8 +1253,9 @@ public class MainActivity extends Activity {
     private View buildMonkeyPanel() {
         LinearLayout panel = card();
         panel.addView(text("Monkey Talkie Bluetooth (experimental) — "
-                + "Ferrite link protocol, no audio. Received JL1 comes "
-                + "from the radio decoder into Chats. Sending uses the "
+                + "Ferrite link protocol, no audio. Receiving is "
+                + "confirmed on hardware: JL1 from the radio decoder "
+                + "lands in Chats and All messages. Sending uses the "
                 + "proposed jl1 terminal command; until the firmware has "
                 + "it, the radio will refuse and you will see that here.",
                 14, MUTED));
@@ -1467,7 +1542,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.7\n"
+                + "App: v0.2.8\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

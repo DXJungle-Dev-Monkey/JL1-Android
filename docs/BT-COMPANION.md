@@ -3,8 +3,10 @@
 JL1 Chat by [DX Jungle](https://dxjungle.nl) (Dev-Monkey) can talk to a
 Monkey Talkie 950 Pro over Bluetooth instead of acoustically:
 Settings → Connection → **Monkey Talkie (Bluetooth)**. Audio mode stays
-the default and the supported path; Bluetooth mode is experimental and
-not yet proven on hardware.
+the default. Bluetooth mode is experimental, but connecting and
+receiving were confirmed on real hardware on 2026-12-24: two JL1
+messages decoded by the radio landed in the right chats. Sending still
+waits for the firmware `jl1` terminal command below.
 
 There is no custom companion framing anymore. The radio's BLE module is
 a transparent UART bridge, and the app speaks the **real Ferrite link
@@ -76,7 +78,8 @@ text is the display text the firmware built:
   than one record continue in part records, which the app appends to
   the head message.
 
-The app puts these in Chats/Stations exactly like acoustically decoded
+The app puts these in Chats, All messages and Stations exactly like
+acoustically decoded
 traffic (directed-to-you opens the peer chat, everything else lands in
 the channel), feeds PSK Reporter, and logs every record raw in the
 console. Note the radio itself ACKs directed JL1; the app does not.
@@ -110,9 +113,10 @@ the chat status and console. It never fakes a successful send.
 
 ## Honest limits
 
-- Not yet proven on hardware: GATT characteristic choice, pacing and
-  the session flow are built from the firmware source and protocol
-  tests (including firmware test vectors), not from a live radio yet.
+- Connecting and receiving are confirmed on hardware (2026-12-24).
+  Known Ferrite pushes and late/duplicate answers (slow Bluetooth
+  link) are ignored quietly; only truly unknown frame types appear in
+  the console, as a `debug:` line with the type in hex.
 - Receiving works with today's firmware (event log is already there);
   sending needs the firmware command above.
 - The JL1 decoder must be enabled on the radio (MENU 0 4 7) and the

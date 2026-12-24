@@ -3,6 +3,34 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.8 — 2026-12-24
+
+Hardware test (2026-12-24): Bluetooth connecting to the Monkey Talkie
+works and two JL1 messages decoded by the radio arrived neatly in the
+right chats — **Monkey Talkie receiving is confirmed on hardware**.
+Sending still waits for the firmware `jl1` terminal command.
+
+- **All messages overview** — next to the per-station chats there is
+  now always a chronological **All messages** view with every message
+  (broadcast + directed, received + sent, Audio and Bluetooth mode),
+  sender > destination and time, so everything arriving is visible in
+  one screen. Tapping a message jumps to its chat; composing there
+  sends to the channel.
+- **Unread badges** — a red dot with count on the Chats tab, on
+  All messages and on the chat/channel itself when new messages arrive
+  while you are looking elsewhere; it clears when you open that chat
+  (opening All messages clears all). Own messages and old event-log
+  seed entries never count.
+- **Quieter Ferrite console** — known radio pushes (EVENT kinds such as
+  STATE, AUDIO_DATA/AUDIO_RAW, STREAM answers) and late/duplicate
+  answers to SUBSCRIBE renews / LOG_READ polls on the slow Bluetooth
+  link are now handled silently instead of logging "unexpected frame
+  type"; only truly unknown frame types appear, as a `debug:` line
+  with the type in hex. Periodic renew/poll requests no longer pile up
+  in the queue behind a slow link.
+- 196 JVM tests green (9 new: unread-badge rules, known-push and
+  late-answer handling, unknown-frame debug line).
+
 ## v0.2.7 — 2026-12-24
 
 - **Connection choice: Audio / Monkey Talkie (Bluetooth)** — Settings

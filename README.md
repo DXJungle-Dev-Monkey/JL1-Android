@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk"><strong>⬇ Download JL1 Chat v0.2.7 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk"><strong>⬇ Download JL1 Chat v0.2.8 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.7.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.7.apk)
+- **Direct APK:** [JL1Chat-v0.2.8.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.8.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.7 release APK:
+SHA-256 of the v0.2.8 release APK:
 
 ```
-24c9c772a964ecaea38317722e8bd012b58032258665a130bec3321716251146
+acbbd1163941d812d896aadc2b77e32296e51dc19b08be53df341aa61bb0cb3a
 ```
 
 ## Screenshots
@@ -72,12 +72,17 @@ SHA-256 of the v0.2.7 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.7)
+## Features (v0.2.8)
 
-- **Chats** — broadcast channel plus directed chats per callsign, chat
-  bubbles with sender, time, SNR and ACK status (sent / ACK received /
-  no ACK). Traffic addressed to other stations stays visible in the
-  channel, exactly like on the Monkey Talkie.
+- **Chats + All messages** — a chronological **All messages** overview
+  (every broadcast and directed message, received and sent, in Audio
+  and Monkey Talkie mode) sits next to the broadcast channel and the
+  directed chats per callsign. Bubbles show sender > destination, time,
+  SNR and ACK status; tapping a message in All messages jumps to its
+  chat. A red unread dot with count appears on the Chats tab, the
+  overview and the chat itself when new traffic arrives elsewhere.
+  Traffic addressed to other stations stays visible in the channel,
+  exactly like on the Monkey Talkie.
 - **Stations** — heard stations with last-heard time and SNR; send HELLO
   or CQ; tap a station to open a directed chat.
 - **Quick Send** — the 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME),
@@ -118,9 +123,10 @@ audio scope receiving a CQ.
   Reporter asks.
 - **Connection choice** — Settings → Connection: **Audio** (default,
   phone microphone/speaker) or **Monkey Talkie (Bluetooth)**
-  (experimental). In Monkey Talkie mode there is no audio at all: the
-  app speaks the Ferrite link protocol to the radio, received JL1 comes
-  from the radio's own decoder into Chats, and a terminal console runs
+  (experimental; receiving confirmed on hardware). In Monkey Talkie
+  mode there is no audio at all: the app speaks the Ferrite link
+  protocol to the radio, received JL1 comes from the radio's own
+  decoder into Chats and All messages, and a terminal console runs
   Ferrite commands. Sending uses the proposed `jl1` terminal command —
   current firmware does not have it yet, so the radio refuses for now
   and the app shows that honestly (see
@@ -194,16 +200,18 @@ the app speaks the real **Ferrite link protocol v1** over it: HELLO,
 PIN AUTH when the radio's PIN lock is on, SUBSCRIBE to event-log
 pushes, LOG_READ seeding/polling, and CMD terminal commands with a
 console in Settings. JL1 messages the radio decoded (event-log source
-JL1) appear in Chats with sender and text; no microphone or speaker is
-used.
+JL1) appear in Chats and All messages with sender and text; no
+microphone or speaker is used. Connecting and receiving were
+confirmed on real hardware on 2026-12-24.
 
 Sending is prepared against a proposed terminal command
 (`jl1 send <dst> <text>`, `jl1 cq <text>`) that the firmware does not
 have yet — until it lands, the radio refuses and the app shows the
 refusal in the chat status and console instead of pretending success.
 Details and the proposed command:
-[docs/BT-COMPANION.md](docs/BT-COMPANION.md). This mode is experimental
-and not yet proven on hardware; Audio mode is the supported path.
+[docs/BT-COMPANION.md](docs/BT-COMPANION.md). Receiving is proven on
+hardware; sending still waits for the firmware command. Audio mode
+stays the default.
 
 ## Build from source
 
@@ -215,7 +223,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.7 (versionCode 10).
+target SDK 34, version 0.2.8 (versionCode 11).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -229,7 +237,8 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
   app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
   app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
-  app/src/main/java/nl/dxjungle/jl1/FerriteClient.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
+  app/src/main/java/nl/dxjungle/jl1/UnreadChats.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
@@ -278,10 +287,10 @@ JL1 Chat is a working test build, not a finished product:
   is exactly what this release is for.
 - **Messages are in-memory only** and there is no background service: the
   app must stay open to receive. Settings do persist.
-- **Monkey Talkie Bluetooth mode is experimental** — receiving JL1
-  from the radio decoder and the terminal console use the real Ferrite
-  link protocol, but this is not yet proven on hardware, and sending
-  still needs the proposed firmware `jl1` terminal command
+- **Monkey Talkie Bluetooth mode is experimental** — connecting and
+  receiving JL1 from the radio decoder are confirmed on hardware
+  (2026-12-24), but sending still needs the proposed firmware `jl1`
+  terminal command
   ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
 - Directed chat runs without a CONNECT handshake (incoming CONNECT is
   answered for Studio compatibility).
@@ -295,7 +304,7 @@ JL1 Chat is a working test build, not a finished product:
    breaks.
 2. Firmware `jl1` terminal command so Monkey Talkie mode can also send
    (app side is ready — [docs/BT-COMPANION.md](docs/BT-COMPANION.md)),
-   then hardware testing of the whole Bluetooth path.
+   then hardware testing of sending over Bluetooth.
 3. Persistent message history / background receive, if testers want it.
 4. Jungle BBS gateway over radio (concept stage; protocol types are
    already reserved) — after the current version is proven on air.

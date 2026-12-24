@@ -161,6 +161,15 @@ public class FerriteClient {
     // ------------------------------------------------------------ plumbing
 
     private void enqueue(Request request) {
+        // Periodic keepalive/poll requests must not pile up behind a
+        // slow Bluetooth link: one queued copy is enough, extra copies
+        // only produce stale answers after their timeout.
+        if (request.type == FerriteLink.SUBSCRIBE
+                || request.type == FerriteLink.LOG_READ) {
+            for (Request queued : queue) {
+                if (queued.type == request.type) return;
+            }
+        }
         queue.add(request);
         pump();
     }
@@ -197,22 +206,52 @@ public class FerriteClient {
         if (frame.type == FerriteLink.EVENT) {
             FerriteLink.LogRecord record =
                     FerriteLink.parseEventLog(frame.payload);
-            if (record != null) deliverLog(record, false);
+            if (record != null) {
+                deliverLog(record, false);
+            } else if (frame.payload.length > 0
+                    && FerriteLink.isKnownEventKind(frame.payload[0] & 0xFF)) {
+                // Known push we did not subscribe to (STATE, HEARD,
+                // UI, ...): normal radio traffic, ignore quietly.
+            } else {
+                listener.onConsole("debug: Ferrite EVENT "
+                        + (frame.payload.length > 0
+                                ? FerriteLink.eventKindName(
+                                        frame.payload[0] & 0xFF)
+                                : "(empty)")
+                        + " ignored");
+            }
+            return;
+        }
+        if (FerriteLink.isPushFrameType(frame.type)) {
+            // AUDIO_DATA / AUDIO_RAW / STREAM answers are unsolicited
+            // pushes (cable audio, streamed reads). We never ask for
+            // them over Bluetooth; ignore without console noise.
             return;
         }
         Request request = outstanding;
         if (request == null) {
-            listener.onConsole("Ferrite link: unexpected frame type 0x"
-                    + Integer.toHexString(frame.type));
+            if (FerriteLink.isKnownFrameType(frame.type)) {
+                // Late or duplicate answer (e.g. a SUBSCRIBE renew or
+                // LOG_READ poll answered after its timeout on the slow
+                // Bluetooth link): expected, ignore quietly.
+                return;
+            }
+            listener.onConsole("debug: Ferrite frame type 0x"
+                    + Integer.toHexString(frame.type) + " ignored");
             return;
         }
         if (frame.type != (request.type | FerriteLink.ANSWER)
                 || frame.seq != request.seq) {
-            listener.onConsole("Ferrite link: ignoring frame type 0x"
-                    + Integer.toHexString(frame.type) + " seq " + frame.seq
-                    + " (waiting for 0x"
-                    + Integer.toHexString(request.type | FerriteLink.ANSWER)
-                    + " seq " + request.seq + ")");
+            if (!FerriteLink.isKnownFrameType(frame.type)) {
+                listener.onConsole("debug: Ferrite frame type 0x"
+                        + Integer.toHexString(frame.type) + " seq "
+                        + frame.seq + " ignored (waiting for 0x"
+                        + Integer.toHexString(
+                                request.type | FerriteLink.ANSWER)
+                        + " seq " + request.seq + ")");
+            }
+            // Known but not the answer we wait for (late/duplicate):
+            // keep waiting for ours.
             return;
         }
         switch (request.type) {

@@ -10,6 +10,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
 //     app/src/main/java/nl/dxjungle/jl1/FerriteLink.java \
 //     app/src/main/java/nl/dxjungle/jl1/FerriteClient.java \
+//     app/src/main/java/nl/dxjungle/jl1/UnreadChats.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -27,6 +28,7 @@ import nl.dxjungle.jl1.AudioLevels;
 import nl.dxjungle.jl1.WaterfallPalette;
 import nl.dxjungle.jl1.FerriteLink;
 import nl.dxjungle.jl1.FerriteClient;
+import nl.dxjungle.jl1.UnreadChats;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -1113,6 +1115,33 @@ public class Jl1Test {
         return out.toByteArray();
     }
 
+
+    private static void unreadChatsTests() {
+        UnreadChats u = new UnreadChats();
+        u.incoming("PD1XYZ", false);
+        u.incoming("PD1XYZ", false);
+        u.incoming("*", false);
+        check("unread per chat", u.count("PD1XYZ") == 2
+                && u.count("*") == 1, "");
+        check("unread all total", u.total() == 3
+                && u.count(UnreadChats.ALL) == 3, "");
+        // Visible chat/overview never becomes unread.
+        u.incoming("PD1XYZ", true);
+        check("unread visible ignored", u.total() == 3, "");
+        // Opening one chat clears only its share of the overview.
+        u.openChat("PD1XYZ");
+        check("unread open chat clears share",
+                u.count("PD1XYZ") == 0 && u.total() == 1, "");
+        // Opening All messages clears everything it showed.
+        u.openChat(UnreadChats.ALL);
+        check("unread open all clears", u.total() == 0
+                && u.count("*") == 0, "");
+        check("unread badge text",
+                UnreadChats.badge(0).isEmpty()
+                        && UnreadChats.badge(2).contains("2")
+                        && UnreadChats.badge(150).contains("99+"), "");
+    }
+
     private static void ferriteLinkTests() {
         // Firmware vectors (ferrite-core link.rs tests).
         check("ferrite crc check value",
@@ -1300,6 +1329,36 @@ public class Jl1Test {
         check("ferrite client jl1 refused",
                 cmdStatus[0] == FerriteLink.STATUS_INVALID
                         && cmdText[0].contains("unknown command"), cmdText[0]);
+        // Known pushes and late/duplicate answers are quiet: no
+        // "unexpected frame type" console noise on real hardware.
+        int consoleBefore = console.size();
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 3,
+                new byte[]{(byte) FerriteLink.EVENT_STATE, 1, 2, 3}));
+        client.feed(FerriteLink.buildFrame(FerriteLink.AUDIO_DATA, 0,
+                new byte[]{0, 0, 0, 0}));
+        client.feed(FerriteLink.buildFrame(
+                FerriteLink.SUBSCRIBE | FerriteLink.ANSWER, 99,
+                new byte[]{0, FerriteLink.SUB_LOG, 1}));
+        client.feed(FerriteLink.buildFrame(
+                FerriteLink.LOG_READ | FerriteLink.ANSWER, 98,
+                new byte[]{0, 10, 0, 0, 0, 3, 0, 0}));
+        check("ferrite known pushes/late answers quiet",
+                console.size() == consoleBefore, console.toString());
+        check("ferrite known frame types",
+                FerriteLink.isKnownFrameType(FerriteLink.STATE)
+                        && FerriteLink.isKnownFrameType(
+                                FerriteLink.LOG_READ | FerriteLink.ANSWER)
+                        && FerriteLink.isPushFrameType(FerriteLink.EVENT)
+                        && !FerriteLink.isKnownFrameType(0x7E), "");
+        // Truly unknown types still show, but as a debug line.
+        client.feed(FerriteLink.buildFrame(0x7E, 1, new byte[]{1}));
+        check("ferrite unknown frame debug only",
+                console.size() == consoleBefore + 1
+                        && console.get(console.size() - 1)
+                                .startsWith("debug:")
+                        && console.get(console.size() - 1)
+                                .contains("0x7e"),
+                console.toString());
     }
 
     public static void main(String[] args) {
@@ -1313,6 +1372,7 @@ public class Jl1Test {
         distanceTests();
         audioLevelsTests();
         waterfallPaletteTests();
+        unreadChatsTests();
         ferriteLinkTests();
         ferriteClientTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
