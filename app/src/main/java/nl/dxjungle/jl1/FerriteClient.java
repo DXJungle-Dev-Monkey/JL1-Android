@@ -67,6 +67,12 @@ public class FerriteClient {
     private boolean autoAuthBlocked;
     private long logTopSeq = -1; // next seq on the radio; -1 unknown
     private long seedTopSeq = -1; // log position at connect; older = history
+    // Newest log seq already shown in Chats (-1 = never). Survives
+    // reconnects (and, via prefs in MainActivity, app restarts) so
+    // the seed on reconnect can catch up on entries logged while
+    // disconnected instead of seeding past them (v0.2.10 fix: those
+    // messages were visible on the radio but never in the app).
+    private long lastDeliveredSeq = -1;
     private int generation; // invalidates timers after disconnect
 
     private static final class Request {
@@ -105,6 +111,12 @@ public class FerriteClient {
         enqueue(new Request(FerriteLink.AUTH,
                 FerriteLink.authPayload(pin), null));
     }
+
+    /** Resume position from a previous session (prefs); -1 = none. */
+    public void setResumeLogSeq(long seq) { lastDeliveredSeq = seq; }
+
+    /** Newest shown log seq, for MainActivity to persist. */
+    public long lastDeliveredSeq() { return lastDeliveredSeq; }
 
     public boolean isReady() { return ready; }
     public boolean isAuthNeeded() { return authNeeded; }
@@ -332,10 +344,12 @@ public class FerriteClient {
     }
 
     private void startSession() {
-        // Seed the log position first (old entries are not replayed
-        // into Chats), then subscribe to new-entry pushes.
+        // Seed/catch up the log position first (a window of the
+        // newest entries: on reconnect, entries newer than the last
+        // shown one are delivered; on first connect, old entries are
+        // not replayed), then subscribe to new-entry pushes.
         enqueue(new Request(FerriteLink.LOG_READ,
-                FerriteLink.logReadPayload(0xFFFFFFFFL, 1), null));
+                FerriteLink.logReadPayload(0xFFFFFFFFL, 8), null));
         enqueue(new Request(FerriteLink.SUBSCRIBE,
                 FerriteLink.subscribePayload(FerriteLink.SUB_LOG), null));
         scheduleRenew();
@@ -375,11 +389,55 @@ public class FerriteClient {
         }
         if (seeding) {
             logTopSeq = read.topSeq;
-            seedTopSeq = read.topSeq;
-            for (FerriteLink.LogRecord r : read.records) seenLogSeq.add(r.seq);
-            listener.onConsole("Event log: " + read.kept
-                    + " entries on the radio, next seq " + read.topSeq
-                    + " (old entries not replayed)");
+            if (lastDeliveredSeq >= 0
+                    && read.topSeq <= lastDeliveredSeq) {
+                // Log cleared on the radio (or another radio): the
+                // resume position is meaningless, seed fresh.
+                lastDeliveredSeq = read.topSeq - 1;
+                seedTopSeq = read.topSeq;
+                for (FerriteLink.LogRecord r : read.records) {
+                    seenLogSeq.add(r.seq);
+                }
+                listener.onConsole("Event log: " + read.kept
+                        + " entries on the radio, next seq "
+                        + read.topSeq + " (log was cleared or another "
+                        + "radio — old entries not replayed)");
+                return;
+            }
+            if (lastDeliveredSeq < 0) {
+                // First connect ever: history stays on the radio.
+                seedTopSeq = read.topSeq;
+                lastDeliveredSeq = read.topSeq - 1;
+                for (FerriteLink.LogRecord r : read.records) {
+                    seenLogSeq.add(r.seq);
+                }
+                listener.onConsole("Event log: " + read.kept
+                        + " entries on the radio, next seq "
+                        + read.topSeq + " (old entries not replayed)");
+                return;
+            }
+            // Reconnect: deliver what was logged while away (the
+            // seed window, oldest first) instead of seeding past it.
+            seedTopSeq = lastDeliveredSeq + 1;
+            long missedFrom = lastDeliveredSeq + 1;
+            int before = (int) Math.max(0,
+                    read.topSeq - missedFrom);
+            for (int i = read.records.size() - 1; i >= 0; i--) {
+                deliverLog(read.records.get(i), true);
+            }
+            if (before > 0) {
+                listener.onConsole("Event log: caught up on "
+                        + Math.min(before, read.records.size())
+                        + " entr" + (before == 1 ? "y" : "ies")
+                        + " logged while disconnected"
+                        + (before > read.records.size()
+                                ? " (older ones are beyond the catch-up "
+                                        + "window, see the radio log)"
+                                : ""));
+            } else {
+                listener.onConsole("Event log: up to date, next seq "
+                        + read.topSeq);
+            }
             return;
         }
         // Poll: records are newest first; deliver the new ones oldest
@@ -391,6 +449,11 @@ public class FerriteClient {
     }
 
     private void deliverLog(FerriteLink.LogRecord record, boolean fromPoll) {
+        if (record.seq <= lastDeliveredSeq) {
+            // Already shown in an earlier session/push: never twice.
+            seenLogSeq.add(record.seq);
+            return;
+        }
         if (seedTopSeq >= 0 && record.seq < seedTopSeq) {
             // History from before we connected (poll window overlaps
             // it): never replay old entries into Chats.
@@ -399,6 +462,9 @@ public class FerriteClient {
         }
         if (!seenLogSeq.add(record.seq)) return; // duplicate (event + poll)
         if (record.seq >= logTopSeq) logTopSeq = record.seq + 1;
+        if (record.seq > lastDeliveredSeq) {
+            lastDeliveredSeq = record.seq;
+        }
         FerriteLink.Jl1Log jl1 = FerriteLink.parseJl1Log(record);
         if (jl1 != null) listener.onJl1Log(record, jl1);
         else listener.onOtherLog(record);
@@ -435,8 +501,12 @@ public class FerriteClient {
         timer.after(SUBSCRIBE_RENEW_MS, () -> {
             if (gen != generation || !connected) return;
             // Keepalive: events stop after 10 s without a request.
+            // RENEW flag is essential: without it the radio treats
+            // this as a fresh subscription and its log cursor jumps
+            // to the newest entry, skipping unpushed JL1 messages.
             enqueue(new Request(FerriteLink.SUBSCRIBE,
-                    FerriteLink.subscribePayload(FerriteLink.SUB_LOG), null));
+                    FerriteLink.subscribePayload(
+                            FerriteLink.SUB_LOG, true), null));
             scheduleRenew();
         });
     }

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk"><strong>⬇ Download JL1 Chat v0.2.9 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk"><strong>⬇ Download JL1 Chat v0.2.10 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)
+- **Direct APK:** [JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.9 release APK:
+SHA-256 of the v0.2.10 release APK:
 
 ```
-06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d
+ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ SHA-256 of the v0.2.9 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.9)
+## Features (v0.2.10)
 
 - **Chats + All messages** — a chronological **All messages** overview
   (every broadcast and directed message, received and sent, in Audio
@@ -233,6 +233,15 @@ the system battery settings. Honest limit: aggressive OEM battery
 killers and force-stopping the app can still break the background
 link; then reconnect from Settings.
 
+The last connected Monkey Talkie is remembered: starting the app in
+Monkey Talkie mode reconnects it automatically (foreground service
+included). Disconnect stops it for that app session; the next app
+start connects again. **Forget this Monkey Talkie** in Settings
+clears the remembered radio, and scanning/connecting another radio
+replaces it. Messages logged on the radio while disconnected are
+caught up on reconnect (the app remembers the newest log entry it
+showed), instead of being skipped.
+
 ## Build from source
 
 No Gradle, no Android Studio needed — plain `aapt2` / `javac` / `d8` /
@@ -243,7 +252,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.9 (versionCode 12).
+target SDK 34, version 0.2.10 (versionCode 13).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

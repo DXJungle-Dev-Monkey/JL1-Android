@@ -1363,6 +1363,137 @@ public class Jl1Test {
                 console.toString());
     }
 
+    private static void ferriteReconnectCatchUpTests() {
+        // Regression v0.2.9 (user, 2026-12-24): messages arrived on
+        // the radio but no longer showed in the app. Two causes in
+        // this client: (1) the 8 s SUBSCRIBE renew went out without
+        // the firmware's RENEW flag, so every renew was a fresh
+        // subscription that reset the radio's log cursor to the top
+        // and skipped entries not yet pushed; (2) the LOG_READ seed
+        // on (re)connect jumped to the current top and threw away
+        // everything logged while disconnected.
+        final java.util.List<FerriteLink.Jl1Log> heard =
+                new java.util.ArrayList<>();
+        final java.util.List<byte[]> subscribePayloads =
+                new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers = new java.util.ArrayList<>();
+        final long[] radioTop = {10};
+        FerriteClient[] box = new FerriteClient[1];
+        FerriteClient.Listener listener = new FerriteClient.Listener() {
+            @Override public void onConsole(String line) { }
+            @Override public void onStatus(String status) { }
+            @Override public void onReady(FerriteLink.Hello hello) { }
+            @Override public void onAuthNeeded() { }
+            @Override public void onJl1Log(FerriteLink.LogRecord r,
+                                            FerriteLink.Jl1Log j) {
+                heard.add(j);
+            }
+            @Override public void onOtherLog(FerriteLink.LogRecord r) { }
+        };
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser p = new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : p.feed(bytes)) {
+                        byte[] payload;
+                        switch (req.type) {
+                            case FerriteLink.HELLO:
+                                payload = new byte[]{0, 1, (byte) 240, 1,
+                                        6, '0', '.', '9', '.', '1', '8',
+                                        1, FerriteLink.CAP_LINE_CMDS};
+                                break;
+                            case FerriteLink.LOG_READ: {
+                                java.io.ByteArrayOutputStream lr =
+                                        new java.io.ByteArrayOutputStream();
+                                lr.write(0);
+                                lr.write((int) radioTop[0]); lr.write(0);
+                                lr.write(0); lr.write(0); // top seq
+                                lr.write(9); lr.write(0); // kept
+                                if (radioTop[0] == 14) {
+                                    // Newest first: seq 13, then 12 —
+                                    // logged while we were away.
+                                    byte[] r13 = logRecordBytes(13,
+                                            FerriteLink.SRC_JL1, 1, "19XX01",
+                                            "second while away");
+                                    byte[] r12 = logRecordBytes(12,
+                                            FerriteLink.SRC_JL1, 1, "19XX01",
+                                            "first while away");
+                                    lr.write(2);
+                                    lr.write(r13, 0, r13.length);
+                                    lr.write(r12, 0, r12.length);
+                                } else {
+                                    lr.write(0);
+                                }
+                                payload = lr.toByteArray();
+                                break;
+                            }
+                            case FerriteLink.SUBSCRIBE:
+                                subscribePayloads.add(req.payload);
+                                payload = new byte[]{0,
+                                        FerriteLink.SUB_LOG, 1};
+                                break;
+                            default:
+                                payload = new byte[]{0};
+                        }
+                        box[0].feed(FerriteLink.buildFrame(
+                                req.type | FerriteLink.ANSWER, req.seq,
+                                payload));
+                    }
+                },
+                (ms, r) -> timers.add(new Object[]{ms, r}),
+                listener);
+        box[0] = client;
+        client.onTransportReady();
+        // Live EVENT seq 10 arrives and is shown.
+        byte[] rec = logRecordBytes(10, FerriteLink.SRC_JL1, 1,
+                "PD1XYZ", "PD1XYZ QRV JL1");
+        byte[] event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 1, event));
+        check("catch-up: live event shown", heard.size() == 1, "");
+        // Fire the 8 s timers: request timeouts (no-ops, already
+        // answered) and the SUBSCRIBE renew.
+        for (Object[] t : new java.util.ArrayList<>(timers)) {
+            if ((Long) t[0] == 8000L) ((Runnable) t[1]).run();
+        }
+        check("catch-up: renew sent", subscribePayloads.size() == 2,
+                "" + subscribePayloads.size());
+        byte[] renew = subscribePayloads.get(
+                subscribePayloads.size() - 1);
+        check("catch-up: renew carries RENEW flag",
+                renew.length >= 3 && renew[0] == FerriteLink.SUB_LOG
+                        && (renew[2] & 1) != 0,
+                java.util.Arrays.toString(renew));
+        // Another live EVENT after the renew still shows.
+        rec = logRecordBytes(11, FerriteLink.SRC_JL1, 1,
+                "PD1XYZ", "still here");
+        event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 2, event));
+        check("catch-up: event after renew shown", heard.size() == 2, "");
+        // Link drops; two messages are logged on the radio meanwhile.
+        // On reconnect the seed must deliver them, oldest first,
+        // instead of seeding past them.
+        client.onTransportDown();
+        radioTop[0] = 14;
+        client.onTransportReady();
+        check("catch-up: gap messages delivered on reconnect",
+                heard.size() == 4
+                        && heard.get(2).text.equals("first while away")
+                        && heard.get(3).text.equals("second while away"),
+                heard.toString());
+        // And a duplicate push of an already-shown entry stays deduped.
+        rec = logRecordBytes(13, FerriteLink.SRC_JL1, 1,
+                "19XX01", "second while away");
+        event = new byte[1 + rec.length];
+        event[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(rec, 0, event, 1, rec.length);
+        client.feed(FerriteLink.buildFrame(FerriteLink.EVENT, 3, event));
+        check("catch-up: duplicate after catch-up deduped",
+                heard.size() == 4, "");
+    }
+
     private static void reconnectBackoffTests() {
         ReconnectBackoff b = new ReconnectBackoff();
         check("reconnect ladder starts fast",
@@ -1475,6 +1606,7 @@ public class Jl1Test {
         unreadChatsTests();
         ferriteLinkTests();
         ferriteClientTests();
+        ferriteReconnectCatchUpTests();
         reconnectBackoffTests();
         ferritePinRetryTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "

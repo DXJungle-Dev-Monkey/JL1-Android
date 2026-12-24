@@ -3,6 +3,42 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.10 — 2026-12-24
+
+Regression fix + auto-connect, from a field report the same morning:
+in v0.2.9, JL1 messages arrived on the radio (visible in Ferrite)
+but no longer showed in the app.
+
+- **SUBSCRIBE renew carried no RENEW flag** — the 8 s keepalive
+  renew went out as a fresh subscription, so the radio reset its
+  event-log cursor to the newest entry every 8 s and skipped
+  messages not yet pushed. The renew now sets the firmware's
+  RENEW flag (LINK-46) and the cursor stays put.
+- **Reconnect seed skipped the gap** — on (re)connect the app
+  seeded its log position to the radio's current top and threw
+  away everything logged while disconnected. It now remembers the
+  newest log entry it showed (persisted across app restarts) and
+  catches up on the missed entries on reconnect, oldest first.
+- **Stale Bluetooth callbacks could kill a healthy session** —
+  Android can deliver a disconnect/services callback from a
+  previous connection attempt after a reconnect already succeeded;
+  acting on it cancelled the session timers and let the
+  subscription lapse. Callbacks from a previous GATT object are
+  now ignored. (A refused radio PIN is also no longer re-armed by
+  reconnecting.)
+- **Auto-connect on app start** — the last connected Monkey Talkie
+  is remembered (name + address); starting the app in Monkey
+  Talkie mode reconnects it automatically, foreground service
+  included, with the status in Settings and on the notification.
+  Disconnect is respected for that app session (next app start
+  connects again); **Forget this Monkey Talkie** in Settings
+  clears the remembered radio, and scanning/connecting another
+  radio replaces it.
+- A directed chat that did not exist yet now gets its picker chip
+  immediately when its first message arrives.
+- 219 JVM tests green (6 new: renew flag, live event after renew,
+  gap catch-up on reconnect, dedupe after catch-up).
+
 ## v0.2.9 — 2026-12-24
 
 - **Monkey Talkie link stays open with the screen off** — connecting

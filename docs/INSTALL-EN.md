@@ -21,7 +21,7 @@ the Monkey Talkie 950 Pro.
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)**
+**[JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.9 is
-`06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.10 is
+`ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.9.apk`.
+  `JL1Chat-v0.2.10.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -140,7 +140,16 @@ badge and an unread count on the notification (no sound). If the radio
 goes out of range or is switched off, the app reconnects by itself with
 growing pauses (2 s up to 60 s); the status shows in Settings and on
 the notification. Disconnect in Settings or from the notification
-stops everything.
+stops everything for this app session.
+
+**Remembered radio + catch-up (v0.2.10):** your Monkey Talkie is
+remembered after the first connect, and starting the app in Monkey
+Talkie mode reconnects it automatically — no trip to Settings
+needed. Disconnect is respected until you connect again or restart
+the app; **Forget this Monkey Talkie** in Settings clears the
+remembered radio (scan to pick another one). Messages the radio
+logged while you were disconnected are caught up into Chats on
+reconnect instead of being skipped.
 
 **Battery tip:** for the most reliable screen-off connection, exempt
 JL1 Chat from battery optimisation. Settings → Monkey Talkie shows
@@ -166,7 +175,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.9.apk` and downloaded completely (630 KB) —
+really called `JL1Chat-v0.2.10.apk` and downloaded completely (630 KB) —
 download it again if it is smaller.
 
 **"App not installed"**

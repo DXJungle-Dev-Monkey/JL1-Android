@@ -97,6 +97,13 @@ public final class FerriteLink {
     public static final int SUB_STATE = 16;
     public static final int SUB_LISTS = 32;
     public static final int SUB_ACARS = 64;
+    /**
+     * SUBSCRIBE flags byte (payload[2]) bit 0: this is a renew of the
+     * same subscription, keep the radio's event-log cursor. Without
+     * it every SUBSCRIBE is a fresh subscription and the radio skips
+     * log entries not yet pushed (firmware link/sub.rs, LINK-46).
+     */
+    public static final int SUB_RENEW = 1;
 
     // EVENT kinds (first payload byte of an EVENT frame). We only
     // subscribe to LOG, but the radio may still push another kind
@@ -359,7 +366,18 @@ public final class FerriteLink {
 
     /** SUBSCRIBE payload: event mask (SUB_LOG for event-log pushes). */
     public static byte[] subscribePayload(int mask) {
-        return new byte[]{(byte) mask};
+        return subscribePayload(mask, false);
+    }
+
+    /**
+     * SUBSCRIBE payload: mask, UI gap (0 = radio default), flags.
+     * A renew must carry SUB_RENEW or the radio starts a fresh
+     * subscription and its log cursor jumps to the newest entry,
+     * silently skipping JL1 messages not yet pushed.
+     */
+    public static byte[] subscribePayload(int mask, boolean renew) {
+        return new byte[]{(byte) mask, 0,
+                (byte) (renew ? SUB_RENEW : 0)};
     }
 
     /**

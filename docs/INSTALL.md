@@ -21,7 +21,7 @@ Talkie 950 Pro.
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.9.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.9.apk)**
+**[JL1Chat-v0.2.10.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.10.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.9 is
-`06caa35c92db33fbf923529a9e40ac7d29523160b85f1c20742ae56eb667b90d`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.10 is
+`ff806a2669d8e6c84cc082a169b8ce8ca4d848e7c9f4d9976dfa15510594d58e`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.9.apk`.
+  `JL1Chat-v0.2.10.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -142,7 +142,17 @@ All messages, met het rode unread-bolletje en een ongelezen-teller op
 de notificatie (geen geluid). Gaat de porto buiten bereik of uit, dan
 verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
 status staat in Settings en op de notificatie. Verbreken in Settings
-of via de notificatie stopt alles.
+of via de notificatie stopt alles voor deze app-sessie.
+
+**Onthouden porto + inhalen (v0.2.10):** je Monkey Talkie wordt na
+de eerste keer verbinden onthouden, en als de app start in Monkey
+Talkie-modus verbindt hij vanzelf opnieuw — niet meer eerst naar
+Settings. Verbreken blijft gerespecteerd tot je zelf weer verbindt
+of de app herstart; met **Forget this Monkey Talkie** in Settings
+vergeet de app de porto (scan om een andere te kiezen). Berichten
+die de porto logde terwijl je niet verbonden was, worden bij
+opnieuw verbinden alsnog in Chats opgehaald in plaats van
+overgeslagen.
 
 **Batterij-tip:** zonder JL1 Chat uit van batterij-optimalisatie voor
 de betrouwbaarste verbinding met het scherm uit. Settings → Monkey
@@ -170,7 +180,7 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.9.apk` heet en volledig is gedownload
+het bestand echt `JL1Chat-v0.2.10.apk` heet en volledig is gedownload
 (630 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**

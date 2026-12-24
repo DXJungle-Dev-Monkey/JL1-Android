@@ -120,6 +120,13 @@ public class MainActivity extends Activity {
     // BtManager/FerriteClient stay owned here.
     private boolean activityResumed;
     private boolean btManualDisconnect = true;
+    // Auto-connect (v0.2.10): the last connected Monkey Talkie is
+    // remembered (btName/btAddress in prefs) and reconnected when
+    // the app starts in Monkey Talkie mode. A manual Disconnect is
+    // respected for this app session; the next app start connects
+    // again. "Forget this Monkey Talkie" in Settings clears it.
+    private boolean btUserDisconnected;
+    private LinearLayout chatPickerLayout;
     private boolean btEverReady;
     private String btAddress = "";
     private String btName = "";
@@ -211,6 +218,7 @@ public class MainActivity extends Activity {
                 (ms, r) -> ui.postDelayed(r, ms),
                 ferriteListener);
         ferrite.setPin(btPin);
+        ferrite.setResumeLogSeq(prefs.getLong("btLastLogSeq", -1));
         BtForegroundService.setDisconnectCallback(
                 () -> ui.post(this::disconnectMonkey));
         if (sendLocation != SendLocation.Mode.OFF) startLocationUpdates();
@@ -302,7 +310,7 @@ public class MainActivity extends Activity {
         } else if (connectionMode == 0) {
             startRx();
         } else {
-            setStatus("Monkey Talkie mode — connect in Settings");
+            autoConnectMonkey();
         }
     }
 
@@ -321,7 +329,43 @@ public class MainActivity extends Activity {
             if (currentTab == 3) showTab(3);
             return;
         }
-        startRx();
+        if (code == 3) return; // notification permission: nothing to start
+        if (connectionMode == 0) startRx();
+        else autoConnectMonkey();
+    }
+
+    /**
+     * App start in Monkey Talkie mode: reconnect the remembered
+     * radio by itself (foreground service included), so messages
+     * flow without a trip to Settings. Manual Disconnect earlier
+     * in this session wins; forgetting the device clears this.
+     */
+    private void autoConnectMonkey() {
+        if (connectionMode != 1 || btUserDisconnected) return;
+        if (bt.isConnected() || bt.isReady()) return;
+        if (btAddress == null || btAddress.isEmpty()) {
+            setStatus("Monkey Talkie mode — scan and connect in Settings");
+            btStatusText = "Not connected — scan below and tap your "
+                    + "Monkey Talkie; it will be remembered";
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 31
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                != PackageManager.PERMISSION_GRANTED) {
+            setStatus("Bluetooth permission needed (Settings)");
+            return;
+        }
+        btConsole("Auto-connecting to remembered Monkey Talkie "
+                + (btName.isEmpty() ? btAddress : btName) + "…");
+        connectMonkey(btName.isEmpty() ? "Monkey Talkie" : btName,
+                btAddress);
+    }
+
+    /** Persist the newest shown log seq for catch-up after restart. */
+    private void persistLogSeq(long seq) {
+        if (seq > prefs.getLong("btLastLogSeq", -1)) {
+            prefs.edit().putLong("btLastLogSeq", seq).apply();
+        }
     }
 
     // ------------------------------------------------------- send location
@@ -595,6 +639,7 @@ public class MainActivity extends Activity {
         @Override public void onReady(FerriteLink.Hello hello) {
             ui.post(() -> {
                 btEverReady = true;
+                persistLogSeq(ferrite.lastDeliveredSeq());
                 reconnectBackoff.reset();
                 btStatusText = "Connected · Ferrite "
                         + (hello == null ? "" : hello.firmwareVersion)
@@ -617,11 +662,16 @@ public class MainActivity extends Activity {
         }
         @Override public void onJl1Log(FerriteLink.LogRecord record,
                                        FerriteLink.Jl1Log jl1) {
-            ui.post(() -> handleBtJl1(record, jl1));
+            ui.post(() -> {
+                persistLogSeq(record.seq);
+                handleBtJl1(record, jl1);
+            });
         }
         @Override public void onOtherLog(FerriteLink.LogRecord record) {
-            ui.post(() -> btConsole("[log] " + record.name + ": "
-                    + record.text));
+            ui.post(() -> {
+                persistLogSeq(record.seq);
+                btConsole("[log] " + record.name + ": " + record.text);
+            });
         }
     };
 
@@ -714,6 +764,16 @@ public class MainActivity extends Activity {
         m.chatKey = key;
         chatFor(key).add(m);
         allMessages.add(m);
+        // A directed chat that did not exist yet gets its chip right
+        // away, so the message is findable without switching tabs.
+        if (currentTab == 0 && chatPickerLayout != null
+                && !chatPickerButtons.containsKey(key)) {
+            Button chip = chip(chatChipLabel(key), key.equals(currentChat));
+            chip.setOnClickListener(v -> openChat(key));
+            chatPickerButtons.put(key, chip);
+            int at = Math.max(0, chatPickerLayout.getChildCount() - 1);
+            chatPickerLayout.addView(chip, at);
+        }
         boolean visible = activityResumed && currentTab == 0
                 && (key.equals(currentChat)
                         || UnreadChats.ALL.equals(currentChat));
@@ -867,6 +927,7 @@ public class MainActivity extends Activity {
         LinearLayout page = page();
         // Conversation picker (MeshCore-style list, compact chips row).
         LinearLayout picker = new LinearLayout(this);
+        chatPickerLayout = picker;
         picker.setOrientation(LinearLayout.HORIZONTAL);
         ScrollView pickerScroll = new ScrollView(this);
         pickerScroll.addView(picker);
@@ -1166,7 +1227,9 @@ public class MainActivity extends Activity {
                     if (index == 1) {
                         audio.stopRx();
                         rxOn = false;
-                        setStatus("Monkey Talkie mode — connect below");
+                        btUserDisconnected = false;
+                        setStatus("Monkey Talkie mode");
+                        autoConnectMonkey();
                     } else {
                         disconnectMonkey();
                         startRx();
@@ -1289,7 +1352,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.9 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.10 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). Audio scope + "
                 + "waterfall, PSK Reporter reporting, Quick Send templates "
                 + "and directed chats with ACK, raw-audio capture and an "
@@ -1310,6 +1373,27 @@ public class MainActivity extends Activity {
         btStatusView = text(btStatusText, 13, AMBER);
         btStatusView.setPadding(0, dp(6), 0, 0);
         panel.addView(btStatusView);
+        if (!btAddress.isEmpty()) {
+            panel.addView(text("Remembered Monkey Talkie: "
+                    + (btName.isEmpty() ? btAddress : btName)
+                    + " — JL1 Chat reconnects it automatically when "
+                    + "the app starts in this mode. Disconnect stops "
+                    + "it for this session; the next app start "
+                    + "connects again.", 13, MUTED));
+            Button forget = chip("Forget this Monkey Talkie", false);
+            forget.setOnClickListener(v -> {
+                disconnectMonkey();
+                btName = "";
+                btAddress = "";
+                prefs.edit().remove("btName").remove("btAddress")
+                        .remove("btLastLogSeq").apply();
+                ferrite.setResumeLogSeq(-1);
+                btStatusText = "Not connected — scan below and tap "
+                        + "your Monkey Talkie";
+                showTab(3);
+            });
+            panel.addView(forget);
+        }
         LinearLayout btRow = new LinearLayout(this);
         Button scan = chip(bt.isScanning() ? "Stop scan" : "Scan BLE", false);
         scan.setOnClickListener(v -> {
@@ -1608,7 +1692,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.9\n"
+                + "App: v0.2.10\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -1660,9 +1744,15 @@ public class MainActivity extends Activity {
     /** User tapped a device: connect + start the screen-off service. */
     private void connectMonkey(String name, String address) {
         btManualDisconnect = false;
+        btUserDisconnected = false;
         btEverReady = false;
         reconnectBackoff.reset();
         cancelReconnect();
+        if (!address.equals(btAddress)) {
+            // Another radio: its log seq means nothing for catch-up.
+            prefs.edit().remove("btLastLogSeq").apply();
+            ferrite.setResumeLogSeq(-1);
+        }
         btName = name;
         btAddress = address;
         prefs.edit().putString("btName", name)
@@ -1686,6 +1776,7 @@ public class MainActivity extends Activity {
     /** Manual disconnect: no auto-reconnect, service stops. */
     private void disconnectMonkey() {
         btManualDisconnect = true;
+        btUserDisconnected = true;
         btEverReady = false;
         cancelReconnect();
         ferrite.onTransportDown();
@@ -1765,7 +1856,9 @@ public class MainActivity extends Activity {
         }
         @Override public void onReady(String writeCharacteristic) {
             ui.post(() -> {
-                ferrite.setPin(btPin);
+                // No setPin here: that would re-arm a refused PIN on
+                // every reconnect (lockout). The PIN is set at start
+                // and when the user saves it in Settings.
                 ferrite.onTransportReady();
                 if (currentTab == 3) showTab(3);
             });

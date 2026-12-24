@@ -30,6 +30,13 @@ import java.util.UUID;
  * Writes are chunked to 20 bytes and paced through the GATT write
  * callback, because the module forwards in 20-byte notifications and
  * drops bytes when flooded (firmware LINK-36). By DX Jungle.
+ *
+ * Callbacks from a previous BluetoothGatt object are ignored
+ * (v0.2.10): Android can deliver a stale disconnect/services
+ * callback after a reconnect already succeeded, and acting on it
+ * tore down the healthy Ferrite session (timers cancelled,
+ * subscription lapsed) while the radio kept logging JL1 messages
+ * the app then never showed.
  */
 @SuppressLint("MissingPermission")
 public class BtManager {
@@ -185,6 +192,14 @@ public class BtManager {
     private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
         @Override public void onConnectionStateChange(
                 BluetoothGatt g, int status, int newState) {
+            if (g != gatt) {
+                // Stale callback from a previous connection attempt:
+                // never let it kill the current session.
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    g.close();
+                }
+                return;
+            }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 String name = g.getDevice().getName();
                 connectedName = name == null ? g.getDevice().getAddress() : name;
@@ -211,6 +226,7 @@ public class BtManager {
         }
 
         @Override public void onServicesDiscovered(BluetoothGatt g, int status) {
+            if (g != gatt) return; // stale, see class comment
             BluetoothGattCharacteristic fallbackWrite = null;
             for (BluetoothGattService service : g.getServices()) {
                 for (BluetoothGattCharacteristic ch : service.getCharacteristics()) {
@@ -256,12 +272,14 @@ public class BtManager {
 
         @Override public void onDescriptorWrite(BluetoothGatt g,
                 BluetoothGattDescriptor descriptor, int status) {
+            if (g != gatt) return; // stale, see class comment
             descriptorQueue.poll();
             pumpDescriptors(g);
         }
 
         @Override public void onCharacteristicWrite(BluetoothGatt g,
                 BluetoothGattCharacteristic ch, int status) {
+            if (g != gatt) return; // stale, see class comment
             synchronized (BtManager.this) {
                 writeBusy = false;
                 // Small pacing gap: the module drops bytes when flooded.
@@ -274,6 +292,7 @@ public class BtManager {
 
         @Override public void onCharacteristicChanged(BluetoothGatt g,
                 BluetoothGattCharacteristic ch) {
+            if (g != gatt) return; // stale, see class comment
             byte[] value = ch.getValue();
             if (value != null && value.length > 0) {
                 listener.onBytes(value.clone());

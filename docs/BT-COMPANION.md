@@ -115,6 +115,34 @@ the app away can still kill the background link — reconnect from
 Settings then. Keeping the link open costs some battery (CPU mostly
 idle, BLE low-rate); Disconnect stops it completely.
 
+## Auto-connect + catch-up (v0.2.10)
+
+The last connected Monkey Talkie is remembered (name + address in
+prefs). Starting the app in Monkey Talkie mode reconnects it
+automatically, foreground service included; the status shows in
+Settings and on the notification. A manual Disconnect is respected
+for that app session — the next app start connects again — and
+**Forget this Monkey Talkie** in Settings clears the remembered
+radio. Scanning and connecting another radio replaces it (and
+resets the catch-up position below, since another radio's log
+sequence means nothing here).
+
+Catch-up: the app persists the newest event-log seq it showed.
+On reconnect, the LOG_READ seed window (newest 8 entries) delivers
+entries newer than that, oldest first, instead of seeding past
+them — messages logged while disconnected land in Chats. On the
+very first connect there is no resume position and history is not
+replayed. If the log was cleared on the radio (top seq went
+backwards), the position resets and history is not replayed either.
+
+Two protocol details matter here (regression in v0.2.9, fixed in
+v0.2.10): the 8 s SUBSCRIBE renew must carry the RENEW flag
+(payload `[mask, 0, 1]`), or the radio starts a fresh subscription
+and its log cursor jumps to the newest entry, skipping unpushed
+messages; and stale Android GATT callbacks from a previous
+connection attempt must be ignored, or a late disconnect callback
+tears down the healthy session.
+
 ## Sending: proposed firmware `jl1` terminal command
 
 The firmware terminal has **no JL1 command yet** (verified in
