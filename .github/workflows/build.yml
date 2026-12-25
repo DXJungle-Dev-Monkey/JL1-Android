@@ -66,6 +66,10 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/PrefsSanity.java \
             app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
             app/src/main/java/nl/dxjungle/jl1/MessageHistory.java \
+            app/src/main/java/nl/dxjungle/jl1/QuickTemplates.java \
+            app/src/main/java/nl/dxjungle/jl1/Jl1Crypto.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsClient.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsRadio.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
