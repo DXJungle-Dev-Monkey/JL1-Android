@@ -542,3 +542,12 @@ credit **DX Jungle (dxjungle.nl)** and Dev-Monkey, link to the licence,
 and indicate changes.
 
 *Keep things Monkey Proof.* 🦍🍌
+
+## JL1E encryption preparation (not enabled in this client)
+
+[JL1E v1 wire specification and integration checklist](docs/JL1E-V1.md) and
+[public interoperability vectors](docs/fixtures/jl1e-v1-vectors.json) prepare two
+optional shared-key modes: payload-only and complete original frame. This PR
+adds documentation and public test data only. It does not change runtime code,
+firmware images, Android APKs, radio TX, modem behaviour or release workflows.
+Do not claim encrypted interoperability until the implementation checklist passes.
