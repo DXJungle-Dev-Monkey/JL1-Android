@@ -502,8 +502,15 @@ JL1 Chat is a working test build, not a finished product:
    firmware with HELLO caps bit 8
    ([docs/BT-COMPANION.md](docs/BT-COMPANION.md)).
 3. Background receive in Audio mode, if testers want it.
-4. Jungle BBS gateway over radio (concept stage; protocol types are
-   already reserved) — after the current version is proven on air.
+4. Native public JungleBBS client/gateway — Studio staging now has the first
+   public-room adapter; this Android release still needs account/session and
+   B/C/D transport integration. See the [implementation handoff](docs/STUDIO-ANDROID-HANDOFF.md).
+
+## Next build: Studio BBS and VOX alignment
+
+Use [the Android build handoff](docs/STUDIO-ANDROID-HANDOFF.md), [public BBS contract](docs/PUBLIC-BBS-V1.md), [VOX sample algorithm](docs/VOX-LEAD-V1.md) and [public fixtures](docs/fixtures/studio-handoff-v1.json). This branch adds documentation/reference data only: it does not add native BBS, replace the current APK or change Manual/VOX/Bluetooth behaviour. The current Android lead is a fixed 1000 Hz tone; the Studio-compatible sweep and expanded delay range are implementation work.
+
+Run `python3 tools/validate_studio_handoff.py` and `node tools/validate_studio_handoff.mjs` offline before the existing JVM/APK tests. Radio/account interoperability still needs its own tests.
 
 ## The JL1 family
 
