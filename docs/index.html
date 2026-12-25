@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.17 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.24 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk">
-      ⬇ Download JL1 Chat v0.2.17
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk">
+      ⬇ Download JL1 Chat v0.2.24
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.17</strong></li>
+      <li>Version <strong>0.2.24</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>674 KB</strong></li>
+      <li>Size <strong>738 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -257,19 +257,51 @@
         (auto-created) — also when addressed to the radio's callsign —
         and a short sound plays when a message comes in (Settings
         toggle, silent mode respected).</li>
-      <li><strong>🗂️ Message history + delete (new in v0.2.17)</strong>
+      <li><strong>📻 BBS via JL1 radio (JL5 audio mode) +
+        🌐 BBS via internet (new in v0.2.24)</strong>
+        The BBS tab has two clearly separate clients. Via radio
+        you visit the public JungleBBS room through a gateway
+        station (a member's JungleLink Studio + radio at the
+        home station): gateway field <code>login@19XX01</code>
+        (fictional example), Connect via radio,
+        LIST/HELP/POST/MORE/BYE — public only, ENC must be off,
+        no private mail, and no password ever goes on air
+        (one-use grants from your login, receipt-verified
+        replies). Via internet is the full JungleBBS terminal
+        with your DX Jungle account (bulletins, mail, who is
+        on, files, games) plus the Signal Reporter view.
+        BBS will be expanded further in later versions.</li>
+      <li><strong>🔒 Encryption (new in v0.2.24,
+        hardware-verified)</strong>
+        Settings → Encryption can encrypt chat/CQ/Quick Send words
+        with a passphrase both sides share (default off).
+        Callsign/grid stay readable; without the matching key you
+        see 🔒 Encrypted message. Audio mode uses the app key,
+        Monkey Talkie mode keeps the key in the radio, set over
+        Bluetooth from Settings.
+        ⚠ Encrypted traffic may not be allowed on amateur/PMR/CB
+        bands in many countries — checking your local rules is
+        your responsibility.</li>
+      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick button (new)</strong>
+        Emoji and accented text send cleanly over Bluetooth and
+        Audio. A ⚡ Quick button beside Send opens the 16
+        templates (editable in the Quick Send tab) and sends
+        the tapped one to the open chat; the conversation chips
+        scroll sideways, and Bluetooth sends queue with
+        bad-frame auto-retry instead of failing.</li>
+      <li><strong>🗂️ Message history + delete</strong>
         Sent and received messages are stored on your phone and come
         back after an app restart — per chat and in All messages, with
         ACK state and unread flags. Long-press a bubble to delete a
         message (with Undo), clear a whole chat, or clear everything
         in Settings → Message history.</li>
-      <li><strong>✓ ACK retries, max 3 by default (new)</strong>
+      <li><strong>✓ ACK retries, max 3 by default</strong>
         A directed message tries at most 3 times (Settings → ACK
         retries picks 1–5). The bubble shows the attempt and the next
         try, then a clear gave-up state — tap it for
         <strong>Send again</strong>. A late ACK still turns it into
         the green ✓.</li>
-      <li><strong>🩺 Self-healing reception on old phones (new)</strong>
+      <li><strong>🩺 Self-healing reception on old phones</strong>
         A watchdog restarts dead reception by itself and shows its
         status, the waterfall slows itself down on slow phones
         instead of freezing, and broken saved settings are repaired
@@ -337,9 +369,11 @@
       <li><strong>📻 Any handheld radio</strong>
         Acoustic coupling via microphone/speaker, usually on 434.750 FM.
         Phone-to-phone works too — handy for testing.</li>
-      <li><strong>🔒 No account, no tracking</strong>
-        No server of ours, no analytics. Messages stay on your phone;
-        only opt-in PSK Reporter uses the internet.</li>
+      <li><strong>🔒 No account needed, no tracking</strong>
+        Chat needs no account and there is no analytics.
+        Messages stay on your phone; internet is only used by
+        opt-in PSK Reporter and by the BBS tab when you log in
+        there with your DX Jungle account.</li>
     </ul>
   </section>
 
@@ -350,13 +384,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.17.apk</code> (674 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.24.apk</code> (738 KB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.17.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.24.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -479,8 +513,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.17.apk</code>
-        and downloaded completely (674 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.24.apk</code>
+        and downloaded completely (738 KB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -537,7 +571,7 @@
       </a>
       <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
         <strong>Monkey Talkie 950 Pro — web flash tool</strong>
-        <span>Flash the JL1 Chat Edition v1.0.13 firmware (Bluetooth companion for this app) with the DX Jungle web flasher. JL1 background decoder, P2000 and more.</span>
+        <span>Flash the JL1 Chat Edition v1.0.14 firmware (Bluetooth companion for this app) with the DX Jungle web flasher. JL1 background decoder, P2000 and more.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>
@@ -567,18 +601,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk">
-      ⬇ Download JL1 Chat v0.2.17
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk">
+      ⬇ Download JL1 Chat v0.2.24
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.17</strong></li>
+      <li>Versie <strong>0.2.24</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>674 KB</strong></li>
+      <li>Grootte <strong>738 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -619,20 +653,55 @@
         als het aan de callsign van de porto gericht is — en er klinkt
         een kort geluid bij een nieuw bericht (schakelaar in Settings,
         stille modus wordt gerespecteerd).</li>
-      <li><strong>🗂️ Berichtenhistorie + verwijderen (nieuw in v0.2.17)</strong>
+      <li><strong>📻 BBS via JL1-radio (JL5 audio-modus) +
+        🌐 BBS via internet (nieuw in v0.2.24)</strong>
+        Het BBS-tabblad heeft twee duidelijk gescheiden
+        clients. Via radio bezoek je de publieke JungleBBS-room
+        via een gatewaystation (JungleLink Studio + radio van
+        een lid op het thuisstation): gatewayveld
+        <code>login@19XX01</code> (fictief voorbeeld), Connect
+        via radio, LIST/HELP/POST/MORE/BYE — alleen publiek,
+        ENC moet uit staan, geen privémail, en er gaat nooit
+        een wachtwoord de ether in (eenmalige grants uit je
+        login, antwoorden receipt-geverifieerd). Via internet
+        is de volledige JungleBBS-terminal met je DX
+        Jungle-account (bulletins, mail, wie is online,
+        bestanden, games) plus de Signal Reporter-weergave.
+        BBS wordt in latere versies verder uitgebreid.</li>
+      <li><strong>🔒 Versleuteling (nieuw in v0.2.24, op
+        hardware geverifieerd)</strong>
+        Settings → Encryption kan de woorden van chat/CQ/Quick Send
+        versleutelen met een passphrase die beide kanten delen
+        (standaard uit). Callsign/grid blijven leesbaar; zonder de
+        juiste sleutel zie je 🔒 Encrypted message. Audio-modus
+        gebruikt de app-sleutel, Monkey Talkie-modus houdt de
+        sleutel in de porto, te zetten via Bluetooth vanuit
+        Settings.
+        ⚠ Versleuteld verkeer is op amateur-/PMR-/CB-banden in
+        veel landen mogelijk niet toegestaan — de lokale regels
+        controleren is jouw verantwoordelijkheid.</li>
+      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick-knop (nieuw)</strong>
+        Emoji en tekst met accenten versturen schoon via
+        Bluetooth en Audio. Een ⚡ Quick-knop naast Send opent
+        de 16 templates (bewerkbaar in het Quick Send-tabblad)
+        en verstuurt de aangetikte naar de open chat; de
+        gesprekschips scrollen zijwaarts en
+        Bluetooth-verzendingen gaan in een wachtrij met
+        bad-frame auto-retry in plaats van te falen.</li>
+      <li><strong>🗂️ Berichtenhistorie + verwijderen</strong>
         Verzonden en ontvangen berichten worden op je telefoon
         bewaard en komen na een app-herstart terug — per chat en in
         All messages, met ACK-status en ongelezen-vlaggen. Lang
         indrukken op een bubbel verwijdert een bericht (met Undo),
         een hele chat wissen kan ook, of alles wissen via
         Settings → Message history.</li>
-      <li><strong>✓ ACK-retries, max 3 standaard (nieuw)</strong>
+      <li><strong>✓ ACK-retries, max 3 standaard</strong>
         Een gericht bericht probeert het maximaal 3 keer
         (Settings → ACK retries kiest 1–5). De bubbel toont de
         poging en de volgende poging, daarna een duidelijke
         opgegeven-status — tik erop voor <strong>Send again</strong>.
         Een late ACK maakt er alsnog het groene ✓ van.</li>
-      <li><strong>🩺 Zelfherstellende ontvangst op oude telefoons (nieuw)</strong>
+      <li><strong>🩺 Zelfherstellende ontvangst op oude telefoons</strong>
         Een watchdog herstart dode ontvangst vanzelf en toont zijn
         status, de waterfall vertraagt zichzelf op trage telefoons
         in plaats van vast te lopen, en kapotte opgeslagen
@@ -704,9 +773,12 @@
       <li><strong>📻 Elke portofoon</strong>
         Akoestisch via microfoon/luidspreker, meestal op 434.750 FM.
         Telefoon-naar-telefoon werkt ook, handig om te testen.</li>
-      <li><strong>🔒 Geen account, geen tracking</strong>
-        Geen server van ons, geen analytics. Berichten blijven op je telefoon;
-        alleen opt-in PSK Reporter gebruikt internet.</li>
+      <li><strong>🔒 Geen account nodig, geen tracking</strong>
+        Chatten heeft geen account nodig en er is geen
+        analytics. Berichten blijven op je telefoon; internet
+        wordt alleen gebruikt door opt-in PSK Reporter en door
+        het BBS-tabblad als je daar inlogt met je DX
+        Jungle-account.</li>
     </ul>
   </section>
 
@@ -717,13 +789,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.17.apk</code> (674 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.24.apk</code> (738 KB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.17.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.24.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -851,8 +923,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.17.apk</code> heet en
-        volledig is gedownload (674 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.24.apk</code> heet en
+        volledig is gedownload (738 KB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>
@@ -910,7 +982,7 @@
       </a>
       <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">
         <strong>Monkey Talkie 950 Pro — web flash tool</strong>
-        <span>Flash de JL1 Chat Edition v1.0.13-firmware (Bluetooth-companion voor deze app) met de DX Jungle webflasher. JL1-achtergrond-decoder, P2000 en meer.</span>
+        <span>Flash de JL1 Chat Edition v1.0.14-firmware (Bluetooth-companion voor deze app) met de DX Jungle webflasher. JL1-achtergrond-decoder, P2000 en meer.</span>
       </a>
       <a href="https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1">
         <strong>JungleLink-JL1 protocol</strong>

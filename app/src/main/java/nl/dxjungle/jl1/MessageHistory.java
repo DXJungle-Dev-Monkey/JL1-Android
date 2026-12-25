@@ -424,8 +424,9 @@ public final class MessageHistory {
 
     private static String field(String s) {
         String v = unescape(s == null ? "" : s);
-        return v.length() > MAX_FIELD
-                ? v.substring(0, MAX_FIELD) : v;
+        // Surrogate-safe: an emoji straddling the cap is dropped
+        // whole, never stored as a lone surrogate half.
+        return Jl1Protocol.truncateToChars(v, MAX_FIELD);
     }
 
     static String escape(String s) {

@@ -223,6 +223,41 @@ public final class MessageDisplay {
                 noteIdentityGrid(d, first);
                 tokens.remove(0);
                 changed = true;
+                // Encrypted prefix shape (v0.2.21): callsign
+                // then grid/GPS, then the words — the location
+                // sits right after the callsign instead of at
+                // the end. Strip it as system info too, keeping
+                // the grid for the details view. Only when
+                // words remain, so a lone location stays a
+                // message.
+                if (tokens.size() >= 3
+                        && LAT.matcher(stripPunctuation(
+                                tokens.get(0))).matches()
+                        && LON.matcher(stripPunctuation(
+                                tokens.get(1))).matches()) {
+                    // "CALL 52.0907N 5.1214E words" (no grid)
+                    d.gps = stripPunctuation(tokens.get(0)) + " "
+                            + stripPunctuation(tokens.get(1));
+                    tokens.remove(0);
+                    tokens.remove(0);
+                } else if (tokens.size() >= 2) {
+                    String grid = gridToken(tokens.get(0));
+                    if (!grid.isEmpty()) {
+                        if (d.grid.isEmpty()) d.grid = grid;
+                        tokens.remove(0);
+                        if (tokens.size() >= 3
+                                && LAT.matcher(stripPunctuation(
+                                        tokens.get(0))).matches()
+                                && LON.matcher(stripPunctuation(
+                                        tokens.get(1))).matches()) {
+                            d.gps = stripPunctuation(tokens.get(0))
+                                    + " " + stripPunctuation(
+                                            tokens.get(1));
+                            tokens.remove(0);
+                            tokens.remove(0);
+                        }
+                    }
+                }
             }
         }
 

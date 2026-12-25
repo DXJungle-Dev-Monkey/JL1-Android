@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  JungleBBS client (v0.2.23): the server URL is user-entered
+  (dxjungle.nl by default, or the operator's own home server
+  on the LAN), so cleartext cannot be scoped to a fixed host
+  list here — Android network security config only knows
+  compile-time domains. Decision: permit cleartext at the
+  platform level, but gate it in the app: the default is
+  https://dxjungle.nl, a missing scheme becomes https://,
+  and logging in over http:// shows a plaintext-password
+  warning that must be confirmed first (MainActivity BBS
+  tab). Plain HTTP is meant for the LAN home-server case
+  only. See docs/BBS-CLIENT.md.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -3,6 +3,236 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.24 — 2026-12-25
+
+BBS (via JL1 radio + internet), encryption, emoji/UTF-8 and the
+composer/Bluetooth fixes below. Everything from the v0.2.18–v0.2.23
+testbuilds ships in this release (they were never published as
+releases). Encryption is hardware-verified; BBS will be expanded
+further in later versions.
+
+- **BBS via JL1 radio (gateway)** — visitor client for the
+  public JungleBBS room through a gateway station (a
+  member's updated JungleLink Studio + radio at the home
+  station), against dxjungle PR #1 head `bd1b5d74`
+  (`docs/junglelink-bbs-public.md`). The BBS tab is split:
+  radio client primary, internet client labelled separate
+  below (its login also fetches the radio grants). Gateway
+  field accepts `login@CALL`, own TX identity shown,
+  Connect via radio, terminal, LIST/HELP/POST/MORE/BYE
+  quick buttons, status with attempt/part progress,
+  timeouts and bounded retries. ENC on blocks connecting
+  (public room only, no private mail).
+- **Grants + receipt verification**: per operation a
+  one-use HTTPS grant from `/api/junglelink-bbs.php`
+  (existing login cookie + CSRF) binds account/session/
+  TX identity/gateway/operation/exact command; only the
+  random 48-hex token travels over the radio, never a
+  password, never logged. Response bytes are verified
+  against the server receipt over HTTPS before display.
+- **Radio transport**: JL1 types 0xB request / 0xC
+  response / 0xD transport ACK, directed only, 180-byte
+  fragments (64 over Bluetooth), max 18 fragments/3000
+  bytes, window 1 stop-and-wait ARQ with dedupe, separate
+  transport ids from chat. Incoming BBS frames route to
+  the BBS terminal, never chat bubbles; chat unaffected.
+- **Monkey Talkie mode**: app-side protocol ready (binary
+  sub-op 5 BBS frame send, EVENT kind 9 raw frame push,
+  caps bit 16, SUB_BBS mask). Firmware without it gets a
+  clear "needs a firmware update, or use Audio mode"
+  message and nothing is sent. See docs/BBS-CLIENT.md
+  (EN+NL, home-station steps; JL5 is the
+  audio-mode name for this BBS-via-radio link).
+
+## v0.2.23 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **JungleBBS client (new BBS tab)** — internet client for
+  the live JungleBBS on dxjungle.nl, app-side only against
+  the existing server API as-is (no server changes):
+  website login (form POST + session cookie), CSRF token
+  from the BBS page, `start`/`command`/`heartbeat` JSON
+  API. Configurable server URL (default
+  `https://dxjungle.nl`; home server on the LAN works,
+  plain `http://` only after an explicit
+  plaintext-password warning; a missing scheme means
+  https). Terminal view (monospace, bounded scrollback),
+  command input + quick buttons B/M/O/L/H/Q, 30 s
+  presence heartbeat while the session is active, and
+  plain-language errors (server off/unreachable, wrong
+  password, recovery code needed, session expired →
+  re-login prompt, rate limit).
+- **Signal Reporter view** in the BBS tab: latest Jungle
+  Signal Reporter (PSK Reporter) spots from
+  `/api/psk-reporter.php` with the same login — tx → rx
+  callsigns, band/mode, frequency, grids, distance, age
+  (the feed has no SNR field); graceful "not available"
+  on servers without it.
+- **Credentials**: password memory-only unless "remember"
+  is ticked, then AES-256-GCM encrypted under an Android
+  Keystore key (ciphertext only in prefs, never plaintext
+  in history/backup/log); session cookie memory-only;
+  Logout clears remembered password + session. Cleartext
+  is permitted at platform level only because the server
+  host is user-entered (network security config cannot
+  scope to dynamic hosts) and is gated by the in-app
+  warning — see `docs/BBS-CLIENT.md` (EN+NL).
+- Pure-Java `BbsClient` (HttpURLConnection, cookie jar,
+  CSRF extraction, minimal JSON parser, no dependencies)
+  with 28 new JVM tests (URL validation, CSRF parse, JSON
+  escape/parse, login redirect classification, error
+  mapping, reporter formatting). Radio BBS gateway over
+  JL1 stays a later phase, noted in UI + docs, not built.
+
+## v0.2.22 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **Encryption key-set aligned with the fixed firmware**
+  (field bug: entering a passphrase reset the radio during
+  its 50000-round key derivation, then 0x50/0x65 timeouts,
+  GATT status 8 and a reconnect/HELLO-retry storm followed).
+  Firmware fix `4cb66b9d` derives **8192 PBKDF2-HMAC-SHA256
+  rounds** (salt `JL1 payload encryption v1`, 32-byte key)
+  in chunks and answers sub-op 4 immediately with
+  `[enc_on][has_key][deriving][progress %]`; STATUS appends
+  the same 4 bytes last (progress 100 when idle). The app
+  now polls STATUS once a second showing
+  "setting key in radio… %" until deriving clears, capped
+  at 60 s, holds SUBSCRIBE-renew/LOG-poll/JL1-send traffic
+  meanwhile, and never auto-retries or resends the
+  passphrase — not on bad-frame, busy, timeout or
+  disconnect — so the app can never re-trigger the reset.
+  If the link drops mid-key-set, the app reconnects once via
+  backoff and checks the radio ENC state, reporting whether
+  the key was stored; retrying is manual. After a key-set
+  timeout, traffic stays quiet for 30 s before that ENC
+  check. One encryption config at a time (second tap
+  refused, button disabled while setting). Older firmware
+  that answers a bare `[0]` after deriving still completes.
+  Shared test vector updated (passphrase `jungle-test-key`
+  → key `5979f6df…50fac5`, ciphertext+tag
+  `f40f14fdf2fee69275b3c8` + `18552bfdcf1b03d07d0ab449b1807a20`).
+- ⚠ **Re-set old keys on both sides:** keys derived with the
+  old 50000 rounds (app key and/or radio key set by an older
+  build/firmware) no longer match keys derived now, even
+  with the same passphrase. Re-set the same passphrase on
+  **both** sides before using encryption.
+- **Calmer reconnect/HELLO**: HELLO is 3 attempts × 5 s with
+  1 s/2.5 s backoff (was 4 × 8 s), then one clean reconnect via
+  the ladder instead of a half-open link; the backoff ladder
+  only resets after a 30 s stable session (a ready-then-drop
+  reset cycle keeps climbing: 2/5/10/20/30/60 s); duplicate
+  disconnect callbacks can no longer schedule extra reconnects
+  or tear down a fresh link (stale-GATT guard).
+- **KDF iteration count** stays a single clearly-marked
+  constant (`Jl1Crypto.PBKDF2_ITERATIONS`, now 8192).
+  Audio-mode key derivation stays on a background thread (now
+  named, one at a time, button disabled while deriving) and
+  never blocks the UI.
+
+## v0.2.21 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **JL1 payload encryption** — Settings → Encryption (default
+  OFF, with a prominent EN+NL warning: encrypted traffic may not
+  be allowed on amateur/PMR/CB bands in many countries, checking
+  local rules is the operator's responsibility, callsign stays
+  readable, both sides need the same key, lost key = unreadable).
+  Flag `0x10`, CHAT/CQ words only; header + readable
+  callsign/grid prefix (`PD1XYZ JO22NC ` / `CQ PD1XYZ JO22NC `)
+  stay clear. ChaCha20-Poly1305 (RFC 8439, pure Java for
+  Android 7), PBKDF2-HMAC-SHA256 passphrase key (only the
+  derived key is stored, never the passphrase), AAD binds
+  src/dst/msg_id/kind, fresh nonce per message, retries reuse
+  the same payload bytes. Single fragment, payload ≤ 120 bytes
+  (firmware parity): too-long text is refused with a friendly
+  message, never truncated. No/wrong key shows a
+  **🔒 Encrypted message** bubble; ACK/routing unchanged;
+  history stores decrypted text or the placeholder, never a key.
+- **Audio mode** encrypts chat/CQ/Quick Send in the app with the
+  app key (masked passphrase field, set/clear). **Monkey Talkie
+  mode** keeps key+logic in the radio: Settings shows the radio
+  ENC state from the STATUS extension (`enc_on`/`has_key`
+  appended; older firmware = unknown), sets radio ENC/key via
+  binary JL1 sub-op 4 (`[on][key_len][passphrase]`, key_len 0
+  keeps the radio key) with confirmation, and never encrypts
+  app-side. Decrypted text/placeholder arrive via the radio
+  event log as before.
+- Tests: RFC 8439 A.5 vector, shared app/firmware vector
+  (passphrase `jungle-test-key`, nonce `00..0b`, PD1XYZ →
+  19XX01, msg `0x1234`, kind 4, `héllo 🐒` →
+  ciphertext+tag `61e7349c72f954576eadb2`
+  `ea65737ee352bba8a4e47499e58969c0`), wrong-key/tamper/AAD,
+  length cap, session ACK/retry-reuse, placeholder, sub-op 4
+  bytes, STATUS ENC extension, bubble prefix stripping.
+
+## v0.2.20 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **Emoji / UTF-8 audit + fixes** — emoji and accented text
+  now send cleanly over Bluetooth and Audio (the radio side
+  accepts UTF-8 with a 64-byte composed on-air budget incl.
+  identity/location; an emoji counts as 4 bytes, an accented
+  letter as 2, and the radio screen shows '?' for emoji
+  glyphs while chat bubbles here show the real emoji). No
+  ASCII validation anywhere in the app. Quick Send template
+  limit is byte-aware (max 48 UTF-8 bytes, editor explains
+  the byte cost) so an emoji template cannot compose over
+  the radio budget. Old-firmware refusal ("text must be
+  printable ASCII") and too-long refusals now show a clear
+  friendly message (update firmware / 64-byte limit) instead
+  of the raw radio error. Character caps (CQ 240, history
+  field, HELLO info) truncate on codepoint boundaries, so
+  an emoji at the cut is dropped whole, never split into a
+  lone surrogate. Tests cover exact BT payload bytes for
+  emoji directed/CQ/long messages, friendly errors, the
+  template byte limit, surrogate-safe caps, protocol
+  reassembly with an emoji split across the 180-byte
+  fragment boundary, and bubble display keeping emoji.
+
+## v0.2.19 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **Composer buttons swapped** — Send now sits right beside
+  the text field with ⚡ Quick on the outside edge, and Quick
+  hides while typing (text field focused / keyboard up) so
+  the composer gets the full width. Send always stays
+  visible; Quick returns when the keyboard closes or focus
+  leaves the text field.
+
+## v0.2.18 — testbuild only, shipped in v0.2.24 (2026-12-25)
+
+- **Bluetooth link + long-message fixes** — multi-chunk GATT
+  writes are frame-atomic with slower pacing for long frames
+  (16 B/110 ms, retry 10 B/170 ms), bad-frame answers retry
+  automatically slower (max 2) instead of refusing, sends queue
+  (8 waiting, paced, duplicate taps coalesce, queued count in
+  header), keepalive cannot interleave or starve, disconnect
+  fails queued sends visibly, background/foreground-service
+  starts guarded, reconnect watchdogs.
+
+- **Conversation chips bar scrolls sideways** — the All
+  messages / Channel / heard-station chips in Chats now sit in
+  a horizontally scrollable bar at natural width instead of
+  being squeezed and cut off on narrow screens. Unread badges,
+  tap-to-open and long-press-to-clear are unchanged; the
+  selected chip starts in view and a newly heard station's
+  chip scrolls into view on arrival.
+- **Quick Send next to Send** — a ⚡ Quick button beside the
+  composer's Send button (Audio and Monkey Talkie mode alike)
+  opens the 16 templates (favourite starred, edited slots
+  marked) and sends the tapped one to the open chat: directed
+  in a station chat (with ACK/green check), broadcast in
+  Channel/All messages.
+- **Editable Quick Send templates** — in the Quick Send tab,
+  ✎ edits a slot's text (persisted on the phone, max 48
+  characters because callsign/grid is composed around it on
+  air, with a warning for long texts), with reset per slot and
+  reset-all back to the stock 16. A slot still equal to its
+  stock default keeps the template-index send (Bluetooth
+  sub-op 3 / composed audio text); an edited slot sends as
+  plain text — Bluetooth directed/broadcast sub-op with the
+  radio composing its own identity (never an app callsign
+  prepended), Audio mode composed "callsign + text" with the
+  usual location append. A stock template tapped inside a
+  directed chat also goes as plain directed text, because the
+  index path cannot carry a destination.
+
 ## v0.2.17 — 2026-12-24
 
 Message history + delete, on top of the v0.2.16 changes below

@@ -36,8 +36,10 @@ import android.view.inputmethod.InputMethodManager;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -101,11 +103,14 @@ public class MainActivity extends Activity {
     /** Wordmark green: "DX" in Monkey Talkie green, "JUNGLE" in white. */
     static final int DX_GREEN = GREEN;
 
-    static final String[] TEMPLATES = {
-            "CQ CQ CQ", "QRV VOICE", "QRV JL1", "QSL", "ROGER", "PSE REPEAT",
-            "STANDBY", "CALL ME", "QSY VOICE", "SIGNAL TEST", "REPORT PSE",
-            "ALL OK", "NEED HELP", "QRT", "73", "BEER TIME"
-    };
+    /**
+     * The operator's Quick Send templates (editable in the
+     * Quick Send tab, persisted in prefs); stock defaults and
+     * validation live in QuickTemplates. A slot still equal to
+     * its stock default sends as a template index, an edited
+     * slot as plain text — see sendQuick.
+     */
+    private String[] quickTemplates = QuickTemplates.defaults();
     static final String[] SPEED_NAMES = {"Robust (BPSK)", "Normal (QPSK)", "Fast (16-QAM)"};
     static final String BROADCAST = "*";
 
@@ -137,6 +142,10 @@ public class MainActivity extends Activity {
         boolean alsoChannel;
         /** Unread flag, mirrored in the history record. */
         boolean unread;
+        /** Payload-encrypted (v0.2.21); 🔒 line on the bubble.
+         *  History keeps the decrypted text / placeholder plus
+         *  the 🔒 status, never the key. */
+        boolean encrypted;
     }
 
     /** Result of addIncoming: the bubble + whether it was a repeat. */
@@ -174,6 +183,7 @@ public class MainActivity extends Activity {
     // again. "Forget this Monkey Talkie" in Settings clears it.
     private boolean btUserDisconnected;
     private LinearLayout chatPickerLayout;
+    private HorizontalScrollView chatPickerScroll;
     private boolean btEverReady;
     private String btAddress = "";
     private String btName = "";
@@ -224,6 +234,17 @@ public class MainActivity extends Activity {
     private int rxTrimDb; // -24..+12, digital, before the decoder
     private TextView audioDebugView;
     private boolean audioDebugLoopRunning;
+    /**
+     * Payload encryption (v0.2.21, Settings → Encryption):
+     * Audio mode encrypts in the app with encKey (derived key
+     * only, hex in prefs — the passphrase is never stored);
+     * Monkey Talkie mode keeps key+logic in the radio and the
+     * app key is not used there. Default OFF.
+     */
+    private boolean encEnabled;
+    private byte[] encKey;
+    /** Audio-mode KDF running on its background thread. */
+    private boolean encDeriving;
     /** Directed ACK attempt budget 1..5, default 3 (v0.2.16). */
     private int ackAttempts = AckRetry.DEFAULT_ATTEMPTS;
     /** Operator wants acoustic RX (watchdog restarts it). */
@@ -237,6 +258,56 @@ public class MainActivity extends Activity {
     private int favourite; // template index
     private String currentChat = BROADCAST;
     private int currentTab = 0;
+    static final int TAB_CHATS = 0;
+    static final int TAB_STATIONS = 1;
+    static final int TAB_QUICK = 2;
+    static final int TAB_BBS = 3;
+    static final int TAB_SETTINGS = 4;
+
+    // JungleBBS internet client (v0.2.23, BBS tab): terminal
+    // state lives here so switching tabs keeps the session
+    // and scrollback. Cookie/CSRF/session are memory-only in
+    // BbsClient; a remembered password is Keystore-encrypted
+    // (BbsSecretStore) and cleared on logout. Server URL +
+    // username + remember flag are plain prefs.
+    private BbsClient bbsClient;
+    private BbsSecretStore bbsSecrets;
+    private String bbsStatusText = "Not logged in";
+    private String bbsPrompt = "";
+    private final StringBuilder bbsTerminal = new StringBuilder();
+    private boolean bbsBusy;
+    private TextView bbsStatusView;
+    private TextView bbsTerminalView;
+    private ScrollView bbsTerminalScroll;
+    private TextView bbsPromptView;
+    private EditText bbsCommandInput;
+    private Button bbsLoginButton;
+    private Runnable bbsHeartbeatRunnable;
+
+    // JL1 BBS via radio (v0.2.24, BBS tab top section):
+    // visitor client for the public JungleBBS room through
+    // a gateway station (home station Studio + radio).
+    // Grant + receipt check reuse the internet login above
+    // (BbsClient); frames travel over JL1 (BbsRadio).
+    // Separate terminal/status from the internet BBS.
+    private final BbsRadio.Session bbsRadioSession =
+            new BbsRadio.Session();
+    private final Object bbsRadioLock = new Object();
+    private BbsRadio.Transport bbsRadioTransport;
+    private String bbsRadioTransportKey = "";
+    private final StringBuilder bbsRadioTerminal =
+            new StringBuilder();
+    private String bbsRadioStatusText =
+            "Not connected via radio";
+    private boolean bbsRadioBusy; // grant/verify HTTP
+    private TextView bbsRadioStatusView;
+    private TextView bbsRadioTerminalView;
+    private ScrollView bbsRadioTerminalScroll;
+    private TextView bbsRadioPromptView;
+    private TextView bbsRadioIdentityView;
+    private EditText bbsRadioGatewayInput;
+    private EditText bbsRadioCommandInput;
+    private Button bbsRadioConnectButton;
 
     /** Persistent message history (v0.2.17), see MessageHistory. */
     private MessageHistory history = new MessageHistory();
@@ -266,6 +337,7 @@ public class MainActivity extends Activity {
     private ScrollView chatScroll;
     private LinearLayout chatList;
     private EditText composer;
+    private Button composerQuick;
     private TextView btLogView;
     private LinearLayout btDeviceList;
     private boolean rxOn;
@@ -274,6 +346,7 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         prefs = getSharedPreferences("jl1", MODE_PRIVATE);
+        bbsSecrets = new BbsSecretStore(prefs);
         callsign = prefs.getString("callsign", SendLocation.DEFAULT_CALLSIGN);
         grid = prefs.getString("grid", "");
         sendLocation = SendLocation.Mode.fromOrdinal(prefs.getInt("sendLocation", 0));
@@ -289,9 +362,19 @@ public class MainActivity extends Activity {
                 prefs.getInt("audioSource", 0));
         rxTrimDb = Math.max(-24, Math.min(12, prefs.getInt("rxTrimDb", 0)));
         favourite = prefs.getInt("favourite", 1);
+        // Editable Quick Send templates; a corrupt stored set
+        // degrades slot by slot to the stock defaults.
+        quickTemplates = QuickTemplates.decode(
+                prefs.getString("quickTemplates", ""));
         connectionMode = prefs.getInt("connectionMode", 0);
         ackAttempts = prefs.getInt("ackAttempts",
                 AckRetry.DEFAULT_ATTEMPTS);
+        encEnabled = prefs.getBoolean("encEnabled", false);
+        encKey = Jl1Crypto.fromHex(prefs.getString("encKeyHex", ""));
+        if (encKey == null || encKey.length != Jl1Crypto.KEY_LEN) {
+            encKey = null;
+            encEnabled = false; // on without a key cannot send
+        }
         btPin = prefs.getString("btPin", "");
         btAddress = prefs.getString("btAddress", "");
         btName = prefs.getString("btName", "");
@@ -301,7 +384,7 @@ public class MainActivity extends Activity {
         // onCreate). Correct, write back, name it in debug.
         PrefsSanity.Result sanity = PrefsSanity.check(
                 callsign, grid, speed, txLevel, favourite,
-                TEMPLATES.length, connectionMode, ackAttempts,
+                QuickTemplates.COUNT, connectionMode, ackAttempts,
                 prefs.getLong("btLastLogSeq", -1));
         callsign = sanity.callsign;
         grid = sanity.grid;
@@ -340,9 +423,25 @@ public class MainActivity extends Activity {
         buildSession();
         decoder = new Jl1Modem.StreamDecoder(result -> {
             if (result.bytes == null) return;
-            Jl1Protocol.Frame frame;
-            synchronized (session) {
-                frame = session.receive(result.bytes, result.snrDb);
+            Jl1Protocol.Frame frame =
+                    Jl1Protocol.decodeFrame(result.bytes);
+            if (frame != null
+                    && BbsRadio.isBbsType(frame.type)) {
+                // BBS via radio: routed to the BBS terminal,
+                // never a chat bubble. Only ACKed/answered
+                // while a radio BBS visit is armed.
+                synchronized (bbsRadioLock) {
+                    if (bbsRadioTransport != null
+                            && (bbsRadioSession.pending()
+                                    || bbsRadioSession.connected)) {
+                        bbsRadioTransport.receive(result.bytes);
+                    }
+                }
+            } else {
+                synchronized (session) {
+                    frame = session.receive(result.bytes,
+                            result.snrDb);
+                }
             }
             // Field diagnosis (2026-12-24 audio ACK): say what was
             // decoded, so "not decoded" and "decoded but not
@@ -381,7 +480,14 @@ public class MainActivity extends Activity {
         configurePsk();
         bt = new BtManager(this, btListener);
         ferrite = new FerriteClient(
-                bytes -> bt.write(bytes),
+                new FerriteClient.Transport() {
+                    @Override public void send(byte[] bytes) {
+                        bt.write(bytes);
+                    }
+                    @Override public void sendSlow(byte[] bytes) {
+                        bt.writeSlow(bytes);
+                    }
+                },
                 (ms, r) -> ui.postDelayed(r, ms),
                 ferriteListener);
         ferrite.setPin(btPin);
@@ -428,6 +534,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (beacon != null) beacon.stop();
+        stopBbsHeartbeat();
         if (isFinishing()) disconnectMonkey();
         super.onDestroy();
     }
@@ -438,7 +545,7 @@ public class MainActivity extends Activity {
                                          String text, int msgId, Double snr) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast, text,
-                            snr, null, false, msgId);
+                            snr, null, false, msgId, false, false, "");
                     if (!in.duplicate) playRxSound();
                 });
             }
@@ -459,6 +566,28 @@ public class MainActivity extends Activity {
                     if (!in.duplicate) playRxSound();
                 });
             }
+            @Override public void onChatEx(String from, String dst,
+                    boolean broadcast, String text, int msgId,
+                    Double snr, boolean encrypted, boolean decrypted,
+                    String prefix) {
+                ui.post(() -> {
+                    Incoming in = addIncoming(from, dst, broadcast,
+                            text, snr, null, false, msgId,
+                            encrypted, decrypted, prefix);
+                    if (!in.duplicate) playRxSound();
+                });
+            }
+            @Override public void onCqEx(String from, String text,
+                    Double snr, boolean encrypted, boolean decrypted,
+                    String prefix) {
+                ui.post(() -> {
+                    Incoming in = addIncoming(from, BROADCAST, true,
+                            decrypted ? "CQ: " + text : text, snr,
+                            null, false, -1, encrypted, decrypted,
+                            prefix);
+                    if (!in.duplicate) playRxSound();
+                });
+            }
             @Override public void onHello(String from, String grid, String info) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, BROADCAST, true,
@@ -469,10 +598,16 @@ public class MainActivity extends Activity {
             }
         });
         session.setMaxAttempts(ackAttempts);
+        session.setEncryptionKey(encKey);
+        // A new TX identity invalidates any radio BBS link
+        // (grants bind the identity); start that visit over.
+        resetBbsRadio("TX identity changed — BBS via radio "
+                + "disconnected");
     }
 
     private void tickLoop() {
         synchronized (session) { session.tick(); }
+        bbsRadioTick();
         if (psk != null) psk.tick();
         audioWatchdogTick();
         refreshAckProgress();
@@ -529,7 +664,7 @@ public class MainActivity extends Activity {
             setStatus("Audio RX restart failed: "
                     + audio.getLastError() + " — retrying");
         }
-        if (currentTab == 3) refreshAudioDebug();
+        if (currentTab == TAB_SETTINGS) refreshAudioDebug();
     }
 
     /**
@@ -606,7 +741,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putInt("sendLocation", 0).apply();
                 toast("No location permission — Send location stays Off");
             }
-            if (currentTab == 3) showTab(3);
+            if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
             return;
         }
         if (code == 3) return; // notification permission: nothing to start
@@ -810,7 +945,7 @@ public class MainActivity extends Activity {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION},
                     LOCATION_PERMISSION_REQUEST);
-            showTab(3);
+            showTab(TAB_SETTINGS);
             return;
         }
         sendLocation = mode;
@@ -818,7 +953,7 @@ public class MainActivity extends Activity {
         if (mode == SendLocation.Mode.OFF) stopLocationUpdates();
         else startLocationUpdates();
         if (psk != null) configurePsk();
-        showTab(3);
+        showTab(TAB_SETTINGS);
     }
 
     /** Outgoing text with the chosen location appended, radio-style. */
@@ -908,6 +1043,9 @@ public class MainActivity extends Activity {
         int type;
         String dst;
         int msgId;
+        /** BBS via radio: frame really played / cancelled. */
+        Runnable onPlayed;
+        Runnable onCancelled;
     }
 
     private final Deque<TxItem> txQueue = new ArrayDeque<>();
@@ -977,6 +1115,9 @@ public class MainActivity extends Activity {
         } else {
             builder.setNegativeButton("Cancel", (d, w) -> {
                 setStatus("TX cancelled — " + what + " not sent");
+                if (item.onCancelled != null) {
+                    item.onCancelled.run();
+                }
                 txBusy = false;
                 pumpTxQueue();
             });
@@ -998,6 +1139,7 @@ public class MainActivity extends Activity {
                 synchronized (session) {
                     session.noteTransmitted(item.msgId);
                 }
+                if (item.onPlayed != null) item.onPlayed.run();
                 if (txDialog != null && txDialog.isShowing()) {
                     txDialog.dismiss();
                 }
@@ -1034,6 +1176,91 @@ public class MainActivity extends Activity {
      * (Field bug 2026-12-24: Quick/CQ/HELLO only updated a bubble
      * in Channel, so off the Chats tab they looked dead.)
      */
+    // ------------------------------------------------- encryption
+    // Payload encryption (v0.2.21, Jl1Crypto): Audio mode
+    // encrypts CHAT/CQ/Quick Send words in the app with the app
+    // key; the callsign/grid prefix and header stay readable.
+    // Monkey Talkie mode never encrypts app-side — key and logic
+    // live in the radio (Settings → Encryption sets it there).
+    // HELLO/beacon stay plain in Audio mode (identity frames).
+
+    /** Audio-mode outgoing encryption is on and has a key. */
+    private boolean audioEncryptionOn() {
+        return connectionMode == 0 && encEnabled && encKey != null;
+    }
+
+    /**
+     * Readable prefix: "PD1XYZ JO22NC " / "CQ PD1XYZ JO22NC ".
+     * Grid (and GPS coords in Grid+GPS mode) only when Send
+     * location is on — the same choice as plain messages, and
+     * readable by design so stations stay identifiable.
+     */
+    private String encPrefix(boolean cq) {
+        StringBuilder sb = new StringBuilder();
+        if (cq) sb.append("CQ ");
+        sb.append(callsign);
+        if (sendLocation != SendLocation.Mode.OFF) {
+            String g = effectiveGrid();
+            if (g != null && !g.trim().isEmpty()) {
+                sb.append(' ').append(g.trim().toUpperCase(Locale.US));
+                if (sendLocation == SendLocation.Mode.GRID_GPS
+                        && hasFreshPhoneFix()) {
+                    sb.append(' ').append(SendLocation
+                            .formatCoordinates(phoneLat, phoneLon));
+                }
+            }
+        }
+        sb.append(' ');
+        return sb.toString();
+    }
+
+    /**
+     * Friendly refusal when these words cannot be encrypted
+     * (too long for the 120-byte single-fragment cap), else "".
+     * Checked before the composer clears so the text survives.
+     */
+    private String encRefusalFor(String words) {
+        if (!audioEncryptionOn()) return "";
+        return Jl1Crypto.tooLongMessage(encPrefix(false), words);
+    }
+
+    /** Encrypted chat/Quick Send bubble + session send (Audio). */
+    private void sendEncryptedChat(String words, String dst) {
+        String prefix = encPrefix(false);
+        String refusal = Jl1Crypto.tooLongMessage(prefix, words);
+        if (!refusal.isEmpty()) {
+            toast(refusal);
+            setStatus(refusal);
+            return;
+        }
+        try {
+            int msgId;
+            synchronized (session) {
+                msgId = session.sendChatEncrypted(prefix, words, dst);
+            }
+            Msg m = new Msg();
+            m.from = callsign; m.dst = dst; m.text = prefix + words;
+            m.rawText = words; m.viaBt = false; m.encrypted = true;
+            m.at = System.currentTimeMillis(); m.msgId = msgId;
+            m.mine = true;
+            m.ackEntry = ackTracker.register(dst, m.text, msgId,
+                    m.at, m);
+            if (m.ackEntry != null) {
+                ackTracker.noteAttempt(m.ackEntry, 1, ackAttempts, 0);
+            }
+            m.status = (BROADCAST.equals(dst)
+                    ? "broadcast · no ACK"
+                    : "sent · " + AckRetry.waitingLabel(1,
+                            ackAttempts, 0, m.at))
+                    + " · 🔒 encrypted";
+            addOwnMessage(dst, m);
+            if (currentTab == 0) refreshChat();
+        } catch (Exception e) {
+            toast(e.getMessage());
+            setStatus(e.getMessage());
+        }
+    }
+
     private void sendText(String rawText, String dst) {
         SendRouter.Route route = SendRouter.route(
                 BROADCAST.equals(dst)
@@ -1042,6 +1269,23 @@ public class MainActivity extends Activity {
                 connectionMode == 1);
         if (route.isBluetooth()) {
             sendViaMonkey(route, rawText, dst, -1, "JL1");
+            return;
+        }
+        if (encEnabled && encKey == null) {
+            // Never silently fall back to plain.
+            String msg = "🔒 Encryption is on but no app key is"
+                    + " set — set a key in Settings → Encryption"
+                    + " or turn encryption off. Nothing was sent.";
+            toast(msg);
+            setStatus(msg);
+            return;
+        }
+        if (audioEncryptionOn()) {
+            // rawText is the user words here (composer text, or
+            // a Quick Send template — sendQuick passes words
+            // only when encryption is on; the readable prefix
+            // carries callsign/grid instead).
+            sendEncryptedChat(rawText, dst);
             return;
         }
         String text = withLocation(rawText);
@@ -1074,6 +1318,35 @@ public class MainActivity extends Activity {
             sendViaMonkey(route,
                     SendRouter.btPayloadText(SendRouter.Entry.CQ, null),
                     BROADCAST, -1, "CQ");
+            return;
+        }
+        if (encEnabled && encKey == null) {
+            String msg = "🔒 Encryption is on but no app key is"
+                    + " set — set a key in Settings → Encryption"
+                    + " or turn encryption off. Nothing was sent.";
+            toast(msg);
+            setStatus(msg);
+            return;
+        }
+        if (audioEncryptionOn()) {
+            String prefix = encPrefix(true);
+            try {
+                synchronized (session) {
+                    session.cqEncrypted(prefix, "");
+                }
+            } catch (Exception e) {
+                toast(e.getMessage());
+                setStatus(e.getMessage());
+                return;
+            }
+            Msg em = new Msg();
+            em.from = callsign; em.dst = BROADCAST;
+            em.text = prefix.trim(); em.encrypted = true;
+            em.at = System.currentTimeMillis(); em.mine = true;
+            em.status = "broadcast · no ACK · 🔒 encrypted";
+            addOwnMessage(BROADCAST, em);
+            setStatus("🔒 Encrypted CQ queued (acoustic) — "
+                    + txHint());
             return;
         }
         String cqText = withLocation("CQ " + callsign);
@@ -1133,14 +1406,78 @@ public class MainActivity extends Activity {
         setStatus(label + " queued (acoustic) — " + txHint());
     }
 
-    /** Quick Send tap (templates + favourite): index over BT. */
+    /** Quick Send tab tap (templates + favourite): broadcast. */
     private void sendQuick(int index) {
-        SendRouter.Route route = SendRouter.route(
-                SendRouter.Entry.QUICK, connectionMode == 1);
-        if (route.isBluetooth()) {
-            sendViaMonkey(route, null, BROADCAST, index, "Quick Send");
+        sendQuick(index, BROADCAST);
+    }
+
+    /**
+     * One Quick Send tap, from the Quick Send tab (broadcast)
+     * or the composer chooser (the open chat's destination:
+     * directed chat = directed, Channel/All = broadcast).
+     *
+     * Stock vs edited (QuickTemplates): a slot whose text still
+     * equals the stock default keeps the existing template
+     * path — Bluetooth sub-op 3 (index only, the radio
+     * prepends its own callsign) or, in Audio mode, the
+     * composed "CALLSIGN template" broadcast text. An edited
+     * slot has no index the radio knows, so it sends as plain
+     * text through the normal chat composition: Bluetooth
+     * directed sub-op 1 / broadcast sub-op 2 with NO app
+     * identity prepended (the radio composes callsign/grid
+     * itself), Audio mode "CALLSIGN text" with the usual
+     * location append, exactly like a typed message.
+     *
+     * One deliberate exception: a stock template tapped inside
+     * a directed chat also goes as plain directed text, because
+     * sub-op 3 cannot carry a destination — it would broadcast
+     * a message the operator aimed at one station and could
+     * never earn the directed ACK/green check. The on-air text
+     * is the same either way; only the addressing differs.
+     * Feedback lands where the operator tapped: the bubble in
+     * the open chat plus the header status (and the TX prompt
+     * in manual-PTT Audio mode), never only on another tab.
+     */
+    private void sendQuick(int index, String dst) {
+        if (index < 0 || index >= QuickTemplates.COUNT) return;
+        String text = quickTemplates[index];
+        boolean broadcast = BROADCAST.equals(dst);
+        boolean stockIndex = QuickTemplates.sendKind(
+                quickTemplates, index)
+                == QuickTemplates.SendKind.STOCK_INDEX && broadcast;
+        if (stockIndex) {
+            SendRouter.Route route = SendRouter.route(
+                    SendRouter.Entry.QUICK, connectionMode == 1);
+            if (route.isBluetooth()) {
+                sendViaMonkey(route, null, BROADCAST, index,
+                        "Quick Send");
+            } else if (audioEncryptionOn()) {
+                // Words only; prefix carries callsign/grid.
+                sendText(text, BROADCAST);
+                setStatus("🔒 Quick Send queued: " + text + " — "
+                        + txHint());
+            } else {
+                sendText(callsign + " " + text, BROADCAST);
+                setStatus("Quick Send queued: " + text + " — "
+                        + txHint());
+            }
+            return;
+        }
+        // Edited slot, or stock aimed at one station: plain
+        // text through the one chat send path. In Monkey
+        // Talkie mode sendText carries the text untouched (the
+        // radio adds its identity); in Audio mode the app
+        // composes callsign + text and appends location.
+        if (connectionMode == 1 || audioEncryptionOn()) {
+            // BT: radio composes identity. Audio+encryption:
+            // readable prefix composes it. Either way the
+            // template text is the words, nothing prepended.
+            sendText(text, dst);
         } else {
-            sendText(callsign + " " + TEMPLATES[index], BROADCAST);
+            sendText(callsign + " " + text, dst);
+            setStatus("Quick Send queued: " + text
+                    + (broadcast ? "" : " to " + dst) + " — "
+                    + txHint());
         }
     }
 
@@ -1160,10 +1497,14 @@ public class MainActivity extends Activity {
         Msg m = new Msg();
         m.from = effectiveIdentity(); m.dst = dst; m.mine = true;
         m.viaBt = true;
+        // The radio encrypts (or not) with its own key; mark
+        // the bubble only when STATUS says ENC is on.
+        m.encrypted = radioStatus != null && radioStatus.encKnown
+                && radioStatus.encOn;
         m.at = System.currentTimeMillis();
         String text = null;
         if (route == SendRouter.Route.BT_QUICK) {
-            m.text = TEMPLATES[quickIndex];
+            m.text = quickTemplates[quickIndex];
         } else {
             text = rawText == null ? "" : rawText.trim();
             m.text = text;
@@ -1183,13 +1524,14 @@ public class MainActivity extends Activity {
             return;
         }
         m.status = label + " via Monkey Talkie · waiting for radio…"
-                + " · radio adds its own identity";
+                + " · radio adds its own identity"
+                + (m.encrypted ? " · 🔒 radio encryption" : "");
         addOwnMessage(dst, m);
         if (currentTab == 0) refreshChat();
         setStatus(m.status);
         btConsole(route == SendRouter.Route.BT_QUICK
                 ? "> JL1 Quick Send " + (quickIndex + 1) + ": "
-                        + TEMPLATES[quickIndex]
+                        + quickTemplates[quickIndex]
                 : route == SendRouter.Route.BT_DIRECTED
                         ? "> JL1 send " + dst + ": " + text
                         : "> JL1 CQ: " + text);
@@ -1217,8 +1559,15 @@ public class MainActivity extends Activity {
                         btConsole(out);
                         if (beaconSend && beacon != null) beacon.stop();
                     } else {
-                        m.status = "radio refused: " + out;
-                        m.failReason = "radio refused: " + out;
+                        // Friendly client texts already say what
+                        // happened; only genuine radio refusals
+                        // get the prefix.
+                        boolean friendly = out.startsWith("Not sent")
+                                || out.startsWith("No answer")
+                                || out.startsWith("not sent");
+                        m.status = friendly ? out
+                                : "radio refused: " + out;
+                        m.failReason = m.status;
                         ackTracker.fail(m.ackEntry, m.failReason);
                         btConsole("JL1 " + label + " refused ("
                                 + FerriteLink.statusName(status) + "): "
@@ -1254,6 +1603,14 @@ public class MainActivity extends Activity {
         @Override public void onConsole(String line) {
             ui.post(() -> btConsole(line));
         }
+        @Override public void onSendQueue(int waiting, int inFlight) {
+            ui.post(() -> {
+                if (waiting > 0) {
+                    setStatus("JL1 via Monkey Talkie · queued ("
+                            + waiting + " waiting)");
+                }
+            });
+        }
         @Override public void onStatus(String status) {
             ui.post(() -> {
                 setStatus(status);
@@ -1266,7 +1623,14 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 btEverReady = true;
                 persistLogSeq(ferrite.lastDeliveredSeq());
-                reconnectBackoff.reset();
+                // Not reset(): a session that dies seconds later
+                // (radio resetting during a key-set) must keep
+                // climbing the backoff ladder, not reconnect
+                // every 2 s. Only a stable session resets it
+                // (ReconnectBackoff.noteDisconnected).
+                reconnectBackoff.noteReady(
+                        System.currentTimeMillis());
+                cancelReconnect();
                 btStatusText = "Connected · Monkey Talkie "
                         + (hello == null ? "" : hello.firmwareVersion)
                         + (hello != null && hello.hasJl1()
@@ -1277,7 +1641,7 @@ public class MainActivity extends Activity {
                 if (btStatusView != null) btStatusView.setText(btStatusText);
                 BtForegroundService.updateStatus(
                         MainActivity.this, btStatusText);
-                if (currentTab == 3) showTab(3);
+                if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
             });
         }
         @Override public void onAuthNeeded() {
@@ -1290,6 +1654,33 @@ public class MainActivity extends Activity {
                         MainActivity.this, btStatusText);
             });
         }
+        @Override public void onHelloFailed() {
+            ui.post(() -> {
+                // HELLO unanswered for every bounded attempt
+                // (e.g. radio still rebooting after a key-set
+                // reset): drop the half-open transport and
+                // reconnect ONCE via the backoff ladder, which
+                // keeps climbing while sessions stay unstable.
+                // Never became ready = stop, as before.
+                reconnectBackoff.noteDisconnected(
+                        System.currentTimeMillis());
+                ferrite.onTransportDown();
+                bt.disconnect();
+                if (ReconnectBackoff.shouldAutoReconnect(
+                        btManualDisconnect, btEverReady,
+                        connectionMode == 1, btAddress)) {
+                    scheduleReconnect();
+                } else if (!btManualDisconnect) {
+                    btStatusText = "Not connected — radio did "
+                            + "not answer HELLO";
+                    setStatus(btStatusText);
+                    BtForegroundService.stop(MainActivity.this);
+                }
+                if (btStatusView != null) {
+                    btStatusView.setText(btStatusText);
+                }
+            });
+        }
         @Override public void onJl1Log(FerriteLink.LogRecord record,
                                        FerriteLink.Jl1Log jl1,
                                        boolean live) {
@@ -1298,6 +1689,17 @@ public class MainActivity extends Activity {
                 handleBtJl1(record, jl1, live);
             });
         }
+        @Override public void onBbsFrame(byte[] frame) {
+            // Raw 0xC/0xD from the radio: BBS terminal only,
+            // never a chat bubble or the event-log chats.
+            synchronized (bbsRadioLock) {
+                if (bbsRadioTransport != null
+                        && (bbsRadioSession.pending()
+                                || bbsRadioSession.connected)) {
+                    bbsRadioTransport.receive(frame);
+                }
+            }
+        }
         @Override public void onJl1Status(FerriteLink.Jl1Status status) {
             ui.post(() -> {
                 radioStatus = status;
@@ -1305,6 +1707,7 @@ public class MainActivity extends Activity {
                 if (radioIdentityView != null) {
                     radioIdentityView.setText(radioIdentityText());
                 }
+                refreshBbsRadioIdentity();
                 if (connectionMode == 1 && bt.isReady()) {
                     btStatusText = "Connected · Monkey Talkie · "
                             + status.identityLine()
@@ -1358,8 +1761,19 @@ public class MainActivity extends Activity {
             // Head never seen (app started mid-message): fall through
             // and show the fragment rather than dropping it.
         }
+        // Radio-side decryption (v0.2.21): decrypted text
+        // arrives as before; an undecryptable message arrives
+        // as the locked placeholder text from the radio. Show
+        // it as a locked bubble, never as gibberish.
+        boolean btEncrypted = jl1.text.contains("🔒")
+                || jl1.text.contains("Encrypted message");
+        boolean btDecrypted = btEncrypted
+                && !jl1.text.contains("Encrypted message");
+        String btText = btEncrypted && !jl1.text.contains("🔒")
+                ? "🔒 " + jl1.text : jl1.text;
         Incoming in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
-                jl1.text, null, null, false, -1);
+                btText, null, null, false, -1,
+                btEncrypted, btDecrypted, "");
         if (record.isLongHead()) {
             if (in.duplicate) {
                 if (btDupLongHeads.size() > 64) btDupLongHeads.clear();
@@ -1487,6 +1901,8 @@ public class MainActivity extends Activity {
         m.mine = r.mine;
         m.ack = r.ack;
         m.viaBt = r.viaBt;
+        m.encrypted = (r.status != null && r.status.contains("🔒"))
+                || Jl1Crypto.PLACEHOLDER.equals(r.text);
         m.unread = r.unread;
         m.at = r.at;
         m.msgId = r.msgId;
@@ -1819,7 +2235,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Delete all", (d, w) -> {
                     clearChatMessages(UnreadChats.ALL);
-                    if (currentTab == 3) showTab(3);
+                    if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
                 })
                 .show();
     }
@@ -1873,7 +2289,7 @@ public class MainActivity extends Activity {
     private Incoming addIncoming(String from, String dst, boolean broadcast,
                                  String text, Double snr) {
         return addIncoming(from, dst, broadcast, text, snr, null,
-                false, -1);
+                false, -1, false, false, "");
     }
 
     /**
@@ -1893,7 +2309,8 @@ public class MainActivity extends Activity {
     private Incoming addIncoming(String from, String dst, boolean broadcast,
                                  String text, Double snr,
                                  String statusOverride, boolean ack,
-                                 int msgId) {
+                                 int msgId, boolean encrypted,
+                                 boolean decrypted, String prefix) {
         long now = System.currentTimeMillis();
         MessageDedupe.Result deduped =
                 dedupe.note(from, dst, text, ack, msgId, now);
@@ -1911,6 +2328,10 @@ public class MainActivity extends Activity {
                 // Still heard: keep the station fresh, but no new
                 // bubble/unread/sound for a retransmission.
                 Distance.Parsed heardAgain = Distance.parse(text);
+                if (heardAgain == null && prefix != null
+                        && !prefix.isEmpty()) {
+                    heardAgain = Distance.parse(prefix.trim());
+                }
                 noteStation(existing.from, snr,
                         heardAgain == null ? "" : heardAgain.grid);
                 if (currentTab == 0) refreshChat();
@@ -1925,11 +2346,16 @@ public class MainActivity extends Activity {
         m.from = from == null || from.trim().isEmpty() ? "?" : from;
         m.dst = dst; m.text = text;
         m.at = now; m.snr = snr; m.mine = false; m.ack = ack;
-        m.status = statusOverride != null ? statusOverride
+        m.encrypted = encrypted;
+        m.status = (statusOverride != null ? statusOverride
                 : route.status + (route.forMe
                         ? connectionMode == 0
                                 ? " · ACK sent"
                                 : " · radio ACKs automatically"
+                        : ""))
+                + (encrypted
+                        ? decrypted ? " · 🔒 encrypted"
+                                : " · 🔒 encrypted (no matching key)"
                         : "");
         m.chatKey = route.chatKey;
         m.msgId = msgId;
@@ -1954,6 +2380,10 @@ public class MainActivity extends Activity {
         // feeds PSK Reporter), not just the distance label. The
         // station is auto-created: no manual adding needed.
         Distance.Parsed heard = Distance.parse(text);
+        if (heard == null && prefix != null && !prefix.isEmpty()) {
+            // Encrypted: grid/GPS sit in the readable prefix.
+            heard = Distance.parse(prefix.trim());
+        }
         noteStation(m.from, snr, heard == null ? "" : heard.grid);
         if (currentTab == 0) refreshChat();
         setStatus("Heard " + m.from + (snr != null
@@ -1975,9 +2405,22 @@ public class MainActivity extends Activity {
                 openChat(key);
             }
         });
+        // Same long-press-to-clear as the chips built with the
+        // tab; a station that appears mid-session is no
+        // second-class chip.
+        chip.setOnLongClickListener(v -> {
+            confirmClearChat(key);
+            return true;
+        });
         chatPickerButtons.put(key, chip);
-        int at = Math.max(0, chatPickerLayout.getChildCount() - 1);
+        // Before the trailing "+ Station" and Clear chips, so
+        // conversations stay grouped at the front of the bar.
+        int at = Math.max(0, chatPickerLayout.getChildCount() - 2);
         chatPickerLayout.addView(chip, at);
+        // A newly heard station announces itself: scroll its
+        // chip (with the unread badge) into view instead of
+        // leaving it cut off at the end of the bar.
+        scrollChatChipIntoView(key);
     }
 
     /**
@@ -2215,13 +2658,13 @@ public class MainActivity extends Activity {
 
         LinearLayout tabs = new LinearLayout(this);
         tabs.setBackgroundColor(PANEL);
-        String[] names = {"Chats", "Stations", "Quick Send", "Settings"};
+        String[] names = {"Chats", "Stations", "Quick Send", "BBS", "Settings"};
         tabButtons = new Button[names.length];
         for (int i = 0; i < names.length; i++) {
             final int index = i;
             Button b = new Button(this);
             b.setText(names[i]);
-            b.setTextSize(13);
+            b.setTextSize(12);
             b.setAllCaps(false);
             b.setBackgroundColor(Color.TRANSPARENT);
             b.setOnClickListener(v -> showTab(index));
@@ -2274,6 +2717,13 @@ public class MainActivity extends Activity {
             v.setPadding(bars.left, bars.top, bars.right,
                     KeyboardInsets.bottomPadding(bars.bottom,
                             ime.bottom));
+            if (composerQuick != null) {
+                // Keyboard closed: Quick comes back even when
+                // the composer keeps focus (back gesture).
+                composerQuick.setVisibility(
+                        KeyboardInsets.isKeyboardVisible(ime.bottom)
+                                ? View.GONE : View.VISIBLE);
+            }
             if (KeyboardInsets.isKeyboardVisible(ime.bottom)
                     && chatScroll != null) {
                 // Chat list just shrank: keep the last message
@@ -2339,6 +2789,7 @@ public class MainActivity extends Activity {
             case 0: content.addView(buildChatsTab()); break;
             case 1: content.addView(buildStationsTab()); break;
             case 2: content.addView(buildQuickTab()); break;
+            case TAB_BBS: content.addView(buildBbsTab()); break;
             default: content.addView(buildSettingsTab()); break;
         }
         updateUnreadBadges();
@@ -2347,12 +2798,29 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ Chats tab
     private View buildChatsTab() {
         LinearLayout page = page();
-        // Conversation picker (MeshCore-style list, compact chips row).
+        // Conversation picker (MeshCore-style list, compact
+        // chips row). Horizontally scrollable: every heard
+        // station/conversation stays reachable by swiping the
+        // bar, however many chips there are (field photo
+        // 2026-12-25: All messages/Channel/19PD51 squeezed and
+        // cut off — the row sat in a vertical ScrollView, so
+        // the chips were compressed to the screen width instead
+        // of scrolling sideways). Chips keep their natural
+        // width (single line, wrap-content), unread badges and
+        // long-press-to-clear ride along unchanged, and the
+        // selected chip is scrolled into view below.
         LinearLayout picker = new LinearLayout(this);
         chatPickerLayout = picker;
         picker.setOrientation(LinearLayout.HORIZONTAL);
-        ScrollView pickerScroll = new ScrollView(this);
-        pickerScroll.addView(picker);
+        picker.setPadding(dp(2), dp(6), dp(2), dp(6));
+        HorizontalScrollView pickerScroll =
+                new HorizontalScrollView(this);
+        chatPickerScroll = pickerScroll;
+        pickerScroll.setHorizontalScrollBarEnabled(false);
+        pickerScroll.setHorizontalFadingEdgeEnabled(true);
+        pickerScroll.addView(picker, new HorizontalScrollView
+                .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
         chatPickerButtons.clear();
         java.util.List<String> pickerKeys = new ArrayList<>();
         pickerKeys.add(UnreadChats.ALL);
@@ -2387,7 +2855,8 @@ public class MainActivity extends Activity {
                 confirmClearChat(currentChat));
         picker.addView(clearChat);
         page.addView(pickerScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         chatScroll = new ScrollView(this);
         chatList = new LinearLayout(this);
@@ -2408,6 +2877,14 @@ public class MainActivity extends Activity {
         composer.setBackground(rounded(TILE, dp(20), LINE));
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composer.setOnFocusChangeListener((v, hasFocus) -> {
+            // Typing: hide Quick so the text field gets the
+            // full width; Send always stays. Quick returns
+            // when focus leaves or the keyboard closes
+            // (2026-12-25).
+            if (composerQuick != null) {
+                composerQuick.setVisibility(hasFocus
+                        ? View.GONE : View.VISIBLE);
+            }
             if (hasFocus && chatScroll != null) {
                 chatScroll.postDelayed(() ->
                         chatScroll.fullScroll(View.FOCUS_DOWN), 250);
@@ -2415,13 +2892,51 @@ public class MainActivity extends Activity {
         });
         composerRow.addView(composer, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Quick Send right next to the Send (PTT) button, in
+        // both Audio and Monkey Talkie mode — the composer is
+        // the same in both, only the transport behind Send
+        // differs. Tap opens the template chooser for the open
+        // chat, so a template is one tap away while chatting
+        // instead of a tab switch (2026-12-25).
+        Button quick = new Button(this);
+        quick.setText("⚡ Quick");
+        quick.setTextSize(13);
+        quick.setAllCaps(false);
+        quick.setSingleLine(true);
+        quick.setMinWidth(0);
+        quick.setMinimumWidth(0);
+        quick.setPadding(dp(12), dp(10), dp(12), dp(10));
+        quick.setTextColor(GREEN2);
+        quick.setBackground(rounded(SECONDARY, dp(20),
+                SECONDARY_BORDER));
+        quick.setContentDescription(
+                "Quick Send — pick a template for this chat");
+        quick.setOnClickListener(v -> showQuickChooser());
+        LinearLayout.LayoutParams quickLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickLp.leftMargin = dp(8);
+        composerQuick = quick;
         Button send = new Button(this);
         send.setText("Send");
+        send.setAllCaps(false);
+        send.setSingleLine(true);
+        send.setMinWidth(0);
+        send.setMinimumWidth(0);
+        send.setPadding(dp(16), dp(10), dp(16), dp(10));
         send.setTextColor(PRIMARY_TEXT);
         send.setBackground(rounded(GREEN, dp(20)));
         send.setOnClickListener(v -> {
             String text = composer.getText().toString().trim();
             if (text.isEmpty()) return;
+            String refusal = encRefusalFor(text);
+            if (!refusal.isEmpty()) {
+                // Keep the typed text so it can be shortened.
+                toast(refusal);
+                setStatus(refusal);
+                return;
+            }
             composer.setText("");
             sendText(text, UnreadChats.ALL.equals(currentChat)
                     ? BROADCAST : currentChat);
@@ -2429,10 +2944,18 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sendLp.leftMargin = dp(8);
+        // Send first, Quick after it (swapped 2026-12-25):
+        // Send sits right beside the text field, Quick on
+        // the outside edge where it can vanish while typing
+        // without moving Send.
         composerRow.addView(send, sendLp);
+        composerRow.addView(quick, quickLp);
         page.addView(composerRow);
 
         refreshChat();
+        // The selected conversation starts in view, even when
+        // its chip sits far down the scrollable bar.
+        scrollChatChipIntoView(currentChat);
         return page;
     }
 
@@ -2451,6 +2974,72 @@ public class MainActivity extends Activity {
                     openStationChat(call);
                 })
                 .show();
+    }
+
+    /**
+     * Scroll the chips bar so one conversation chip is fully
+     * in view (selected on open; a brand-new heard station on
+     * arrival, so its unread badge is seen instead of hiding
+     * off-screen). No-op when the picker is not on screen.
+     */
+    private void scrollChatChipIntoView(String key) {
+        if (chatPickerScroll == null || chatPickerLayout == null) {
+            return;
+        }
+        Button chip = chatPickerButtons.get(key);
+        if (chip == null) return;
+        chatPickerScroll.post(() -> {
+            if (chip.getParent() != chatPickerLayout) return;
+            int target = Math.max(0, chip.getLeft() - dp(12));
+            chatPickerScroll.smoothScrollTo(target, 0);
+        });
+    }
+
+    /**
+     * Quick Send chooser behind the composer's ⚡ Quick button:
+     * all 16 templates (favourite starred, edited slots
+     * marked), one tap sends to the open chat — directed in a
+     * station chat, broadcast in Channel/All messages — via
+     * sendQuick, so stock/edited and Audio/Bluetooth behaviour
+     * is identical to the Quick Send tab. The title names the
+     * destination, and the bubble + header status give the
+     * feedback right here in Chats.
+     */
+    private void showQuickChooser() {
+        final String dst = UnreadChats.ALL.equals(currentChat)
+                ? BROADCAST : currentChat;
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(16), dp(4), dp(16), dp(12));
+        list.addView(text(BROADCAST.equals(dst)
+                ? "Sends to Channel (all stations). "
+                        + "Edit templates in the Quick Send tab."
+                : "Sends directed to " + dst + " (asks for an "
+                        + "ACK). Edit templates in the Quick "
+                        + "Send tab.", 13, MUTED));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("⚡ Quick Send → "
+                        + (BROADCAST.equals(dst) ? "Channel" : dst))
+                .setView(scroll)
+                .setNegativeButton("Cancel", null)
+                .create();
+        for (int i = 0; i < QuickTemplates.COUNT; i++) {
+            final int index = i;
+            Button b = actionButton(String.format(Locale.US,
+                    "%02d  %s%s%s", i + 1, quickTemplates[i],
+                    i == favourite ? "  ★" : "",
+                    QuickTemplates.isStock(quickTemplates, i)
+                            ? "" : "  (edited)"));
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(v -> {
+                dialog.dismiss();
+                sendQuick(index, dst);
+            });
+            list.addView(b);
+        }
+        dialog.show();
     }
 
     /**
@@ -2506,6 +3095,12 @@ public class MainActivity extends Activity {
             bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
             String clean = MessageDisplay.cleanText(m.text, m.from, m.ack);
             bubble.addView(text(clean, 16, TEXT));
+            if (m.encrypted
+                    && !clean.contains("Encrypted message")) {
+                TextView lock = text("🔒 encrypted", 11, MUTED);
+                if (m.mine) lock.setGravity(Gravity.END);
+                bubble.addView(lock);
+            }
             // ACK state on the sent bubble itself (v0.2.15):
             // pending …, green check, or the failure reason.
             // Same in the directed chat and All messages; an
@@ -2828,6 +3423,14 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ Quick Send
+    /**
+     * Quick Send tab: tap a template to send it to the channel,
+     * ✎ edits that slot's text, long-press sets the favourite.
+     * Edited slots are marked "(edited)" and send as plain
+     * text (see sendQuick); resetting a slot to its stock
+     * default restores the template-index path for it. The
+     * same edited set feeds the composer's ⚡ Quick chooser.
+     */
     private View buildQuickTab() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = page();
@@ -2838,35 +3441,1805 @@ public class MainActivity extends Activity {
                         + "over Bluetooth; the radio puts its own "
                         + "callsign in front, e.g. \"QRV VOICE\" goes "
                         + "out as the radio's callsign + QRV VOICE. "
-                        + "Long-press sets your favourite."
+                        + "✎ edits a template, long-press sets your "
+                        + "favourite."
                 : "Tap sends to the channel with your callsign in front, "
                         + "e.g. \"" + callsign + " QRV VOICE\". "
-                        + "Long-press sets your favourite.",
+                        + "✎ edits a template, long-press sets your "
+                        + "favourite.",
                 14, MUTED));
         Button fav = actionButton("★ Favourite: "
                 + (connectionMode == 1 ? "" : callsign + " ")
-                + TEMPLATES[favourite]);
+                + quickTemplates[favourite]);
         fav.setOnClickListener(v -> sendQuick(favourite));
         page.addView(fav);
-        for (int i = 0; i < TEMPLATES.length; i++) {
+        for (int i = 0; i < QuickTemplates.COUNT; i++) {
             final int index = i;
-            Button b = actionButton(String.format(Locale.US, "%02d  %s%s",
-                    i + 1, TEMPLATES[i], i == favourite ? "  ★" : ""));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            Button b = actionButton(String.format(Locale.US,
+                    "%02d  %s%s%s", i + 1, quickTemplates[i],
+                    i == favourite ? "  ★" : "",
+                    QuickTemplates.isStock(quickTemplates, i)
+                            ? "" : "  (edited)"));
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             b.setOnClickListener(v -> sendQuick(index));
             b.setOnLongClickListener(v -> {
                 favourite = index;
                 prefs.edit().putInt("favourite", favourite).apply();
-                toast("Favourite: " + TEMPLATES[index]);
+                toast("Favourite: " + quickTemplates[index]);
                 showTab(2);
                 return true;
             });
-            page.addView(b);
+            row.addView(b, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button edit = new Button(this);
+            edit.setText("✎");
+            edit.setTextSize(16);
+            edit.setAllCaps(false);
+            edit.setMinWidth(0);
+            edit.setMinimumWidth(0);
+            edit.setPadding(dp(16), dp(8), dp(16), dp(8));
+            edit.setTextColor(GREEN2);
+            edit.setBackground(rounded(SECONDARY, dp(12),
+                    SECONDARY_BORDER));
+            edit.setContentDescription("Edit template "
+                    + (index + 1) + ": " + quickTemplates[index]);
+            edit.setOnClickListener(v -> editQuickTemplate(index));
+            LinearLayout.LayoutParams editLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            editLp.leftMargin = dp(8);
+            editLp.topMargin = dp(8);
+            row.addView(edit, editLp);
+            page.addView(row);
+        }
+        if (QuickTemplates.anyEdited(quickTemplates)) {
+            Button resetAll = actionButton(
+                    "↺ Reset all templates to defaults");
+            resetAll.setTextColor(AMBER);
+            resetAll.setOnClickListener(v ->
+                    new AlertDialog.Builder(this)
+                            .setTitle("Reset all templates?")
+                            .setMessage("All 16 Quick Send "
+                                    + "templates go back to the "
+                                    + "stock texts. Your favourite "
+                                    + "slot stays the favourite.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Reset all",
+                                    (d, w) -> {
+                                        quickTemplates =
+                                                QuickTemplates
+                                                        .defaults();
+                                        saveQuickTemplates();
+                                        toast("Templates reset to "
+                                                + "defaults");
+                                        showTab(2);
+                                    })
+                            .show());
+            page.addView(resetAll);
         }
         return scroll;
     }
 
+    /** Persist the edited template set (one prefs string). */
+    private void saveQuickTemplates() {
+        prefs.edit().putString("quickTemplates",
+                QuickTemplates.encode(quickTemplates)).apply();
+    }
+
+    /**
+     * Edit one Quick Send slot. Save validates (non-empty, max
+     * QuickTemplates.MAX_BYTES UTF-8 bytes — the callsign/grid
+     * is composed around it on air, 64 bytes total, and an
+     * emoji counts as 4 bytes) and keeps the dialog
+     * open with the reason when the text is not acceptable; a
+     * long-but-legal text saves with a warning. Reset returns
+     * this slot to its stock default, which also restores the
+     * template-index send path for it.
+     */
+    private void editQuickTemplate(int index) {
+        EditText input = new EditText(this);
+        input.setText(quickTemplates[index]);
+        input.setSelection(input.getText().length());
+        input.setSingleLine(true);
+        input.setTextColor(TEXT);
+        input.setBackground(rounded(TILE, dp(10), LINE));
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(8), dp(20), dp(4));
+        body.addView(input);
+        body.addView(text("Default: "
+                + QuickTemplates.DEFAULTS[index]
+                + "\nMax " + QuickTemplates.MAX_BYTES
+                + " bytes on air — the callsign (and grid) is "
+                + "added around it (64 bytes total), and an "
+                + "emoji counts as 4 bytes, so keep it short.",
+                13, MUTED));
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(String.format(Locale.US,
+                        "Edit template %02d", index + 1))
+                .setView(body)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", null);
+        if (!QuickTemplates.isStock(quickTemplates, index)) {
+            builder.setNeutralButton("Reset to default", (d, w) -> {
+                quickTemplates = QuickTemplates.resetSlot(
+                        quickTemplates, index);
+                saveQuickTemplates();
+                toast("Template " + (index + 1) + " reset: "
+                        + quickTemplates[index]);
+                showTab(2);
+            });
+        }
+        AlertDialog dialog = builder.create();
+        dialog.show();
+        // Own Save handling: an invalid text must not dismiss
+        // the dialog and lose what the operator typed.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String text = input.getText().toString();
+                    QuickTemplates.Validation validation =
+                            QuickTemplates.validate(text);
+                    if (validation != QuickTemplates.Validation.OK) {
+                        toast(QuickTemplates
+                                .validationMessage(validation));
+                        return;
+                    }
+                    quickTemplates = QuickTemplates.withSlot(
+                            quickTemplates, index, text);
+                    saveQuickTemplates();
+                    dialog.dismiss();
+                    toast(QuickTemplates.isLong(text)
+                            ? "Saved — long template: with "
+                                    + "callsign/grid it may pass "
+                                    + "64 bytes on air (emoji = 4)"
+                            : "Template " + (index + 1)
+                                    + " saved: "
+                                    + quickTemplates[index]);
+                    showTab(2);
+                });
+    }
+
     // ------------------------------------------------------------ Settings
+    /**
+     * Settings → Encryption (v0.2.21). One section, two key
+     * homes, never mixed: Audio mode uses the app key (derived
+     * key only in prefs, passphrase never stored); Monkey
+     * Talkie mode uses the key in the radio (set via binary
+     * JL1 sub-op 4, state read from the STATUS extension) and
+     * the app does not encrypt app-side there.
+     */
+    private void buildEncryptionSection(LinearLayout page) {
+        page.addView(sectionTitle("Encryption 🔒"));
+        TextView warning = text(
+                "⚠ WARNING: Encrypted traffic may not be allowed"
+                + " on amateur, PMR or CB bands in many"
+                + " countries. It is your responsibility to"
+                + " check your local rules before switching"
+                + " this on. Your callsign/identification stays"
+                + " readable (header + prefix), both sides need"
+                + " the same key, and a lost key means the"
+                + " messages stay unreadable."
+                + "\n\n⚠ WAARSCHUWING: Versleuteld verkeer is op"
+                + " amateur-, PMR- of CB-banden in veel landen"
+                + " mogelijk niet toegestaan. Het is jouw"
+                + " verantwoordelijkheid om de lokale regels te"
+                + " controleren voordat je dit aanzet. Je"
+                + " callsign/identificatie blijft leesbaar"
+                + " (header + prefix), beide kanten hebben"
+                + " dezelfde sleutel nodig, en een verloren"
+                + " sleutel betekent dat de berichten"
+                + " onleesbaar blijven.",
+                14, AMBER);
+        warning.setPadding(dp(12), dp(10), dp(12), dp(10));
+        warning.setBackground(rounded(TILE, dp(10), AMBER));
+        page.addView(warning);
+        page.addView(text(
+                "⚠ Key derivation changed (8192 PBKDF2 rounds, "
+                + "aligned with the fixed Monkey Talkie firmware): "
+                + "a key set with an older build/firmware (50000 "
+                + "rounds) no longer matches. Re-set the same "
+                + "passphrase on BOTH sides (app key and/or radio "
+                + "key) before using encryption."
+                + "\n\n⚠ De sleutelafleiding is veranderd (8192 "
+                + "PBKDF2-rondes, gelijk aan de herstelde Monkey "
+                + "Talkie-firmware): een sleutel die met een "
+                + "oudere build/firmware is gezet (50000 rondes) "
+                + "past niet meer. Zet dezelfde passphrase opnieuw "
+                + "aan BEIDE kanten (app-sleutel en/of "
+                + "porto-sleutel) voordat je versleuteling "
+                + "gebruikt.", 14, AMBER));
+
+        if (connectionMode == 0) {
+            page.addView(text("Audio mode: the app encrypts"
+                    + " chat, CQ and Quick Send words with the"
+                    + " app key below. Callsign/grid prefix and"
+                    + " header stay readable; HELLO/beacon stay"
+                    + " plain. Incoming encrypted messages open"
+                    + " with the app key; without the matching"
+                    + " key you see 🔒 Encrypted message."
+                    + " Encrypted text is limited to about "
+                    + Jl1Crypto.maxWordsBytes(encPrefix(false))
+                    + " bytes with your current prefix (emoji"
+                    + " count as 4 bytes) — longer messages are"
+                    + " refused, never cut off.", 14, MUTED));
+            Button toggle = actionButton(encEnabled
+                    ? "App encryption: ON — tap to turn off"
+                    : "App encryption: OFF — tap to turn on");
+            toggle.setOnClickListener(v -> {
+                if (!encEnabled && encKey == null) {
+                    toast("Set an app key first (below), then"
+                            + " turn encryption on");
+                    return;
+                }
+                encEnabled = !encEnabled;
+                prefs.edit().putBoolean("encEnabled", encEnabled)
+                        .apply();
+                setStatus(encEnabled
+                        ? "🔒 App encryption on (Audio mode)"
+                        : "App encryption off");
+                showTab(TAB_SETTINGS);
+            });
+            page.addView(toggle);
+            page.addView(text(encKey == null
+                    ? "App key: not set"
+                    : "App key: set (passphrase is not stored;"
+                            + " only the derived key is kept on"
+                            + " this phone)", 13, MUTED));
+            EditText passInput = maskedPassphraseInput(
+                    "Passphrase — same on both sides");
+            page.addView(passInput);
+            Button setKey = actionButton(encDeriving
+                    ? "Deriving app key…" : "Set app key");
+            setKey.setEnabled(!encDeriving);
+            setKey.setOnClickListener(v -> {
+                if (encDeriving) return;
+                String pass = passInput.getText().toString();
+                if (pass.isEmpty()) {
+                    toast("Type a passphrase first");
+                    return;
+                }
+                passInput.setText("");
+                encDeriving = true;
+                setKey.setEnabled(false);
+                setKey.setText("Deriving app key…");
+                setStatus("🔒 Deriving app key…");
+                // PBKDF2 (Jl1Crypto.PBKDF2_ITERATIONS rounds)
+                // ALWAYS off the UI thread: on an old phone the
+                // derivation would freeze the UI (and risk an
+                // ANR) if it ran here. One derivation at a
+                // time; the button stays disabled until done.
+                new Thread(() -> {
+                    byte[] key = Jl1Crypto.deriveKey(pass);
+                    ui.post(() -> {
+                        encDeriving = false;
+                        encKey = key;
+                        prefs.edit().putString("encKeyHex",
+                                Jl1Crypto.toHex(key)).apply();
+                        synchronized (session) {
+                            session.setEncryptionKey(encKey);
+                        }
+                        toast("🔒 App key set");
+                        setStatus("🔒 App key set — turn app"
+                                + " encryption on above to send"
+                                + " encrypted");
+                        showTab(TAB_SETTINGS);
+                    });
+                }, "jl1-kdf").start();
+            });
+            page.addView(setKey);
+            if (encKey != null) {
+                Button clearKey = actionButton("Clear app key");
+                clearKey.setOnClickListener(v ->
+                        new AlertDialog.Builder(this)
+                                .setTitle("Clear app key?")
+                                .setMessage("Encrypted messages"
+                                        + " can no longer be read"
+                                        + " or sent in Audio mode"
+                                        + " until you set the same"
+                                        + " passphrase again."
+                                        + " Encryption turns off.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Clear key",
+                                        (d, w) -> {
+                                            encKey = null;
+                                            encEnabled = false;
+                                            prefs.edit()
+                                                    .remove("encKeyHex")
+                                                    .putBoolean(
+                                                            "encEnabled",
+                                                            false)
+                                                    .apply();
+                                            synchronized (session) {
+                                                session.setEncryptionKey(
+                                                        null);
+                                            }
+                                            toast("App key cleared");
+                                            showTab(TAB_SETTINGS);
+                                        })
+                                .show());
+                page.addView(clearKey);
+            }
+        } else {
+            page.addView(text("Monkey Talkie mode: encryption"
+                    + " and the key live in the radio — the app"
+                    + " does not encrypt app-side and the app"
+                    + " key is not used here. Set the radio key"
+                    + " below; the passphrase goes over Bluetooth"
+                    + " to the radio, which keeps only the"
+                    + " derived key. The app does not store it.",
+                    14, MUTED));
+            String radioEnc = !bt.isReady()
+                    ? "Radio ENC: unknown — connect the Monkey"
+                            + " Talkie first"
+                    : radioStatus == null
+                            ? "Radio ENC: unknown — waiting for"
+                                    + " radio status"
+                            : "Radio ENC: "
+                                    + radioStatus.encLine()
+                                            .replace("radio ENC ",
+                                                    "");
+            page.addView(text(radioEnc, 15, TEXT));
+            boolean radioOn = radioStatus != null
+                    && radioStatus.encKnown && radioStatus.encOn;
+            Button toggle = actionButton(radioOn
+                    ? "Radio encryption: ON — tap to turn off"
+                    : "Radio encryption: OFF/unknown — tap to"
+                            + " turn on");
+            toggle.setOnClickListener(v -> {
+                if (!bt.isReady()) {
+                    toast("Connect the Monkey Talkie first"
+                            + " (Settings → Connection)");
+                    return;
+                }
+                boolean target = !radioOn;
+                new AlertDialog.Builder(this)
+                        .setTitle(target
+                                ? "Turn radio encryption ON?"
+                                : "Turn radio encryption OFF?")
+                        .setMessage("This changes the encryption"
+                                + " setting in the Monkey Talkie"
+                                + " itself (key in the radio is"
+                                + " kept). Both sides need the"
+                                + " same key to read each other."
+                                + " Check your local rules — see"
+                                + " the warning above.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton(target ? "Turn ON"
+                                        : "Turn OFF",
+                                (d, w) -> setRadioEncryption(
+                                        target, null))
+                        .show();
+            });
+            page.addView(toggle);
+            EditText passInput = maskedPassphraseInput(
+                    "Passphrase for the radio — same on both sides");
+            page.addView(passInput);
+            Button setRadioKey = actionButton(ferrite.isSettingKey()
+                    ? "Setting key in radio…" : "Set key in radio");
+            setRadioKey.setEnabled(!ferrite.isSettingKey());
+            setRadioKey.setOnClickListener(v -> {
+                if (!bt.isReady()) {
+                    toast("Connect the Monkey Talkie first"
+                            + " (Settings → Connection)");
+                    return;
+                }
+                String pass = passInput.getText().toString();
+                if (pass.isEmpty()) {
+                    toast("Type a passphrase first");
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Set key in radio?")
+                        .setMessage("The passphrase is sent over"
+                                + " Bluetooth to the Monkey"
+                                + " Talkie and stored there as a"
+                                + " derived key; the app does not"
+                                + " keep it. Radio encryption"
+                                + " turns ON with this key. The"
+                                + " other side needs the same"
+                                + " passphrase.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Set key in radio",
+                                (d, w) -> {
+                                    passInput.setText("");
+                                    setRadioEncryption(true, pass);
+                                })
+                        .show();
+            });
+            page.addView(setRadioKey);
+            page.addView(text(encKey == null
+                    ? "App key: not set (only used in Audio"
+                            + " mode)"
+                    : "App key: set for Audio mode — not used"
+                            + " in Monkey Talkie mode", 13, MUTED));
+        }
+    }
+
+    /** Masked passphrase field, styled like the other inputs. */
+    private EditText maskedPassphraseInput(String hint) {
+        EditText input = new EditText(this);
+        input.setHint(hint);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setTextColor(TEXT);
+        input.setHintTextColor(MUTED);
+        input.setBackground(rounded(TILE, dp(10), LINE));
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        return input;
+    }
+
+    /**
+     * Binary JL1 sub-op 4 to the radio, then re-read STATUS so
+     * Settings shows the radio's own ENC state (never a guess).
+     * passphrase null/empty keeps the key in the radio.
+     *
+     * <p>With a passphrase this is the long key-set: fixed
+     * firmware answers sub-op 4 immediately and derives in
+     * chunks; FerriteClient polls STATUS and shows
+     * "setting key… %" until deriving clears (capped by
+     * KEY_SET_TIMEOUT_MS), then this callback re-reads STATUS
+     * once. Field bug 2026-12-25: the radio reset during the
+     * old derivation; on interruption the app reconnects once
+     * and checks ENC — never resends the passphrase.
+     * FerriteClient owns that recovery; here an interrupted
+     * key-set only reports and refreshes.
+     */
+    private void setRadioEncryption(boolean on, String passphrase) {
+        boolean keySet = passphrase != null
+                && !passphrase.isEmpty();
+        if (ferrite.isSettingKey()) {
+            toast("Already setting key in radio… "
+                    + "wait for it to finish");
+            return;
+        }
+        setStatus(keySet
+                ? "🔒 Setting key in radio… this can take a "
+                        + "while (radio derives the key) — "
+                        + "keep the phone close"
+                : "Setting radio encryption…");
+        ferrite.jl1SetEncryption(on, passphrase, (status, output) ->
+                ui.post(() -> {
+                    if (status
+                            == FerriteClient
+                                    .STATUS_KEY_SET_INTERRUPTED) {
+                        // Radio reset / still deriving: recovery
+                        // (one reconnect + one ENC check) is
+                        // already armed in FerriteClient. Do not
+                        // queue a STATUS now and do not resend.
+                        String msg = output == null
+                                || output.trim().isEmpty()
+                                ? "Key-set interrupted — will "
+                                        + "check the radio ENC "
+                                        + "state after reconnect"
+                                : output.trim();
+                        toast(msg);
+                        setStatus(msg);
+                        if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
+                        return;
+                    }
+                    if (status == FerriteLink.STATUS_OK) {
+                        toast(on ? "🔒 Radio encryption on"
+                                : "Radio encryption off");
+                        setStatus(on
+                                ? "🔒 Radio encryption on (key in"
+                                        + " radio)"
+                                : "Radio encryption off");
+                    } else {
+                        String msg = "Radio encryption not set: "
+                                + (output == null
+                                        || output.trim().isEmpty()
+                                        ? FerriteLink.statusName(
+                                                status)
+                                        : output.trim());
+                        toast(msg);
+                        setStatus(msg);
+                    }
+                    ferrite.jl1Status((s2, o2) -> ui.post(() -> {
+                        if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
+                    }));
+                }));
+    }
+
+    // ------------------------------------------------------------ BBS tab
+    /**
+     * BBS tab, two clearly separate clients (v0.2.24):
+     * 1. BBS via JL1 radio (gateway) — primary: visitor in
+     *    the public JungleBBS room through a gateway
+     *    station (a member's JungleLink Studio + radio at
+     *    the home station), frames over JL1, one-use HTTPS
+     *    grants from the login below. Public only, no
+     *    private mail, ENC must be off. See BbsRadio.
+     * 2. BBS via internet — the v0.2.23 internet client:
+     *    log in with the DX Jungle website account and
+     *    drive the full BBS terminal (B/M/O/L/H/Q, AREA,
+     *    READ, POST, SEND …). Server default
+     *    https://dxjungle.nl; a home server works too.
+     *    Signal Reporter uses the same login.
+     */
+    private View buildBbsTab() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout page = page();
+        scroll.addView(page);
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView ape = new ImageView(this);
+        ape.setImageResource(R.drawable.aap_thumb);
+        titleRow.addView(ape, new LinearLayout.LayoutParams(
+                dp(40), dp(40)));
+        TextView title = text(" JungleBBS", 20, GREEN);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(title);
+        page.addView(titleRow);
+        page.addView(text("Public room via JL1 radio, or the "
+                + "full BBS via internet — two separate "
+                + "clients · by DXJungle.nl 🍌",
+                13, MUTED));
+
+        buildRadioBbsSection(page);
+
+        page.addView(sectionTitle(
+                "🌐 BBS via internet (separate)"));
+        page.addView(text("The full JungleBBS over the "
+                + "internet — bulletins, mail, who is on. "
+                + "This login is also what BBS via radio "
+                + "uses for its one-use grants, so log in "
+                + "here first.", 13, MUTED));
+        page.addView(sectionTitle("Server"));
+        EditText serverInput = bbsField(
+                prefs.getString("bbsServer",
+                        BbsClient.DEFAULT_BASE_URL),
+                "https://dxjungle.nl");
+        serverInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        page.addView(serverInput);
+        TextView cleartextWarning = text("", 13, AMBER);
+        page.addView(cleartextWarning);
+        Runnable refreshWarning = () -> {
+            String normalized = BbsClient.normalizeBaseUrl(
+                    serverInput.getText().toString());
+            if (normalized == null) {
+                cleartextWarning.setText("⚠ That server "
+                        + "address does not look right yet.");
+            } else if (BbsClient.isCleartext(normalized)) {
+                cleartextWarning.setText("⚠ Plain HTTP: your "
+                        + "password crosses the network "
+                        + "unencrypted. Only use this for your "
+                        + "own home server on your LAN"
+                        + (BbsClient.isLocalHost(normalized)
+                                ? "." : " — this address is not "
+                                        + "on a local network!"));
+            } else {
+                cleartextWarning.setText("");
+            }
+        };
+        serverInput.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence s, int a, int b, int c) {
+                        refreshWarning.run();
+                    }
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) { }
+                });
+        refreshWarning.run();
+        page.addView(text("Home server? Switch it on, then "
+                + "enter its address here, e.g. "
+                + "http://192.168.1.10:8080 — same DX Jungle "
+                + "login as the website.", 13, MUTED));
+
+        page.addView(text("Username", 13, MUTED));
+        EditText userInput = bbsField(
+                prefs.getString("bbsUser", ""), "DX Jungle username");
+        page.addView(userInput);
+        page.addView(text("Password", 13, MUTED));
+        boolean remember = prefs.getBoolean("bbsRemember", false)
+                && bbsSecrets.hasRemembered();
+        EditText passInput = bbsField(
+                remember ? bbsSecrets.remembered() : "",
+                "DX Jungle password");
+        passInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        page.addView(passInput);
+        CheckBox rememberBox = new CheckBox(this);
+        rememberBox.setText("Remember password on this phone "
+                + "(encrypted, Android Keystore)");
+        rememberBox.setTextColor(TEXT);
+        rememberBox.setChecked(remember);
+        rememberBox.setOnCheckedChangeListener((v, checked) -> {
+            if (!checked) {
+                bbsSecrets.clear();
+                prefs.edit().putBoolean("bbsRemember", false)
+                        .apply();
+            }
+        });
+        page.addView(rememberBox);
+
+        LinearLayout loginRow = new LinearLayout(this);
+        loginRow.setOrientation(LinearLayout.HORIZONTAL);
+        bbsLoginButton = actionButton(bbsClient != null
+                && bbsClient.hasSession()
+                ? "Reconnect" : "Login");
+        bbsLoginButton.setOnClickListener(v -> bbsLogin(
+                serverInput.getText().toString(),
+                userInput.getText().toString(),
+                passInput.getText().toString(),
+                rememberBox.isChecked()));
+        LinearLayout.LayoutParams loginLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        loginLp.rightMargin = dp(8);
+        loginRow.addView(bbsLoginButton, loginLp);
+        Button logout = actionButton("Logout");
+        logout.setOnClickListener(v -> bbsLogout(passInput,
+                rememberBox));
+        loginRow.addView(logout, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(loginRow);
+
+        bbsStatusView = text(bbsStatusText, 14, GREEN2);
+        bbsStatusView.setPadding(0, dp(8), 0, dp(4));
+        page.addView(bbsStatusView);
+
+        // Quick commands + Signal Reporter.
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] quick = {"B", "M", "O", "L", "H", "Q"};
+        String[] quickLabels = {"B", "M", "O", "L", "H", "Q"};
+        for (int i = 0; i < quick.length; i++) {
+            final String cmd = quick[i];
+            Button b = chip(quickLabels[i], false);
+            b.setOnClickListener(v -> bbsSendCommand(cmd));
+            quickRow.addView(b);
+        }
+        page.addView(quickRow);
+        page.addView(text("B bulletins · M mail · O who is on "
+                + "· L last callers · H help · Q bye", 12, MUTED));
+        Button reporter = actionButton("📡 Signal Reporter "
+                + "(latest PSK spots)");
+        reporter.setOnClickListener(v -> bbsSignalReporter());
+        page.addView(reporter);
+
+        // Terminal: monospace, bounded scrollback.
+        bbsTerminalScroll = new ScrollView(this);
+        bbsTerminalScroll.setBackground(rounded(TILE, dp(10), LINE));
+        bbsTerminalView = text(bbsTerminal.length() == 0
+                ? "JungleBBS terminal — log in to connect.\n"
+                        + "Commands: B M U O L F N G S H Q, "
+                        + "AREA, LIST, READ <id>, POST, "
+                        + "REPLY <id>, SEND. While writing, "
+                        + "a line with just . saves, "
+                        + "/cancel aborts."
+                : bbsTerminal.toString(), 13, TEXT);
+        bbsTerminalView.setTypeface(Typeface.MONOSPACE);
+        bbsTerminalView.setTextIsSelectable(true);
+        bbsTerminalView.setPadding(dp(10), dp(8), dp(10), dp(8));
+        bbsTerminalScroll.addView(bbsTerminalView);
+        LinearLayout.LayoutParams termLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(320));
+        termLp.topMargin = dp(8);
+        page.addView(bbsTerminalScroll, termLp);
+        bbsTerminalScroll.post(() -> bbsTerminalScroll
+                .fullScroll(View.FOCUS_DOWN));
+
+        bbsPromptView = text(bbsPrompt, 13, AMBER);
+        bbsPromptView.setTypeface(Typeface.MONOSPACE);
+        page.addView(bbsPromptView);
+
+        LinearLayout cmdRow = new LinearLayout(this);
+        cmdRow.setOrientation(LinearLayout.HORIZONTAL);
+        cmdRow.setGravity(Gravity.CENTER_VERTICAL);
+        bbsCommandInput = bbsField("", "BBS command, e.g. B");
+        bbsCommandInput.setSingleLine(true);
+        bbsCommandInput.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        bbsCommandInput.setOnEditorActionListener((v, actionId,
+                event) -> {
+            bbsSendCommandFromInput();
+            return true;
+        });
+        LinearLayout.LayoutParams cmdLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cmdLp.rightMargin = dp(8);
+        cmdRow.addView(bbsCommandInput, cmdLp);
+        Button send = chip("Send", true);
+        send.setOnClickListener(v -> bbsSendCommandFromInput());
+        cmdRow.addView(send);
+        page.addView(cmdRow);
+
+        page.addView(text("Internet client for the JungleBBS "
+                + "on dxjungle.nl / your home server. The "
+                + "radio client above is separate: public "
+                + "room only, through a gateway station. "
+                + "Credits: DX Jungle · DXJungle.nl", 12, MUTED));
+        return scroll;
+    }
+
+    // -------------------------------------- BBS via JL1 radio
+    /**
+     * Radio section of the BBS tab (v0.2.24): gateway field
+     * (login@CALL accepted), own TX identity, Connect via
+     * radio, terminal, command input + LIST/HELP/POST/MORE/
+     * BYE quick buttons. Public room only; ENC must be off.
+     */
+    private void buildRadioBbsSection(LinearLayout page) {
+        page.addView(sectionTitle(
+                "📻 BBS via JL1 radio (gateway)"));
+        page.addView(text("Visit the public JungleBBS room "
+                + "over JL1 radio through a gateway station "
+                + "(a member's JungleLink Studio + radio at "
+                + "the home station, gateway switched on). "
+                + "Tune to the same frequency as the gateway "
+                + "(usually 434.750 FM). Messages travel over "
+                + "the radio and are public — anyone listening "
+                + "can read them; no private mail. Log in "
+                + "below (internet section) first: each radio "
+                + "command gets a one-use grant from your DX "
+                + "Jungle account, no password goes on air.",
+                13, MUTED));
+        bbsRadioIdentityView = text("", 14, GREEN2);
+        page.addView(bbsRadioIdentityView);
+        refreshBbsRadioIdentity();
+        if (connectionMode == 1 && bt.isReady()
+                && !ferrite.hasJl1Bbs()) {
+            page.addView(text("⚠ BBS via radio needs a "
+                    + "Monkey Talkie firmware update (JL1 "
+                    + "BBS frames), or use Audio mode "
+                    + "(Settings → Connection).", 14, AMBER));
+        }
+        page.addView(text("Gateway radio ID / DX Jungle ID "
+                + "(e.g. login@19XX01)", 13, MUTED));
+        bbsRadioGatewayInput = bbsField(
+                prefs.getString("bbsRadioGateway", ""),
+                "login@19XX01");
+        bbsRadioGatewayInput.setSingleLine(true);
+        page.addView(bbsRadioGatewayInput);
+        LinearLayout connectRow = new LinearLayout(this);
+        connectRow.setOrientation(LinearLayout.HORIZONTAL);
+        bbsRadioConnectButton = actionButton(
+                bbsRadioSession.connected
+                        ? "Disconnect (BYE)"
+                        : "Connect via radio");
+        bbsRadioConnectButton.setOnClickListener(v -> {
+            if (bbsRadioSession.connected) {
+                bbsRadioRequest("close", "");
+            } else {
+                bbsRadioRequest("connect", "");
+            }
+        });
+        LinearLayout.LayoutParams connectLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        connectLp.rightMargin = dp(8);
+        connectRow.addView(bbsRadioConnectButton, connectLp);
+        Button gateways = actionButton("Active gateways");
+        gateways.setOnClickListener(
+                v -> bbsRadioListGateways());
+        connectRow.addView(gateways,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(connectRow);
+
+        bbsRadioStatusView = text(bbsRadioStatusText, 14,
+                GREEN2);
+        bbsRadioStatusView.setPadding(0, dp(8), 0, dp(4));
+        page.addView(bbsRadioStatusView);
+
+        LinearLayout quickRow = new LinearLayout(this);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] quick = {"LIST", "HELP", "POST", "MORE",
+                "BYE"};
+        for (String cmd : quick) {
+            Button b = chip(cmd, false);
+            b.setOnClickListener(v -> bbsRadioCommand(cmd));
+            quickRow.addView(b);
+        }
+        page.addView(quickRow);
+        page.addView(text("LIST bulletins · POST new message "
+                + "(subject, lines, single . saves, /cancel "
+                + "aborts) · READ <id> · REPLY <id> · AREA "
+                + "GENERAL · MORE next part · BYE disconnect",
+                12, MUTED));
+
+        bbsRadioTerminalScroll = new ScrollView(this);
+        bbsRadioTerminalScroll.setBackground(
+                rounded(TILE, dp(10), LINE));
+        bbsRadioTerminalView = text(
+                bbsRadioTerminal.length() == 0
+                        ? "JUNGLE PUBLIC ROOM — not connected "
+                                + "yet.\n1. Log in below "
+                                + "(internet section).\n"
+                                + "2. Gateway station on, same "
+                                + "frequency, ENC off.\n"
+                                + "3. Enter the gateway ID "
+                                + "(login@19XX01) and tap "
+                                + "Connect via radio."
+                        : bbsRadioTerminal.toString(),
+                13, TEXT);
+        bbsRadioTerminalView.setTypeface(Typeface.MONOSPACE);
+        bbsRadioTerminalView.setTextIsSelectable(true);
+        bbsRadioTerminalView.setPadding(dp(10), dp(8),
+                dp(10), dp(8));
+        bbsRadioTerminalScroll.addView(bbsRadioTerminalView);
+        LinearLayout.LayoutParams termLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(280));
+        termLp.topMargin = dp(8);
+        page.addView(bbsRadioTerminalScroll, termLp);
+        bbsRadioTerminalScroll.post(() -> bbsRadioTerminalScroll
+                .fullScroll(View.FOCUS_DOWN));
+
+        bbsRadioPromptView = text(bbsRadioSession.prompt, 13,
+                AMBER);
+        bbsRadioPromptView.setTypeface(Typeface.MONOSPACE);
+        page.addView(bbsRadioPromptView);
+
+        LinearLayout cmdRow = new LinearLayout(this);
+        cmdRow.setOrientation(LinearLayout.HORIZONTAL);
+        cmdRow.setGravity(Gravity.CENTER_VERTICAL);
+        bbsRadioCommandInput = bbsField("",
+                "BBS command, e.g. LIST");
+        bbsRadioCommandInput.setSingleLine(true);
+        bbsRadioCommandInput.setImeOptions(
+                android.view.inputmethod.EditorInfo
+                        .IME_ACTION_SEND);
+        bbsRadioCommandInput.setOnEditorActionListener(
+                (v, actionId, event) -> {
+                    bbsRadioCommandFromInput();
+                    return true;
+                });
+        LinearLayout.LayoutParams cmdLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        cmdLp.rightMargin = dp(8);
+        cmdRow.addView(bbsRadioCommandInput, cmdLp);
+        Button send = chip("Send", true);
+        send.setOnClickListener(
+                v -> bbsRadioCommandFromInput());
+        cmdRow.addView(send);
+        page.addView(cmdRow);
+    }
+
+    /** Own TX identity for BBS via radio ("" = unknown). */
+    private String bbsRadioIdentity() {
+        if (connectionMode == 1) {
+            return radioStatus != null
+                    && radioStatus.identityKnown
+                    ? Jl1Protocol.normalizeIdentity(
+                            radioStatus.identity)
+                    : "";
+        }
+        return Jl1Protocol.normalizeIdentity(callsign);
+    }
+
+    private void refreshBbsRadioIdentity() {
+        if (bbsRadioIdentityView == null) return;
+        String identity = bbsRadioIdentity();
+        String mode = connectionMode == 1
+                ? "Monkey Talkie (Bluetooth)"
+                : "Audio (phone mic/speaker)";
+        bbsRadioIdentityView.setText("Your TX identity: "
+                + (identity.isEmpty()
+                        ? (connectionMode == 1
+                                ? "unknown — connect the "
+                                        + "Monkey Talkie"
+                                : "not set — Settings → "
+                                        + "Callsign")
+                        : identity)
+                + " · " + mode
+                + (connectionMode == 0 && encEnabled
+                        ? "\n⚠ ENC is ON — BBS via radio "
+                                + "needs ENC off (public "
+                                + "room)"
+                        : ""));
+    }
+
+    /**
+     * Why BBS via radio cannot start now, or "" when it
+     * can. Every refusal is shown where the user tapped.
+     */
+    private String bbsRadioBlockReason() {
+        if (connectionMode == 0 && encEnabled) {
+            return "⚠ ENC is ON. BBS via radio is the public "
+                    + "room and needs ENC off: Settings → "
+                    + "Encryption → off, then connect.";
+        }
+        if (connectionMode == 1) {
+            if (!bt.isReady()) {
+                return "Monkey Talkie not connected — "
+                        + "connect it (Settings) or switch to "
+                        + "Audio mode.";
+            }
+            if (!ferrite.hasJl1Bbs()) {
+                return "BBS via radio needs a Monkey Talkie "
+                        + "firmware update (JL1 BBS frames), "
+                        + "or use Audio mode (Settings → "
+                        + "Connection).";
+            }
+            if (radioStatus != null && radioStatus.encKnown
+                    && radioStatus.encOn) {
+                return "⚠ ENC is ON in the radio. BBS via "
+                        + "radio needs ENC off (radio MENU "
+                        + "0 4 7 8, or Settings → "
+                        + "Encryption).";
+            }
+        }
+        if (bbsRadioIdentity().isEmpty()) {
+            return connectionMode == 1
+                    ? "Radio identity unknown yet — wait for "
+                            + "the Monkey Talkie status, or "
+                            + "update its firmware."
+                    : "Set your callsign first (Settings). "
+                            + "It must be your registered "
+                            + "callsign or DX Jungle ID.";
+        }
+        if (bbsClient == null || !bbsClient.isLoggedIn()) {
+            return "Log in first (BBS tab, internet section "
+                    + "below) — grants come from your DX "
+                    + "Jungle account.";
+        }
+        return "";
+    }
+
+    private void setBbsRadioStatus(String status) {
+        bbsRadioStatusText = status;
+        if (bbsRadioStatusView != null) {
+            bbsRadioStatusView.setText(status);
+        }
+    }
+
+    private void bbsRadioAppend(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (bbsRadioTerminal.length() > 0
+                && bbsRadioTerminal.charAt(
+                        bbsRadioTerminal.length() - 1)
+                        != '\n') {
+            bbsRadioTerminal.append('\n');
+        }
+        bbsRadioTerminal.append(text);
+        if (bbsRadioTerminal.length() > 60000) {
+            bbsRadioTerminal.delete(0,
+                    bbsRadioTerminal.length() - 50000);
+        }
+        if (bbsRadioTerminalView != null) {
+            bbsRadioTerminalView.setText(
+                    bbsRadioTerminal.toString());
+            if (bbsRadioTerminalScroll != null) {
+                bbsRadioTerminalScroll.post(
+                        () -> bbsRadioTerminalScroll
+                                .fullScroll(View.FOCUS_DOWN));
+            }
+        }
+    }
+
+    private void refreshBbsRadioUi() {
+        if (bbsRadioConnectButton != null) {
+            bbsRadioConnectButton.setText(
+                    bbsRadioSession.connected
+                            ? "Disconnect (BYE)"
+                            : "Connect via radio");
+        }
+        if (bbsRadioPromptView != null) {
+            bbsRadioPromptView.setText(bbsRadioSession.prompt
+                    + (bbsRadioSession.more
+                            ? "  (MORE = next part)" : ""));
+        }
+        refreshBbsRadioIdentity();
+    }
+
+    /** Forget the radio visit (mode/identity/logout/stop). */
+    private void resetBbsRadio(String why) {
+        synchronized (bbsRadioLock) {
+            if (bbsRadioTransport != null) {
+                bbsRadioTransport.cancel();
+            }
+            bbsRadioTransport = null;
+            bbsRadioTransportKey = "";
+            boolean wasActive = bbsRadioSession.connected
+                    || bbsRadioSession.pending();
+            bbsRadioSession.reset();
+            if (wasActive && why != null && !why.isEmpty()) {
+                ui.post(() -> {
+                    setBbsRadioStatus(why);
+                    bbsRadioAppend("— " + why + " —");
+                    refreshBbsRadioUi();
+                });
+            }
+        }
+    }
+
+    /**
+     * Transport for the current mode + TX identity, created
+     * on demand. Audio: 180-byte fragments through the TX
+     * queue (manual PTT/VOX as chat). Bluetooth: 64-byte
+     * fragments as sub-op 5 frames through the radio, which
+     * ACKs incoming 0xC itself.
+     */
+    private BbsRadio.Transport bbsRadioTransport() {
+        String identity = bbsRadioIdentity();
+        String key = connectionMode + "|" + identity;
+        synchronized (bbsRadioLock) {
+            if (bbsRadioTransport != null
+                    && key.equals(bbsRadioTransportKey)) {
+                return bbsRadioTransport;
+            }
+            final boolean btMode = connectionMode == 1;
+            BbsRadio.Transport transport =
+                    new BbsRadio.Transport(identity,
+                            btMode ? BbsRadio.MAX_FRAGMENT_BT
+                                    : BbsRadio.MAX_FRAGMENT,
+                            (frame, type, dst, msgId,
+                                    fragIndex) -> {
+                                if (btMode) {
+                                    sendBbsFrameBt(frame, type,
+                                            dst, msgId,
+                                            fragIndex);
+                                } else {
+                                    sendBbsFrameAudio(frame,
+                                            type, dst, msgId,
+                                            fragIndex);
+                                }
+                            },
+                            new BbsRadio.Transport.Events() {
+                                @Override public void onMessage(
+                                        String from, int type,
+                                        String text,
+                                        int msgId) {
+                                    ui.post(() ->
+                                            bbsRadioReceived(
+                                                    from, type,
+                                                    text));
+                                }
+                                @Override public void onDelivery(
+                                        int msgId, boolean ok) {
+                                    if (!ok) {
+                                        ui.post(() ->
+                                                setBbsRadioStatus(
+                                                        "Radio "
+                                                        + "delivery "
+                                                        + "unconfirmed "
+                                                        + "— waiting "
+                                                        + "for a reply "
+                                                        + "or timeout; "
+                                                        + "check the "
+                                                        + "BBS before "
+                                                        + "posting "
+                                                        + "again"));
+                                    }
+                                }
+                                @Override public void onProgress(
+                                        int msgId, int fragIndex,
+                                        int fragCount,
+                                        int attempt,
+                                        int maxAttempts) {
+                                    ui.post(() ->
+                                            setBbsRadioStatus(
+                                                    "Sending via "
+                                                    + "radio… part "
+                                                    + (fragIndex + 1)
+                                                    + "/"
+                                                    + fragCount
+                                                    + " · attempt "
+                                                    + attempt
+                                                    + "/"
+                                                    + maxAttempts
+                                                    + " · "
+                                                    + txHintBbs()));
+                                }
+                            });
+            transport.setAckInbound(!btMode);
+            bbsRadioTransport = transport;
+            bbsRadioTransportKey = key;
+            return transport;
+        }
+    }
+
+    private String txHintBbs() {
+        return connectionMode == 1
+                ? "radio keys itself"
+                : txHint();
+    }
+
+    /** Audio TX: same queue/dialog as chat frames. */
+    private void sendBbsFrameAudio(byte[] frame, int type,
+                                   String dst, int msgId,
+                                   int fragIndex) {
+        TxItem item = new TxItem();
+        item.samples = Jl1Modem.modulate(frame, speed);
+        item.type = type;
+        item.dst = dst;
+        item.msgId = msgId;
+        item.onPlayed = () -> {
+            synchronized (bbsRadioLock) {
+                if (bbsRadioTransport != null) {
+                    bbsRadioTransport.noteTransmitted(msgId,
+                            fragIndex);
+                }
+            }
+        };
+        item.onCancelled = () -> {
+            synchronized (bbsRadioLock) {
+                if (bbsRadioTransport != null) {
+                    bbsRadioTransport.noteSendFailed(msgId,
+                            fragIndex);
+                }
+            }
+            setBbsRadioStatus("TX cancelled — BBS part will "
+                    + "be retried; Disconnect stops the visit");
+        };
+        ui.post(() -> {
+            txQueue.add(item);
+            pumpTxQueue();
+        });
+    }
+
+    /** Bluetooth TX: raw BBS frame through the radio. */
+    private void sendBbsFrameBt(byte[] frame, int type,
+                                String dst, int msgId,
+                                int fragIndex) {
+        Jl1Protocol.Frame decoded =
+                Jl1Protocol.decodeFrame(frame);
+        if (decoded == null) return;
+        ferrite.jl1BbsFrame(type, dst, msgId,
+                decoded.fragIndex, decoded.fragCount,
+                decoded.flags, decoded.payload,
+                (status, text) -> ui.post(() -> {
+                    synchronized (bbsRadioLock) {
+                        if (bbsRadioTransport == null) return;
+                        if (status
+                                == FerriteLink.STATUS_OK) {
+                            bbsRadioTransport
+                                    .noteTransmitted(msgId,
+                                            fragIndex);
+                        } else {
+                            bbsRadioTransport
+                                    .noteSendFailed(msgId,
+                                            fragIndex);
+                            setBbsRadioStatus("Radio refused "
+                                    + "BBS frame: " + text
+                                    + " — retrying");
+                        }
+                    }
+                }));
+    }
+
+    private void bbsRadioCommandFromInput() {
+        if (bbsRadioCommandInput == null) return;
+        String command =
+                bbsRadioCommandInput.getText().toString();
+        bbsRadioCommandInput.setText("");
+        bbsRadioCommand(command);
+    }
+
+    /** Typed/quick command -> operation (MORE/BYE mapped). */
+    private void bbsRadioCommand(String raw) {
+        String command = BbsRadio.cleanCommand(raw);
+        if (command.isEmpty()) return;
+        String operation =
+                BbsRadio.operationForCommand(command);
+        bbsRadioRequest(operation,
+                "command".equals(operation) ? command : "");
+    }
+
+    private void bbsRadioListGateways() {
+        String block = bbsRadioBlockReason();
+        // Listing only needs the login; ENC/mode do not
+        // block looking, so only the login part counts.
+        if (bbsClient == null || !bbsClient.isLoggedIn()) {
+            setBbsRadioStatus(block);
+            toast("Log in to the BBS first");
+            return;
+        }
+        if (bbsRadioBusy) return;
+        bbsRadioBusy = true;
+        setBbsRadioStatus("Fetching active gateways…");
+        BbsClient client = bbsClient;
+        new Thread(() -> {
+            try {
+                java.util.List<BbsClient.Gateway> gateways =
+                        client.radioGateways();
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    if (gateways.isEmpty()) {
+                        setBbsRadioStatus("No active gateway "
+                                + "right now — the home "
+                                + "station must switch its "
+                                + "Studio gateway on");
+                        bbsRadioAppend("— no active BBS "
+                                + "gateway —");
+                    } else {
+                        StringBuilder sb = new StringBuilder(
+                                "Active gateways:");
+                        for (BbsClient.Gateway g : gateways) {
+                            sb.append("\n  login@")
+                                    .append(g.identity);
+                            if (!g.username.isEmpty()) {
+                                sb.append(" (")
+                                        .append(g.username)
+                                        .append(")");
+                            }
+                        }
+                        bbsRadioAppend(sb.toString());
+                        setBbsRadioStatus(gateways.size()
+                                + " active gateway(s) — tap "
+                                + "Connect via radio");
+                    }
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    setBbsRadioStatus(e.getMessage());
+                    bbsRadioAppend("⚠ " + e.getMessage());
+                });
+            }
+        }, "bbs-radio-gateways").start();
+    }
+
+    /**
+     * One radio operation: grant over HTTPS, request JSON
+     * over JL1, response verified over HTTPS before it is
+     * shown. One pending operation at a time.
+     */
+    private void bbsRadioRequest(String operation,
+                                 String command) {
+        if (bbsRadioBusy || bbsRadioSession.pending()) {
+            setBbsRadioStatus("BBS via radio is busy — "
+                    + "waiting for the radio reply");
+            toast("BBS via radio is busy");
+            return;
+        }
+        String block = bbsRadioBlockReason();
+        if (!block.isEmpty()) {
+            setBbsRadioStatus(block);
+            bbsRadioAppend("⚠ " + block);
+            toast("BBS via radio: see status");
+            return;
+        }
+        final String gatewayInput;
+        if ("connect".equals(operation)) {
+            String typed = bbsRadioGatewayInput == null
+                    ? prefs.getString("bbsRadioGateway", "")
+                    : bbsRadioGatewayInput.getText()
+                            .toString();
+            gatewayInput = BbsRadio.parseGatewayInput(typed);
+            if (gatewayInput.isEmpty()) {
+                setBbsRadioStatus("Enter the gateway ID, "
+                        + "e.g. login@19XX01");
+                return;
+            }
+            if (gatewayInput.equals(bbsRadioIdentity())) {
+                setBbsRadioStatus("Gateway and your TX "
+                        + "identity must differ — use a "
+                        + "different radio ID at each station");
+                return;
+            }
+            prefs.edit()
+                    .putString("bbsRadioGateway", typed.trim())
+                    .apply();
+        } else {
+            if (!bbsRadioSession.connected) {
+                setBbsRadioStatus("Not connected via radio "
+                        + "— tap Connect via radio first");
+                toast("Connect via radio first");
+                return;
+            }
+            if ("more".equals(operation)
+                    && !bbsRadioSession.more) {
+                setBbsRadioStatus("No more output — LIST, "
+                        + "READ <id> or POST");
+                return;
+            }
+            gatewayInput = bbsRadioSession.gateway;
+        }
+        final String cleaned = BbsRadio.cleanCommand(command);
+        try {
+            if (cleaned.getBytes("UTF-8").length
+                    > BbsRadio.MAX_COMMAND_BYTES) {
+                setBbsRadioStatus("Command too long (max "
+                        + BbsRadio.MAX_COMMAND_BYTES
+                        + " bytes)");
+                return;
+            }
+        } catch (java.io.UnsupportedEncodingException e) {
+            return;
+        }
+        if (connectionMode == 0) startRx();
+        final String identity = bbsRadioIdentity();
+        final String link = "connect".equals(operation)
+                ? "" : bbsRadioSession.link;
+        bbsRadioBusy = true;
+        setBbsRadioStatus("Fetching one-use grant…");
+        BbsClient client = bbsClient;
+        new Thread(() -> {
+            try {
+                // Refresh CSRF + see who is actually on.
+                client.radioGateways();
+                BbsClient.Grant grant = client.radioGrant(
+                        identity, gatewayInput, operation,
+                        link, cleaned);
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    bbsRadioSendGranted(grant, operation,
+                            cleaned);
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    setBbsRadioStatus(e.getMessage());
+                    bbsRadioAppend("⚠ " + e.getMessage());
+                    if (e.kind
+                            == BbsClient.Kind.SESSION_EXPIRED) {
+                        bbsHandleError(e);
+                    }
+                });
+            }
+        }, "bbs-radio-grant").start();
+    }
+
+    /** Grant in hand: send the request JSON over JL1. */
+    private void bbsRadioSendGranted(BbsClient.Grant grant,
+                                     String operation,
+                                     String command) {
+        String link = "connect".equals(operation)
+                ? "" : bbsRadioSession.link;
+        String json = BbsRadio.buildRequestJson(grant.request,
+                grant.token, operation, command, link);
+        // The token lives only in this JSON on the radio;
+        // it is never printed, logged or stored.
+        bbsRadioSession.gateway = grant.gateway;
+        bbsRadioSession.beginPending(grant.request, operation,
+                System.currentTimeMillis());
+        bbsRadioAppend("> " + ("connect".equals(operation)
+                ? "CONNECT " + grant.gateway
+                : "more".equals(operation) ? "MORE"
+                : "close".equals(operation) ? "BYE"
+                : command));
+        try {
+            synchronized (bbsRadioLock) {
+                bbsRadioTransport().send(grant.gateway, json,
+                        BbsRadio.TYPE_REQUEST);
+            }
+        } catch (RuntimeException e) {
+            bbsRadioSession.clearPending();
+            setBbsRadioStatus("Could not send via radio: "
+                    + e.getMessage());
+            bbsRadioAppend("⚠ " + e.getMessage());
+            return;
+        }
+        setBbsRadioStatus("Waiting for radio reply from "
+                + grant.gateway + "… (" + txHintBbs() + ")");
+        refreshBbsRadioUi();
+    }
+
+    /** Complete 0xC message: verify receipt, then show. */
+    private void bbsRadioReceived(String from, int type,
+                                  String wire) {
+        if (type != BbsRadio.TYPE_RESPONSE) return;
+        BbsRadio.Response response =
+                BbsRadio.parseResponse(wire);
+        if (response == null
+                || !bbsRadioSession.accepts(from, response)) {
+            // Not ours / not the pending request: ignore,
+            // never show unverified BBS text.
+            return;
+        }
+        setBbsRadioStatus("Radio reply received — verifying "
+                + "receipt…");
+        bbsRadioVerify(wire, response, 0);
+    }
+
+    private void bbsRadioVerify(String wire,
+                                BbsRadio.Response response,
+                                int attempt) {
+        BbsClient client = bbsClient;
+        if (client == null) return;
+        bbsRadioBusy = true;
+        new Thread(() -> {
+            try {
+                boolean verified = client.radioVerify(
+                        response.request, wire);
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    if (!bbsRadioSession.pending()) return;
+                    if (!verified) {
+                        setBbsRadioStatus("⚠ Unverified BBS "
+                                + "response ignored — "
+                                + "waiting for timeout, then "
+                                + "reconnect");
+                        bbsRadioAppend("⚠ unverified radio "
+                                + "response ignored");
+                        return;
+                    }
+                    bbsRadioSession.applyVerified(response);
+                    bbsRadioAppend(response.text);
+                    setBbsRadioStatus(response.error
+                            ? response.text
+                            : response.closed
+                                    ? "Disconnected from "
+                                            + "BBS via radio"
+                                    : "Connected via radio to "
+                                            + bbsRadioSession
+                                                    .gateway
+                                            + (response.more
+                                                    ? " · MORE "
+                                                            + "for "
+                                                            + "next "
+                                                            + "part"
+                                                    : ""));
+                    refreshBbsRadioUi();
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsRadioBusy = false;
+                    if (attempt < 2
+                            && bbsRadioSession.pending()) {
+                        setBbsRadioStatus("Receipt check "
+                                + "failed (" + e.getMessage()
+                                + ") — retrying…");
+                        ui.postDelayed(() -> bbsRadioVerify(
+                                wire, response, attempt + 1),
+                                5000);
+                    } else {
+                        setBbsRadioStatus("Receipt check "
+                                + "failed: " + e.getMessage()
+                                + " — reply not shown");
+                    }
+                });
+            }
+        }, "bbs-radio-verify").start();
+    }
+
+    /** Retry timers + operation deadline (1 s tick). */
+    private void bbsRadioTick() {
+        synchronized (bbsRadioLock) {
+            if (bbsRadioTransport != null) {
+                bbsRadioTransport.tick();
+            }
+        }
+        if (bbsRadioSession.pendingTimedOut(
+                System.currentTimeMillis())) {
+            String op = bbsRadioSession.pendingOperation();
+            resetBbsRadio("");
+            setBbsRadioStatus("No verified radio reply — "
+                    + "result uncertain. Check the BBS "
+                    + "(LIST) before posting again, then "
+                    + "reconnect.");
+            bbsRadioAppend("⚠ timeout during " + op
+                    + " — check the BBS before posting "
+                    + "again");
+            refreshBbsRadioUi();
+        }
+    }
+
+    private EditText bbsField(String value, String hint) {
+        EditText input = new EditText(this);
+        input.setText(value);
+        input.setHint(hint);
+        input.setHintTextColor(MUTED);
+        input.setTextColor(TEXT);
+        input.setBackground(rounded(TILE, dp(10), LINE));
+        input.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        lp.bottomMargin = dp(4);
+        input.setLayoutParams(lp);
+        return input;
+    }
+
+    private void setBbsStatus(String status) {
+        bbsStatusText = status;
+        if (bbsStatusView != null) bbsStatusView.setText(status);
+    }
+
+    /** Append to the bounded terminal scrollback (UI thread). */
+    private void bbsAppend(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (bbsTerminal.length() > 0
+                && bbsTerminal.charAt(bbsTerminal.length() - 1)
+                        != '\n') {
+            bbsTerminal.append('\n');
+        }
+        bbsTerminal.append(text);
+        if (bbsTerminal.length() > 60000) {
+            bbsTerminal.delete(0, bbsTerminal.length() - 50000);
+        }
+        if (bbsTerminalView != null) {
+            bbsTerminalView.setText(bbsTerminal.toString());
+            if (bbsTerminalScroll != null) {
+                bbsTerminalScroll.post(() -> bbsTerminalScroll
+                        .fullScroll(View.FOCUS_DOWN));
+            }
+        }
+    }
+
+    private void bbsShowResult(BbsClient.Result result) {
+        if (result.clear) {
+            bbsTerminal.setLength(0);
+            if (bbsTerminalView != null) {
+                bbsTerminalView.setText("");
+            }
+        }
+        bbsAppend(result.text);
+        bbsPrompt = result.prompt;
+        if (bbsPromptView != null) {
+            bbsPromptView.setText(bbsPrompt);
+        }
+        if (result.disconnected) {
+            stopBbsHeartbeat();
+            setBbsStatus("Disconnected from the BBS (Q/BYE). "
+                    + "Login to reconnect.");
+            if (bbsLoginButton != null) {
+                bbsLoginButton.setText("Login");
+            }
+        }
+    }
+
+    private void bbsLogin(String server, String user,
+                          String password, boolean remember) {
+        if (bbsBusy) {
+            toast("BBS is busy — one moment");
+            return;
+        }
+        String normalized = BbsClient.normalizeBaseUrl(server);
+        if (normalized == null) {
+            setBbsStatus("That server address does not look "
+                    + "right. Use https://dxjungle.nl or your "
+                    + "home server address.");
+            return;
+        }
+        if (user.trim().isEmpty() || password.isEmpty()) {
+            setBbsStatus("Enter your DX Jungle username and "
+                    + "password.");
+            return;
+        }
+        if (BbsClient.isCleartext(normalized)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Plain HTTP server")
+                    .setMessage("This server uses http://, so "
+                            + "your password is sent "
+                            + "unencrypted"
+                            + (BbsClient.isLocalHost(normalized)
+                                    ? " over your local network."
+                                    : " over the internet — "
+                                            + "anyone on the path "
+                                            + "can read it!")
+                            + "\n\nOnly continue for your own "
+                            + "home server. Use https:// "
+                            + "whenever the server offers it.")
+                    .setPositiveButton("Login anyway",
+                            (d, w) -> bbsLoginNow(normalized, user,
+                                    password, remember))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        bbsLoginNow(normalized, user, password, remember);
+    }
+
+    private void bbsLoginNow(String normalized, String user,
+                             String password, boolean remember) {
+        bbsBusy = true;
+        setBbsStatus("Logging in to " + normalized + " …");
+        new Thread(() -> {
+            try {
+                BbsClient client = new BbsClient(normalized);
+                client.login(user, password);
+                BbsClient.Result started = client.start();
+                ui.post(() -> {
+                    bbsBusy = false;
+                    bbsClient = client;
+                    prefs.edit()
+                            .putString("bbsServer", normalized)
+                            .putString("bbsUser", user.trim())
+                            .putBoolean("bbsRemember", remember)
+                            .apply();
+                    if (remember) {
+                        if (!bbsSecrets.remember(password)) {
+                            toast("Could not store the password "
+                                    + "encrypted — not "
+                                    + "remembered");
+                        }
+                    } else {
+                        bbsSecrets.clear();
+                    }
+                    setBbsStatus("Connected to JungleBBS at "
+                            + normalized + " as " + user.trim());
+                    if (bbsLoginButton != null) {
+                        bbsLoginButton.setText("Reconnect");
+                    }
+                    bbsAppend("— connected to " + normalized
+                            + " —");
+                    bbsShowResult(started);
+                    startBbsHeartbeat();
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsBusy = false;
+                    setBbsStatus(e.getMessage());
+                    bbsAppend("⚠ " + e.getMessage());
+                });
+            }
+        }, "bbs-login").start();
+    }
+
+    private void bbsLogout(EditText passInput,
+                           CheckBox rememberBox) {
+        stopBbsHeartbeat();
+        resetBbsRadio("Logged out — BBS via radio "
+                + "disconnected");
+        BbsClient client = bbsClient;
+        bbsClient = null;
+        bbsPrompt = "";
+        if (bbsPromptView != null) bbsPromptView.setText("");
+        // Credentials clear on logout: remembered password,
+        // the field, and the in-memory cookie/session.
+        bbsSecrets.clear();
+        prefs.edit().putBoolean("bbsRemember", false).apply();
+        if (passInput != null) passInput.setText("");
+        if (rememberBox != null) rememberBox.setChecked(false);
+        if (bbsLoginButton != null) {
+            bbsLoginButton.setText("Login");
+        }
+        setBbsStatus("Logged out");
+        bbsAppend("— logged out —");
+        if (client != null && client.hasSession()) {
+            new Thread(() -> {
+                try {
+                    client.command("Q");
+                } catch (BbsClient.BbsException ignored) {
+                    // Logging out locally regardless.
+                }
+                client.clear();
+            }, "bbs-logout").start();
+        } else if (client != null) {
+            client.clear();
+        }
+    }
+
+    private void bbsSendCommandFromInput() {
+        if (bbsCommandInput == null) return;
+        String command = bbsCommandInput.getText().toString();
+        bbsCommandInput.setText("");
+        bbsSendCommand(command);
+    }
+
+    private void bbsSendCommand(String command) {
+        if (bbsClient == null || !bbsClient.hasSession()) {
+            setBbsStatus("Not connected — log in first.");
+            toast("Log in to the BBS first");
+            return;
+        }
+        if (bbsBusy) {
+            toast("BBS is busy — one moment");
+            return;
+        }
+        bbsBusy = true;
+        bbsAppend("> " + command);
+        BbsClient client = bbsClient;
+        new Thread(() -> {
+            try {
+                BbsClient.Result result = client.command(command);
+                ui.post(() -> {
+                    bbsBusy = false;
+                    bbsShowResult(result);
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsBusy = false;
+                    bbsHandleError(e);
+                });
+            }
+        }, "bbs-command").start();
+    }
+
+    private void bbsSignalReporter() {
+        if (bbsClient == null || !bbsClient.isLoggedIn()) {
+            setBbsStatus("Log in first — the Signal Reporter "
+                    + "uses your DX Jungle login.");
+            toast("Log in to the BBS first");
+            return;
+        }
+        if (bbsBusy) {
+            toast("BBS is busy — one moment");
+            return;
+        }
+        bbsBusy = true;
+        setBbsStatus("Fetching Signal Reporter spots …");
+        BbsClient client = bbsClient;
+        new Thread(() -> {
+            try {
+                java.util.List<String> lines =
+                        client.signalReporter();
+                ui.post(() -> {
+                    bbsBusy = false;
+                    setBbsStatus("Connected to JungleBBS at "
+                            + client.baseUrl());
+                    bbsAppend("📡 Signal Reporter");
+                    for (String line : lines) bbsAppend(line);
+                });
+            } catch (BbsClient.BbsException e) {
+                ui.post(() -> {
+                    bbsBusy = false;
+                    bbsHandleError(e);
+                });
+            }
+        }, "bbs-reporter").start();
+    }
+
+    /** Session expiry gets a re-login prompt, rest a status. */
+    private void bbsHandleError(BbsClient.BbsException e) {
+        setBbsStatus(e.getMessage());
+        bbsAppend("⚠ " + e.getMessage());
+        if (e.kind == BbsClient.Kind.SESSION_EXPIRED) {
+            stopBbsHeartbeat();
+            if (bbsLoginButton != null) {
+                bbsLoginButton.setText("Login");
+            }
+            if (currentTab == TAB_BBS) {
+                new AlertDialog.Builder(this)
+                        .setTitle("BBS session expired")
+                        .setMessage(e.getMessage())
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        }
+    }
+
+    /**
+     * Presence heartbeat every 30 s while a BBS session is
+     * active and the app is in the foreground (server drops
+     * presence after 2 min). Skipped while a command runs.
+     */
+    private void startBbsHeartbeat() {
+        stopBbsHeartbeat();
+        bbsHeartbeatRunnable = new Runnable() {
+            @Override public void run() {
+                if (bbsClient == null
+                        || !bbsClient.hasSession()) {
+                    return;
+                }
+                if (activityResumed && !bbsBusy) {
+                    BbsClient client = bbsClient;
+                    new Thread(() -> {
+                        try {
+                            BbsClient.Result r =
+                                    client.heartbeat();
+                            if (r.disconnected) {
+                                ui.post(() -> bbsShowResult(r));
+                            }
+                        } catch (BbsClient.BbsException e) {
+                            ui.post(() -> bbsHandleError(e));
+                        }
+                    }, "bbs-heartbeat").start();
+                }
+                ui.postDelayed(this, BbsClient.HEARTBEAT_MS);
+            }
+        };
+        ui.postDelayed(bbsHeartbeatRunnable,
+                BbsClient.HEARTBEAT_MS);
+    }
+
+    private void stopBbsHeartbeat() {
+        if (bbsHeartbeatRunnable != null) {
+            ui.removeCallbacks(bbsHeartbeatRunnable);
+            bbsHeartbeatRunnable = null;
+        }
+    }
+
     private View buildSettingsTab() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout page = page();
@@ -2967,6 +5340,8 @@ public class MainActivity extends Activity {
                     // queued audio TX (VOX/manual is Audio-only).
                     if (beacon != null) beacon.stop();
                     stopTxQueue();
+                    resetBbsRadio("Connection mode changed — "
+                            + "BBS via radio disconnected");
                     applyScopeVisibility();
                     if (index == 1) {
                         rxIntended = false;
@@ -2987,9 +5362,11 @@ public class MainActivity extends Activity {
                         startRx();
                     }
                     configurePsk();
-                    showTab(3);
+                    showTab(TAB_SETTINGS);
                 }));
         if (connectionMode == 1) page.addView(buildMonkeyPanel());
+
+        buildEncryptionSection(page);
 
         // ACK attempt budget (v0.2.16): visible in both modes
         // so the behaviour is explainable everywhere; the app
@@ -3013,7 +5390,7 @@ public class MainActivity extends Activity {
                 }
                 setStatus("ACK attempts: max " + ackAttempts
                         + " (Audio; radio retries over Bluetooth)");
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             ackRow.addView(b);
         }
@@ -3053,7 +5430,7 @@ public class MainActivity extends Activity {
                 speed = index;
                 prefs.edit().putInt("speed", speed).apply();
                 setStatus("Listening (acoustic) · " + SPEED_NAMES[speed]);
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             speedRow.addView(b);
         }
@@ -3069,7 +5446,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putInt("txLevel", txLevel).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar s) { }
-            @Override public void onStopTrackingTouch(SeekBar s) { showTab(3); }
+            @Override public void onStopTrackingTouch(SeekBar s) { showTab(TAB_SETTINGS); }
         });
         page.addView(level);
 
@@ -3083,7 +5460,7 @@ public class MainActivity extends Activity {
                 setStatus(mode == PttSettings.Mode.VOX
                         ? "VOX on — the radio will transmit automatically"
                         : "Manual PTT — hold PTT and tap Transmit");
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             pttRow.addView(b);
         }
@@ -3133,7 +5510,7 @@ public class MainActivity extends Activity {
         rxToggle.setOnClickListener(v -> {
             if (rxOn || rxIntended) stopRxByUser();
             else startRx();
-            showTab(3);
+            showTab(TAB_SETTINGS);
         });
         page.addView(rxToggle);
 
@@ -3154,7 +5531,7 @@ public class MainActivity extends Activity {
             rxSound = !rxSound;
             prefs.edit().putBoolean("rxSound", rxSound).apply();
             if (rxSound) { lastRxSoundAt = 0; playRxSound(); }
-            showTab(3);
+            showTab(TAB_SETTINGS);
         });
         page.addView(soundToggle);
 
@@ -3179,7 +5556,7 @@ public class MainActivity extends Activity {
             pskEnabled = !pskEnabled;
             prefs.edit().putBoolean("pskEnabled", pskEnabled).apply();
             configurePsk();
-            showTab(3);
+            showTab(TAB_SETTINGS);
         });
         page.addView(pskToggle);
         page.addView(text("Preferred band", 13, MUTED));
@@ -3236,7 +5613,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.17 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.24 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -3282,7 +5659,7 @@ public class MainActivity extends Activity {
                 ferrite.setResumeLogSeq(-1);
                 btStatusText = "Not connected — scan below and tap "
                         + "your Monkey Talkie";
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             panel.addView(forget);
         }
@@ -3291,14 +5668,14 @@ public class MainActivity extends Activity {
         scan.setOnClickListener(v -> {
             if (bt.isScanning()) bt.stopScan();
             else { btDevices.clear(); refreshBtDevices(); bt.startScan(); }
-            showTab(3);
+            showTab(TAB_SETTINGS);
         });
         btRow.addView(scan);
         if (bt.isConnected()) {
             Button disc = chip("Disconnect", false);
             disc.setOnClickListener(v -> {
                 disconnectMonkey();
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             btRow.addView(disc);
         }
@@ -3489,7 +5866,7 @@ public class MainActivity extends Activity {
                     rxOn = false;
                     startRx();
                 }
-                showTab(3);
+                showTab(TAB_SETTINGS);
             });
             (i < 2 ? sourceRow1 : sourceRow2).addView(b);
         }
@@ -3653,7 +6030,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.17\n"
+                + "App: v0.2.24\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -3754,6 +6131,12 @@ public class MainActivity extends Activity {
     }
 
     private void scheduleReconnect() {
+        // One pending reconnect only: duplicate disconnect
+        // callbacks (GATT status 8 + watchdog + HELLO failure)
+        // must not advance the ladder repeatedly or postpone
+        // the reconnect each time — that fed the 2026-12-25
+        // reconnect storm after the radio reset.
+        if (reconnectRunnable != null) return;
         long delay = reconnectBackoff.nextDelayMs();
         btStatusText = "Connection lost — reconnecting to "
                 + (btName.isEmpty() ? "Monkey Talkie" : btName)
@@ -3762,8 +6145,8 @@ public class MainActivity extends Activity {
         setStatus(btStatusText);
         btConsole(btStatusText);
         BtForegroundService.updateStatus(this, btStatusText);
-        cancelReconnect();
         reconnectRunnable = () -> {
+            reconnectRunnable = null;
             if (btManualDisconnect || connectionMode != 1) return;
             btStatusText = "Reconnecting to "
                     + (btName.isEmpty() ? "Monkey Talkie" : btName) + "…";
@@ -3827,7 +6210,7 @@ public class MainActivity extends Activity {
                 // every reconnect (lockout). The PIN is set at start
                 // and when the user saves it in Settings.
                 ferrite.onTransportReady();
-                if (currentTab == 3) showTab(3);
+                if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
             });
         }
         @Override public void onBytes(byte[] data) {
@@ -3835,6 +6218,11 @@ public class MainActivity extends Activity {
         }
         @Override public void onDisconnected() {
             ui.post(() -> {
+                // Stable session? Only then may the ladder
+                // reset; a ready-then-drop cycle (radio
+                // resetting) keeps climbing it.
+                reconnectBackoff.noteDisconnected(
+                        System.currentTimeMillis());
                 ferrite.onTransportDown();
                 // Link down: the beacon stops, it does not queue
                 // sends for a radio that is not there.
@@ -3854,7 +6242,7 @@ public class MainActivity extends Activity {
                     BtForegroundService.stop(MainActivity.this);
                 }
                 if (btStatusView != null) btStatusView.setText(btStatusText);
-                if (currentTab == 3 && connectionMode == 1) showTab(3);
+                if (currentTab == TAB_SETTINGS && connectionMode == 1) showTab(TAB_SETTINGS);
             });
         }
     };
@@ -3968,6 +6356,12 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setTextSize(13);
         b.setAllCaps(false);
+        // One line at natural width: in the scrollable
+        // conversation bar a chip must never wrap or squeeze
+        // to fit the screen — the bar scrolls instead.
+        b.setSingleLine(true);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
         b.setTextColor(selected ? PRIMARY_TEXT : TEXT);
         b.setBackground(selected ? rounded(GREEN, dp(18))
                 : rounded(SECONDARY, dp(18), SECONDARY_BORDER));

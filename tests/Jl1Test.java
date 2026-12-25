@@ -1,6 +1,7 @@
 // JL1 Java port tests. No JUnit, no Android: plain main runner.
 //
 //   javac -d /tmp/jl1test \
+//     app/src/main/java/nl/dxjungle/jl1/Jl1Crypto.java \
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Modem.java \
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
 //     app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
@@ -26,6 +27,9 @@
 //     app/src/main/java/nl/dxjungle/jl1/PrefsSanity.java \
 //     app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
 //     app/src/main/java/nl/dxjungle/jl1/MessageHistory.java \
+//     app/src/main/java/nl/dxjungle/jl1/QuickTemplates.java \
+//     app/src/main/java/nl/dxjungle/jl1/BbsClient.java \
+//     app/src/main/java/nl/dxjungle/jl1/BbsRadio.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -59,6 +63,9 @@ import nl.dxjungle.jl1.AckRetry;
 import nl.dxjungle.jl1.AudioWatchdog;
 import nl.dxjungle.jl1.PrefsSanity;
 import nl.dxjungle.jl1.MessageHistory;
+import nl.dxjungle.jl1.QuickTemplates;
+import nl.dxjungle.jl1.BbsClient;
+import nl.dxjungle.jl1.BbsRadio;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -68,6 +75,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 
+import nl.dxjungle.jl1.Jl1Crypto;
 import nl.dxjungle.jl1.Jl1Modem;
 import nl.dxjungle.jl1.Jl1Protocol;
 
@@ -292,6 +300,7 @@ public class Jl1Test {
         final List<String> heard = new ArrayList<String>();
         final List<String> cqs = new ArrayList<String>();
         final List<String> hellos = new ArrayList<String>();
+        final List<String> encEvents = new ArrayList<String>();
 
         @Override
         public void onChat(String from, String dst, boolean broadcast,
@@ -304,6 +313,26 @@ public class Jl1Test {
             chat.msgId = msgId;
             chat.snrDb = snrDb;
             chats.add(chat);
+        }
+
+        @Override
+        public void onChatEx(String from, String dst,
+                             boolean broadcast, String text,
+                             int msgId, Double snrDb,
+                             boolean encrypted, boolean decrypted,
+                             String prefix) {
+            encEvents.add("chat|" + encrypted + "|" + decrypted
+                    + "|" + prefix + "|" + text);
+            onChat(from, dst, broadcast, text, msgId, snrDb);
+        }
+
+        @Override
+        public void onCqEx(String from, String text, Double snrDb,
+                           boolean encrypted, boolean decrypted,
+                           String prefix) {
+            encEvents.add("cq|" + encrypted + "|" + decrypted
+                    + "|" + prefix + "|" + text);
+            onCq(from, text, snrDb);
         }
 
         @Override
@@ -1699,18 +1728,65 @@ public class Jl1Test {
 
     // ------------------------------------------------------------ BT writes
 
-    /** Fake scheduler: records delays, runs tasks when told to. */
+    /**
+     * Virtual-time scheduler + clock: tasks run in due order,
+     * time only moves when the test moves it. This is what lets
+     * the pacing elapsed-time guard be tested deterministically
+     * (early/late scheduler fires, background throttling).
+     */
     private static final class FakeScheduler
-            implements GattWriteQueue.Scheduler {
+            implements GattWriteQueue.Scheduler,
+                    GattWriteQueue.Clock {
         final java.util.List<Long> delays = new java.util.ArrayList<>();
-        final java.util.List<Runnable> tasks = new java.util.ArrayList<>();
+        final java.util.List<Object[]> tasks = new java.util.ArrayList<>();
+        long now;
         @Override public void after(long ms, Runnable r) {
             delays.add(ms);
-            tasks.add(r);
+            tasks.add(new Object[]{now + ms, r});
+        }
+        @Override public long nowMs() { return now; }
+        private Object[] earliest() {
+            Object[] best = null;
+            for (Object[] t : tasks) {
+                if (best == null || (Long) t[0] < (Long) best[0]) {
+                    best = t;
+                }
+            }
+            return best;
         }
         void runNext() {
-            if (!tasks.isEmpty()) tasks.remove(0).run();
+            Object[] t = earliest();
+            if (t == null) return;
+            tasks.remove(t);
+            now = Math.max(now, (Long) t[0]);
+            ((Runnable) t[1]).run();
         }
+        /** Fire the earliest task without time passing (early fire). */
+        void runEarliestEarly() {
+            Object[] t = earliest();
+            if (t == null) return;
+            tasks.remove(t);
+            ((Runnable) t[1]).run();
+        }
+        void advance(long ms) {
+            long until = now + ms;
+            while (true) {
+                Object[] t = earliest();
+                if (t == null || (Long) t[0] > until) break;
+                tasks.remove(t);
+                now = Math.max(now, (Long) t[0]);
+                ((Runnable) t[1]).run();
+            }
+            now = until;
+        }
+        /** Most recently scheduled task, fired at current time. */
+        void runLatestEarly() {
+            if (tasks.isEmpty()) return;
+            Object[] t = tasks.remove(tasks.size() - 1);
+            ((Runnable) t[1]).run();
+        }
+        /** Time passes with no task running (background freeze). */
+        void jump(long ms) { now += ms; }
         void runAll() {
             while (!tasks.isEmpty()) runNext();
         }
@@ -1734,30 +1810,32 @@ public class Jl1Test {
         FakeScheduler sched = new FakeScheduler();
         GattWriteQueue q = new GattWriteQueue(
                 chunk -> { sent.add(chunk); return true; },
-                sched, logs::add);
+                sched, sched, logs::add);
         check("gatt default chunk 20 (MTU 23)", q.chunkSize() == 20, "");
         q.setMtu(512);
         check("gatt chunk capped at module 20 despite MTU 512",
                 q.chunkSize() == 20, "");
         q.setMtu(23);
-        // 45 bytes -> 20+20+5, strictly one outstanding.
+        // 45 bytes is a multi-chunk (long) frame — the size that
+        // garbled in the field 2026-12-25 (~28-33 chars of text):
+        // conservative profile 16+16+13, strictly one outstanding.
         q.enqueue(new byte[45]);
         check("gatt one write outstanding", sent.size() == 1
-                && sent.get(0).length == 20, "sent=" + sent.size());
+                && sent.get(0).length == 16, "sent=" + sent.size());
         // Enqueueing during the pacing gap must not bypass it.
         q.onWriteComplete(true);
         q.enqueue(new byte[10]);
         check("gatt pacing gap cannot be bypassed", sent.size() == 1,
                 "sent=" + sent.size());
-        check("gatt pace is 60 ms", sched.delays.contains(60L),
-                sched.delays.toString());
+        check("gatt long-frame pace is 110 ms",
+                sched.delays.contains(110L), sched.delays.toString());
         sched.runNext();
         check("gatt second chunk after gap", sent.size() == 2
-                && sent.get(1).length == 20, "sent=" + sent.size());
+                && sent.get(1).length == 16, "sent=" + sent.size());
         q.onWriteComplete(true);
         sched.runNext();
-        check("gatt third chunk is the 5-byte tail", sent.size() == 3
-                && sent.get(2).length == 5, "sent=" + sent.size());
+        check("gatt third chunk is the 13-byte tail", sent.size() == 3
+                && sent.get(2).length == 13, "sent=" + sent.size());
         q.onWriteComplete(true);
         sched.runNext();
         check("gatt queued frame follows in FIFO order",
@@ -1785,7 +1863,7 @@ public class Jl1Test {
             if (refusals[0] > 0) { refusals[0]--; return false; }
             sent.add(chunk);
             return true;
-        }, sched2, logs::add);
+        }, sched2, sched2, logs::add);
         q2.enqueue(new byte[6]);
         check("gatt refused write schedules retry",
                 sent.isEmpty() && sched2.tasks.size() == 1
@@ -1803,7 +1881,7 @@ public class Jl1Test {
         FakeScheduler sched3 = new FakeScheduler();
         GattWriteQueue q3 = new GattWriteQueue(
                 chunk -> { sent.add(chunk); return true; },
-                sched3, logs::add);
+                sched3, sched3, logs::add);
         q3.enqueue(new byte[]{1, 2, 3});
         q3.onWriteComplete(false);
         check("gatt failed chunk held for retry",
@@ -1821,7 +1899,7 @@ public class Jl1Test {
         FakeScheduler sched4 = new FakeScheduler();
         GattWriteQueue q4 = new GattWriteQueue(
                 chunk -> { sent.add(chunk); return true; },
-                sched4, logs::add);
+                sched4, sched4, logs::add);
         q4.enqueue(new byte[4]);
         for (int i = 0; i < GattWriteQueue.MAX_ATTEMPTS; i++) {
             q4.onWriteComplete(false);
@@ -1831,6 +1909,694 @@ public class Jl1Test {
                 q4.pendingChunks() == 0
                         && logs.toString().contains("dropped"),
                 logs.toString());
+    }
+
+    // ------------------------------------------ BT robustness 2026-12-25
+
+    /**
+     * Scripted radio for the robustness tests: virtual clock and
+     * timers, every request recorded (with its slow-profile flag),
+     * the responder decides the answer frame (null = silence).
+     * Session setup (HELLO/LOG_READ/SUBSCRIBE/status) answers
+     * normally by default; JL1 sends are held for the test to
+     * answer, garble or refuse.
+     */
+    private static final class BtHarness {
+        interface Responder {
+            /** Answer payload for req, or null for silence. */
+            byte[] answer(FerriteLink.Frame req);
+            /** True: answer bad-frame (0x80 seq 0) instead. */
+            default boolean badFrame(FerriteLink.Frame req) {
+                return false;
+            }
+        }
+
+        final java.util.List<FerriteLink.Frame> requests =
+                new java.util.ArrayList<>();
+        final java.util.List<Boolean> slowFlags =
+                new java.util.ArrayList<>();
+        final java.util.List<String> console =
+                new java.util.ArrayList<>();
+        final java.util.List<int[]> queueEvents =
+                new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers =
+                new java.util.ArrayList<>();
+        final boolean[] ready = {false};
+        long now;
+        int nextMsgId = 100;
+        Responder responder;
+        FerriteClient client;
+
+        BtHarness() {
+            responder = req -> {
+                switch (req.type) {
+                    case FerriteLink.HELLO:
+                        return new byte[]{0, 1, (byte) 240, 1, 6,
+                                '0', '.', '9', '.', '1', '8', 1,
+                                FerriteLink.CAP_JL1};
+                    case FerriteLink.LOG_READ:
+                        return new byte[]{0, 10, 0, 0, 0, 3, 0, 0};
+                    case FerriteLink.SUBSCRIBE:
+                        return new byte[]{0, FerriteLink.SUB_LOG, 1};
+                    case FerriteLink.JL1:
+                        if ((req.payload[0] & 0xFF)
+                                == FerriteLink.JL1_STATUS) {
+                            return new byte[]{0, 1, 0, 0, 0, 0,
+                                    0, 0, 0};
+                        }
+                        return null; // sends held by the test
+                    default:
+                        return new byte[]{0};
+                }
+            };
+            FerriteClient.Transport transport =
+                    new FerriteClient.Transport() {
+                @Override public void send(byte[] bytes) {
+                    onFrame(bytes, false);
+                }
+                @Override public void sendSlow(byte[] bytes) {
+                    onFrame(bytes, true);
+                }
+                private void onFrame(byte[] bytes, boolean slow) {
+                    FerriteLink.Parser parser =
+                            new FerriteLink.Parser();
+                    for (FerriteLink.Frame req : parser.feed(bytes)) {
+                        requests.add(req);
+                        slowFlags.add(slow);
+                        if (responder.badFrame(req)) {
+                            client.feed(FerriteLink.buildFrame(
+                                    FerriteLink.ANSWER, 0,
+                                    new byte[]{FerriteLink
+                                            .STATUS_BAD_FRAME}));
+                            continue;
+                        }
+                        byte[] payload = responder.answer(req);
+                        if (payload != null) {
+                            client.feed(FerriteLink.buildFrame(
+                                    req.type | FerriteLink.ANSWER,
+                                    req.seq, payload));
+                        }
+                    }
+                }
+            };
+            FerriteClient.Listener listener =
+                    new FerriteClient.Listener() {
+                @Override public void onConsole(String line) {
+                    console.add(line);
+                }
+                @Override public void onStatus(String s) { }
+                @Override public void onReady(FerriteLink.Hello h) {
+                    ready[0] = true;
+                }
+                @Override public void onAuthNeeded() { }
+                @Override public void onJl1Log(
+                        FerriteLink.LogRecord r,
+                        FerriteLink.Jl1Log j, boolean live) { }
+                @Override public void onOtherLog(
+                        FerriteLink.LogRecord r) { }
+                @Override public void onSendQueue(int waiting,
+                                                  int inFlight) {
+                    queueEvents.add(new int[]{waiting, inFlight});
+                }
+            };
+            client = new FerriteClient(transport,
+                    (ms, r) -> timers.add(new Object[]{now + ms, r}),
+                    () -> now, listener);
+        }
+
+        void connect() {
+            client.onTransportReady();
+        }
+
+        /** Advance virtual time, firing due timers in order. */
+        void advance(long ms) {
+            long until = now + ms;
+            while (true) {
+                Object[] best = null;
+                for (Object[] t : timers) {
+                    if ((Long) t[0] <= until && (best == null
+                            || (Long) t[0] < (Long) best[0])) {
+                        best = t;
+                    }
+                }
+                if (best == null) break;
+                timers.remove(best);
+                now = Math.max(now, (Long) best[0]);
+                ((Runnable) best[1]).run();
+            }
+            now = until;
+        }
+
+        int jl1SendFrames() {
+            int n = 0;
+            for (FerriteLink.Frame r : requests) {
+                if (r.type == FerriteLink.JL1
+                        && SendRouter.isJl1SendSubOp(
+                                r.payload[0] & 0xFF)) n++;
+            }
+            return n;
+        }
+
+        FerriteLink.Frame lastJl1Send() {
+            for (int i = requests.size() - 1; i >= 0; i--) {
+                FerriteLink.Frame r = requests.get(i);
+                if (r.type == FerriteLink.JL1
+                        && SendRouter.isJl1SendSubOp(
+                                r.payload[0] & 0xFF)) return r;
+            }
+            return null;
+        }
+
+        /** Answer the held JL1 send as queued with a fresh msg id. */
+        void answerQueued(FerriteLink.Frame req) {
+            int id = nextMsgId++;
+            client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER, req.seq,
+                    new byte[]{0, (byte) id, (byte) (id >>> 8)}));
+        }
+    }
+
+    private static void btRobustnessTests() {
+        // ---- pure policy (SendRouter / GattWriteQueue / backoff)
+        check("policy bad-frame retry sends, not auth/hello/poll",
+                SendRouter.shouldRetryBadFrame(FerriteLink.JL1,
+                        FerriteLink.JL1_SEND, 0)
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_CQ, 1)
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.SUBSCRIBE, -1, 0)
+                        && !SendRouter.shouldRetryBadFrame(
+                                FerriteLink.AUTH, -1, 0)
+                        && !SendRouter.shouldRetryBadFrame(
+                                FerriteLink.HELLO, -1, 0)
+                        && !SendRouter.shouldRetryBadFrame(
+                                FerriteLink.LOG_READ, -1, 0)
+                        && !SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_SEND,
+                                SendRouter.BAD_FRAME_MAX_RETRIES));
+        check("policy retry delays grow",
+                SendRouter.badFrameRetryDelayMs(0) == 700
+                        && SendRouter.badFrameRetryDelayMs(1) == 1400
+                        && SendRouter.busyRetryDelayMs(0) == 1500
+                        && SendRouter.busyRetryDelayMs(1) == 3000
+                        && SendRouter.shouldRetryBusy(FerriteLink.JL1,
+                                FerriteLink.JL1_QUICK, 0)
+                        && !SendRouter.shouldRetryBusy(FerriteLink.JL1,
+                                FerriteLink.JL1_STATUS, 0));
+        check("policy coalesce queued always, in-flight briefly",
+                SendRouter.shouldCoalesce(true, false, 999999)
+                        && SendRouter.shouldCoalesce(false, true, 100)
+                        && !SendRouter.shouldCoalesce(false, true,
+                                SendRouter.COALESCE_MS + 1)
+                        && !SendRouter.shouldCoalesce(false, false, 0));
+        check("policy friendly errors, no raw protocol text",
+                SendRouter.friendlyBtError(
+                        FerriteLink.STATUS_BAD_FRAME, "bad-frame")
+                        .contains("Bluetooth garbled")
+                        && !SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_BAD_FRAME,
+                                "bad-frame").contains("bad-frame")
+                        && SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_BUSY, "")
+                                .contains("busy")
+                        && SendRouter.friendlyBtError(-1, "timeout")
+                                .contains("may still be queued")
+                        && SendRouter.friendlyBtError(-1,
+                                "Bluetooth disconnected")
+                                .contains("disconnected")
+                        && SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_REFUSED,
+                                "decoder off").equals("decoder off")
+                        && SendRouter.queuedMessage(2)
+                                .equals("queued (2 waiting)")
+                        && SendRouter.queueFullMessage(8)
+                                .contains("queue full"));
+        check("gatt profile by frame length",
+                GattWriteQueue.chunkSizeFor(10, false, false, 512)
+                        == 20
+                        && GattWriteQueue.paceMsFor(10, false, false,
+                                512) == 60
+                        && GattWriteQueue.chunkSizeFor(45, false,
+                                false, 512) == 16
+                        && GattWriteQueue.paceMsFor(45, false, false,
+                                512) == 110
+                        && GattWriteQueue.chunkSizeFor(45, true,
+                                false, 512) == 10
+                        && GattWriteQueue.paceMsFor(45, true, false,
+                                512) == 170
+                        && GattWriteQueue.chunkSizeFor(45, false,
+                                false, 23) == 16
+                        && GattWriteQueue.chunkSizeFor(45, true,
+                                false, 23) == 10);
+        check("backoff jitter bounded and capped",
+                ReconnectBackoff.delayForAttempt(0) == 2000
+                        && ReconnectBackoff.delayForAttempt(99)
+                                == 60000
+                        && ReconnectBackoff.jitteredDelayMs(60000, 1)
+                                == 60000
+                        && ReconnectBackoff.jitteredDelayMs(2000, 0)
+                                == 1700
+                        && ReconnectBackoff.jitteredDelayMs(2000, 1)
+                                == 2300);
+
+        // ---- gatt: frame atomicity under interleaved enqueues
+        {
+            java.util.List<byte[]> sent = new java.util.ArrayList<>();
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { sent.add(chunk); return true; },
+                    sched, sched, logs::add);
+            byte[] a = new byte[45];
+            byte[] b = new byte[30];
+            byte[] c = new byte[5];
+            Arrays.fill(a, (byte) 0xA1);
+            Arrays.fill(b, (byte) 0xB2);
+            Arrays.fill(c, (byte) 0xC3);
+            q.enqueue(a);
+            q.enqueue(b); // keepalive-style enqueue mid-frame
+            q.enqueue(c);
+            int guard = 0;
+            while (q.pendingChunks() > 0 && guard++ < 50) {
+                q.onWriteComplete(true);
+                sched.advance(500);
+            }
+            java.io.ByteArrayOutputStream all =
+                    new java.io.ByteArrayOutputStream();
+            for (byte[] chunk : sent) {
+                all.write(chunk, 0, chunk.length);
+                // No chunk may mix two frames' bytes.
+                for (byte v : chunk) {
+                    if (v != chunk[0]) {
+                        check("gatt chunk never mixes frames", false);
+                    }
+                }
+            }
+            byte[] expect = new byte[80];
+            System.arraycopy(a, 0, expect, 0, 45);
+            System.arraycopy(b, 0, expect, 45, 30);
+            System.arraycopy(c, 0, expect, 75, 5);
+            check("gatt frames atomic and FIFO",
+                    Arrays.equals(all.toByteArray(), expect),
+                    "sent chunks=" + sent.size());
+        }
+
+        // ---- gatt: elapsed-time guard (early/late scheduler)
+        {
+            java.util.List<byte[]> sent = new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { sent.add(chunk); return true; },
+                    sched, sched, line -> { });
+            q.enqueue(new byte[45]);
+            q.enqueue(new byte[30]);
+            q.onWriteComplete(true); // instant callback
+            sched.runEarliestEarly(); // pace timer fires early
+            check("gatt early scheduler cannot burst",
+                    sent.size() == 1, "sent=" + sent.size());
+            sched.advance(109);
+            check("gatt chunk held until interval elapses",
+                    sent.size() == 1, "sent=" + sent.size());
+            sched.advance(1);
+            check("gatt chunk goes at interval", sent.size() == 2,
+                    "sent=" + sent.size());
+            // Late scheduler (background freeze): the pace task
+            // runs 10 s late; exactly one chunk goes out and the
+            // next interval starts from that late send, so there
+            // is no catch-up burst of the queued frame.
+            q.onWriteComplete(true);
+            sched.jump(10000);
+            sched.runLatestEarly(); // the overdue pace task
+            check("gatt late scheduler sends one chunk",
+                    sent.size() == 3, "sent=" + sent.size());
+            q.onWriteComplete(true); // tail done, next frame head
+            sched.runLatestEarly(); // its pace task, fired early
+            check("gatt no catch-up burst after freeze",
+                    sent.size() == 3, "sent=" + sent.size());
+            sched.advance(110);
+            check("gatt next frame after full interval",
+                    sent.size() == 4, "sent=" + sent.size());
+        }
+
+        // ---- gatt: write watchdog + stale callback eating
+        {
+            java.util.List<byte[]> sent = new java.util.ArrayList<>();
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { sent.add(chunk); return true; },
+                    sched, sched, logs::add);
+            q.enqueue(new byte[30]); // 16+14
+            sched.advance(GattWriteQueue.WRITE_TIMEOUT_MS);
+            check("gatt watchdog retries wedged chunk",
+                    logs.toString().contains("callback missing"),
+                    logs.toString());
+            sched.advance(200); // retry delay
+            check("gatt wedged chunk resent", sent.size() == 2
+                    && sent.get(1).length == 16,
+                    "sent=" + sent.size());
+            q.onWriteComplete(true); // stale callback of attempt 1
+            sched.advance(200);
+            check("gatt stale callback cannot retire retry",
+                    sent.size() == 2 && q.pendingChunks() == 2,
+                    "sent=" + sent.size()
+                            + " pending=" + q.pendingChunks());
+            q.onWriteComplete(true); // real callback
+            check("gatt real callback advances frame",
+                    sent.size() == 3 && sent.get(2).length == 14,
+                    "sent=" + sent.size());
+        }
+
+        // ---- gatt: hopeless chunk drops whole frame + resync
+        {
+            java.util.List<byte[]> sent = new java.util.ArrayList<>();
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { sent.add(chunk); return true; },
+                    sched, sched, logs::add);
+            byte[] a = new byte[45];
+            Arrays.fill(a, (byte) 0xA1);
+            byte[] b = {9, 9, 9, 9, 9};
+            q.enqueue(a);
+            q.enqueue(b);
+            q.onWriteComplete(true); // first 16 of A out
+            sched.advance(110); // second chunk of A out
+            for (int i = 0; i < GattWriteQueue.MAX_ATTEMPTS; i++) {
+                q.onWriteComplete(false);
+                sched.advance(300);
+            }
+            q.onWriteComplete(true); // resync delimiter done
+            sched.advance(200); // B goes out
+            // A dropped whole: resync delimiter, then B intact;
+            // A's 13-byte tail never went out.
+            boolean sawResync = false;
+            boolean sawTail = false;
+            boolean bAfterResync = false;
+            for (byte[] chunk : sent) {
+                if (chunk.length == 1 && chunk[0] == 0) {
+                    sawResync = true;
+                } else if (sawResync && Arrays.equals(chunk, b)) {
+                    bAfterResync = true;
+                }
+                if (chunk.length == 13) sawTail = true;
+            }
+            q.onWriteComplete(true);
+            sched.runAll();
+            check("gatt dropped frame resyncs before next frame",
+                    sawResync && bAfterResync && !sawTail
+                            && logs.toString().contains(
+                                    "whole frame dropped"),
+                    logs.toString());
+        }
+
+        // ---- gatt: bounded queue + slow profile
+        {
+            java.util.List<byte[]> sent = new java.util.ArrayList<>();
+            java.util.List<String> logs = new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { sent.add(chunk); return true; },
+                    sched, sched, logs::add);
+            q.setPaused(true);
+            boolean allIn = true;
+            for (int i = 0; i < GattWriteQueue.MAX_QUEUED_FRAMES;
+                    i++) {
+                allIn &= q.enqueue(new byte[10]);
+            }
+            check("gatt queue bounded with refusal",
+                    allIn && !q.enqueue(new byte[10])
+                            && q.pendingFrames()
+                                    == GattWriteQueue.MAX_QUEUED_FRAMES
+                            && logs.toString().contains("queue full"),
+                    logs.toString());
+            q.clear();
+            q.enqueueSlow(new byte[45]);
+            check("gatt slow profile chunks 10 B",
+                    sent.size() == 1 && sent.get(0).length == 10,
+                    "sent=" + sent.size());
+            q.onWriteComplete(true);
+            check("gatt slow profile pace 170 ms",
+                    sched.delays.contains(170L),
+                    sched.delays.toString());
+        }
+
+        // ---- ferrite: bad-frame JL1 send auto-retries slower
+        {
+            BtHarness h = new BtHarness();
+            final int[] badFramesLeft = {1};
+            BtHarness.Responder base = h.responder;
+            h.responder = new BtHarness.Responder() {
+                @Override public byte[] answer(
+                        FerriteLink.Frame req) {
+                    return base.answer(req);
+                }
+                @Override public boolean badFrame(
+                        FerriteLink.Frame req) {
+                    if (req.type == FerriteLink.JL1
+                            && SendRouter.isJl1SendSubOp(
+                                    req.payload[0] & 0xFF)
+                            && badFramesLeft[0] > 0) {
+                        badFramesLeft[0]--;
+                        return true;
+                    }
+                    return false;
+                }
+            };
+            h.connect();
+            check("bt harness ready", h.ready[0], h.console.toString());
+            int[] st = {-99};
+            String[] tx = {""};
+            String text = "hello jungle this is a longer message";
+            h.client.jl1Send("19XX01", text, (status, out) -> {
+                st[0] = status; tx[0] = out;
+            });
+            check("bt bad-frame send not refused yet",
+                    st[0] == -99 && h.jl1SendFrames() == 1
+                            && h.console.toString().contains(
+                                    "retrying slower"),
+                    h.console.toString());
+            byte[] firstPayload = h.lastJl1Send().payload.clone();
+            int firstSeq = h.lastJl1Send().seq;
+            h.advance(700); // grace period, then slow resend
+            check("bt bad-frame retry resent whole frame slow",
+                    h.jl1SendFrames() == 2
+                            && Arrays.equals(
+                                    h.lastJl1Send().payload,
+                                    firstPayload)
+                            && h.lastJl1Send().seq != firstSeq
+                            && h.slowFlags.get(
+                                    h.slowFlags.size() - 1),
+                    "frames=" + h.jl1SendFrames());
+            h.answerQueued(h.lastJl1Send());
+            check("bt bad-frame retry queued, ack id kept",
+                    st[0] == 0 && tx[0].contains("queued")
+                            && tx[0].contains("msg id 100"),
+                    tx[0]);
+        }
+
+        // ---- ferrite: real answer in grace period cancels retry
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Cq("CQ CQ CQ de test", (status, out) -> {
+                st[0] = status; tx[0] = out;
+            });
+            FerriteLink.Frame sent = h.lastJl1Send();
+            // Stray bad-frame (earlier garbled frame), then the
+            // real answer: nothing may be resent.
+            h.client.feed(FerriteLink.buildFrame(
+                    FerriteLink.ANSWER, 0,
+                    new byte[]{FerriteLink.STATUS_BAD_FRAME}));
+            h.answerQueued(sent);
+            h.advance(5000);
+            check("bt grace answer cancels bad-frame retry",
+                    st[0] == 0 && h.jl1SendFrames() == 1,
+                    "frames=" + h.jl1SendFrames() + " tx=" + tx[0]);
+        }
+
+        // ---- ferrite: bad-frame exhausted -> friendly refusal
+        {
+            BtHarness h = new BtHarness();
+            BtHarness.Responder base = h.responder;
+            h.responder = new BtHarness.Responder() {
+                @Override public byte[] answer(
+                        FerriteLink.Frame req) {
+                    return base.answer(req);
+                }
+                @Override public boolean badFrame(
+                        FerriteLink.Frame req) {
+                    return req.type == FerriteLink.JL1
+                            && SendRouter.isJl1SendSubOp(
+                                    req.payload[0] & 0xFF);
+                }
+            };
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Send("19XX01",
+                    "a longer message that keeps garbling",
+                    (status, out) -> { st[0] = status; tx[0] = out; });
+            h.advance(700);
+            h.advance(1400);
+            check("bt bad-frame retries bounded, friendly bubble",
+                    h.jl1SendFrames() == 3 && st[0] == -1
+                            && tx[0].contains("Bluetooth garbled")
+                            && !tx[0].contains("bad-frame")
+                            && !tx[0].contains("radio refused"),
+                    "frames=" + h.jl1SendFrames() + " tx=" + tx[0]);
+        }
+
+        // ---- ferrite: radio busy retries, timeout does not
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Quick(16, (status, out) -> {
+                st[0] = status; tx[0] = out;
+            });
+            FerriteLink.Frame sent = h.lastJl1Send();
+            h.client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER, sent.seq,
+                    new byte[]{(byte) FerriteLink.STATUS_BUSY}));
+            check("bt busy not refused yet", st[0] == -99
+                    && h.console.toString().contains("Radio busy"),
+                    h.console.toString());
+            h.advance(1500);
+            check("bt busy resent after delay",
+                    h.jl1SendFrames() == 2,
+                    "frames=" + h.jl1SendFrames());
+            h.answerQueued(h.lastJl1Send());
+            check("bt busy retry queued", st[0] == 0, tx[0]);
+
+            // Timeout: may already be queued on the radio, so
+            // no auto-resend and the text says so.
+            h.advance(400); // send pacing
+            st[0] = -99;
+            h.client.jl1Cq("CQ timeout test", (status, out) -> {
+                st[0] = status; tx[0] = out;
+            });
+            int framesBefore = h.jl1SendFrames();
+            h.advance(8000);
+            check("bt timeout not auto-retried, honest text",
+                    st[0] == -1
+                            && h.jl1SendFrames() == framesBefore
+                            && tx[0].contains(
+                                    "may still be queued"),
+                    tx[0]);
+        }
+
+        // ---- ferrite: send queue bound/coalesce/pacing/order
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            java.util.List<String> results =
+                    new java.util.ArrayList<>();
+            FerriteClient.CommandCallback cb = (status, out) ->
+                    results.add(status + ":" + out);
+            h.client.jl1Send("19XX01", "first", cb);
+            h.client.jl1Send("19XX01", "second", cb);
+            h.client.jl1Send("19XX01", "second", cb); // dup queued
+            h.client.jl1Send("19XX01", "first", cb); // dup in flight
+            check("bt duplicate taps coalesce",
+                    h.client.queuedSendCount() == 1
+                            && h.client.inFlightSendCount() == 1
+                            && h.jl1SendFrames() == 1
+                            && h.console.toString().contains(
+                                    "duplicate tap merged"),
+                    h.console.toString());
+            for (int i = 0; i < SendRouter.MAX_QUEUED_SENDS - 1;
+                    i++) {
+                h.client.jl1Cq("queued " + i, cb);
+            }
+            check("bt send queue reports queued (n)",
+                    h.client.queuedSendCount()
+                            == SendRouter.MAX_QUEUED_SENDS
+                            && h.console.toString().contains(
+                                    "queued (")
+                            && !h.queueEvents.isEmpty(),
+                    h.console.toString());
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Cq("one too many", (status, out) -> {
+                st[0] = status; tx[0] = out;
+            });
+            check("bt send queue full friendly refusal",
+                    st[0] == -1 && tx[0].contains("queue full"),
+                    tx[0]);
+            // Answer the in-flight send: pacing holds the next
+            // send, then FIFO order (second, with both merged
+            // callbacks answered by the same result).
+            h.answerQueued(h.lastJl1Send());
+            check("bt pacing holds next send",
+                    h.jl1SendFrames() == 1,
+                    "frames=" + h.jl1SendFrames());
+            h.advance(SendRouter.SEND_PACE_MS);
+            FerriteLink.Frame second = h.lastJl1Send();
+            check("bt queued send goes next in order",
+                    h.jl1SendFrames() == 2
+                            && new String(second.payload,
+                                    java.nio.charset
+                                            .StandardCharsets.UTF_8)
+                                    .contains("second"),
+                    "frames=" + h.jl1SendFrames());
+            h.answerQueued(second);
+            check("bt coalesced callbacks both answered",
+                    results.size() == 4, results.toString());
+            // Disconnect fails every queued bubble, none hang.
+            int before = results.size();
+            h.client.onTransportDown();
+            check("bt disconnect fails queued sends friendly",
+                    results.size() > before
+                            && results.toString().contains(
+                                    "disconnected")
+                            && h.client.queuedSendCount() == 0,
+                    results.toString());
+        }
+
+        // ---- ferrite: renew jumps queued sends, poll yields
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            h.advance(100);
+            FerriteClient.CommandCallback cb = (status, out) -> { };
+            h.client.jl1Send("19XX01", "in flight", cb);
+            h.client.jl1Send("19XX01", "waiting", cb);
+            FerriteLink.Frame inFlight = h.lastJl1Send();
+            h.advance(7900); // renew due at 8000, timeout at 8100
+            int requestsBefore = h.requests.size();
+            h.answerQueued(inFlight);
+            // Next frame out must be the SUBSCRIBE renew, not the
+            // waiting send (subscription would lapse otherwise).
+            FerriteLink.Frame next = h.requests.get(requestsBefore);
+            check("bt renew jumps ahead of queued send",
+                    next.type == FerriteLink.SUBSCRIBE,
+                    "next type=0x"
+                            + Integer.toHexString(next.type));
+        }
+
+        // ---- ferrite: still connecting is not "update firmware"
+        {
+            BtHarness h = new BtHarness();
+            BtHarness.Responder base = h.responder;
+            h.responder = req -> req.type == FerriteLink.HELLO
+                    ? null : base.answer(req);
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Send("19XX01", "too soon",
+                    (status, out) -> { st[0] = status; tx[0] = out; });
+            check("bt send while connecting says so",
+                    st[0] == -1
+                            && tx[0].contains("still connecting")
+                            && !tx[0].contains("Update"),
+                    tx[0]);
+        }
     }
 
     private static void ferriteBadFrameRetryTests() {
@@ -1891,17 +2657,19 @@ public class Jl1Test {
         client.onTransportReady();
         check("bad-frame HELLO retry scheduled, not timeout",
                 hellos[0] == 1 && timers.stream().anyMatch(
-                        t -> (Long) t[0] == 400L),
+                        t -> (Long) t[0] == 1000L),
                 "hellos=" + hellos[0] + " console=" + console);
         check("bad-frame console is clear",
                 console.toString().contains("bad-frame")
                         && console.toString().contains("retrying HELLO"),
                 console.toString());
-        // Fire the 400 ms retry timers (not the 8 s timeouts).
+        // Fire the retry-backoff timers (1 s, then 2.5 s), not
+        // the 5 s HELLO timeouts.
         for (int round = 0; round < 4 && hellos[0] < 3; round++) {
             java.util.List<Object[]> due = new java.util.ArrayList<>();
             for (Object[] t : timers) {
-                if ((Long) t[0] == 400L) due.add(t);
+                if ((Long) t[0] == 1000L
+                        || (Long) t[0] == 2500L) due.add(t);
             }
             timers.removeAll(due);
             for (Object[] t : due) ((Runnable) t[1]).run();
@@ -1915,13 +2683,13 @@ public class Jl1Test {
         java.util.List<Object[]> all = new java.util.ArrayList<>(timers);
         timers.clear();
         for (Object[] t : all) {
-            if ((Long) t[0] == 8000L) ((Runnable) t[1]).run();
+            if ((Long) t[0] == 5000L) ((Runnable) t[1]).run();
         }
         check("bad-frame stale timeouts harmless",
                 !console.toString().contains("(timeout)"),
                 console.toString());
 
-        // Bounded: bad-frame forever gives up after 4 attempts with
+        // Bounded: bad-frame forever gives up after 3 attempts with
         // a clear console line instead of retrying endlessly.
         final java.util.List<String> console2 = new java.util.ArrayList<>();
         final java.util.List<Object[]> timers2 = new java.util.ArrayList<>();
@@ -1959,13 +2727,14 @@ public class Jl1Test {
         for (int round = 0; round < 8; round++) {
             java.util.List<Object[]> due = new java.util.ArrayList<>();
             for (Object[] t : timers2) {
-                if ((Long) t[0] == 400L) due.add(t);
+                if ((Long) t[0] == 1000L
+                        || (Long) t[0] == 2500L) due.add(t);
             }
             if (due.isEmpty()) break;
             timers2.removeAll(due);
             for (Object[] t : due) ((Runnable) t[1]).run();
         }
-        check("bad-frame HELLO retries bounded at 4", hellos2[0] == 4
+        check("bad-frame HELLO retries bounded at 3", hellos2[0] == 3
                 && console2.toString().contains("keeps answering"),
                 "hellos=" + hellos2[0] + " console=" + console2);
     }
@@ -1999,6 +2768,10 @@ public class Jl1Test {
             java.util.List<String> console, boolean[] ready,
             java.util.List<FerriteLink.Jl1Log> heard) {
         FerriteClient[] box = new FerriteClient[1];
+        // Virtual clock: short timers (send pacing, MORE paging)
+        // advance it and run, modelling time between user taps;
+        // long timers (renew/poll/timeout) stay held.
+        final long[] clockNow = {0};
         FerriteClient client = new FerriteClient(
                 bytes -> {
                     FerriteLink.Parser parser = new FerriteLink.Parser();
@@ -2062,7 +2835,10 @@ public class Jl1Test {
                                 payload));
                     }
                 },
-                (ms, r) -> { },
+                (ms, r) -> {
+                    if (ms <= 1000) { clockNow[0] += ms; r.run(); }
+                },
+                () -> clockNow[0],
                 quietListener(console, ready, heard));
         box[0] = client;
         return client;
@@ -2327,31 +3103,36 @@ public class Jl1Test {
                 quietListener(console, ready, null));
         box[0] = client;
         client.onTransportReady();
-        for (int round = 0; round < 4 && !ready[0]; round++) {
+        for (int round = 0; round < 8 && !ready[0]; round++) {
             java.util.List<Object[]> due = new java.util.ArrayList<>();
             for (Object[] t : timers) {
-                if ((Long) t[0] == 8000L) due.add(t);
+                long ms = (Long) t[0];
+                if (ms == FerriteClient.HELLO_TIMEOUT_MS
+                        || ms == 1000L || ms == 2500L) due.add(t);
             }
+            if (due.isEmpty()) break;
             timers.removeAll(due);
             for (Object[] t : due) ((Runnable) t[1]).run();
         }
         check("hello timeout retried then ready", hellos[0] == 3
                 && ready[0] && subscribes[0] == 1
                 && console.toString().contains(
-                        "no answer to HELLO (timeout) — retrying HELLO "
-                                + "(attempt 2/4)"),
+                        "no answer to HELLO (timeout) — retrying "
+                                + "(attempt 2)"),
                 "hellos=" + hellos[0] + " subs=" + subscribes[0]
                         + " console=" + console);
         // Stale timeouts of the silent attempts must not kill it.
         java.util.List<Object[]> all = new java.util.ArrayList<>(timers);
         timers.clear();
         for (Object[] t : all) {
-            if ((Long) t[0] == 8000L) ((Runnable) t[1]).run();
+            if ((Long) t[0] == FerriteClient.HELLO_TIMEOUT_MS) {
+                ((Runnable) t[1]).run();
+            }
         }
         check("hello timeout stale timers harmless", ready[0]
                 && hellos[0] == 3, console.toString());
 
-        // Bounded: silence forever gives up after 4 attempts.
+        // Bounded: silence forever gives up after 3 attempts.
         final java.util.List<String> console2 = new java.util.ArrayList<>();
         final java.util.List<Object[]> timers2 = new java.util.ArrayList<>();
         final int[] hellos2 = {0};
@@ -2369,16 +3150,18 @@ public class Jl1Test {
         for (int round = 0; round < 8; round++) {
             java.util.List<Object[]> due = new java.util.ArrayList<>();
             for (Object[] t : timers2) {
-                if ((Long) t[0] == 8000L) due.add(t);
+                long ms = (Long) t[0];
+                if (ms == FerriteClient.HELLO_TIMEOUT_MS
+                        || ms == 1000L || ms == 2500L) due.add(t);
             }
             if (due.isEmpty()) break;
             timers2.removeAll(due);
             for (Object[] t : due) ((Runnable) t[1]).run();
         }
-        check("hello timeout retries bounded at 4", hellos2[0] == 4
+        check("hello timeout retries bounded at 3", hellos2[0] == 3
                 && !ready2[0]
                 && console2.toString().contains(
-                        "after 4 HELLO attempts"),
+                        "after 3 HELLO attempts"),
                 "hellos=" + hellos2[0] + " console=" + console2);
     }
 
@@ -3853,6 +4636,1805 @@ public class Jl1Test {
         return h.serialize();
     }
 
+    // -------------------------------------------------- Quick Send
+    // Editable templates (2026-12-25): stock defaults exact,
+    // validation, persisted encoding, stock-vs-edited send kind.
+    private static void quickTemplatesTests() {
+        String[] stock = {
+                "CQ CQ CQ", "QRV VOICE", "QRV JL1", "QSL", "ROGER",
+                "PSE REPEAT", "STANDBY", "CALL ME", "QSY VOICE",
+                "SIGNAL TEST", "REPORT PSE", "ALL OK", "NEED HELP",
+                "QRT", "73", "BEER TIME"};
+        check("quick templates: 16 stock defaults exact",
+                QuickTemplates.COUNT == 16
+                        && Arrays.equals(stock,
+                                QuickTemplates.defaults()));
+        String[] copy = QuickTemplates.defaults();
+        copy[0] = "MUTATED";
+        check("quick templates: defaults() is a copy",
+                "CQ CQ CQ".equals(QuickTemplates.DEFAULTS[0]));
+
+        check("quick templates: normalize trims/collapses",
+                "QRV VOICE".equals(QuickTemplates.normalize(
+                        "  QRV \n\t VOICE  "))
+                        && "".equals(QuickTemplates.normalize(null)));
+        check("quick templates: validation empty/too long/ok",
+                QuickTemplates.validate("   ")
+                        == QuickTemplates.Validation.EMPTY
+                        && QuickTemplates.validate(null)
+                                == QuickTemplates.Validation.EMPTY
+                        && QuickTemplates.validate(
+                                repeat("X",
+                                        QuickTemplates.MAX_CHARS + 1))
+                                == QuickTemplates.Validation.TOO_LONG
+                        && QuickTemplates.validate(
+                                repeat("X",
+                                        QuickTemplates.MAX_CHARS))
+                                == QuickTemplates.Validation.OK
+                        && QuickTemplates.validate("BEER TIME")
+                                == QuickTemplates.Validation.OK);
+        check("quick templates: long warning threshold",
+                !QuickTemplates.isLong(
+                        repeat("X", QuickTemplates.WARN_CHARS))
+                        && QuickTemplates.isLong(repeat("X",
+                                QuickTemplates.WARN_CHARS + 1))
+                        && QuickTemplates.MAX_CHARS
+                                < 64); // room for callsign/grid
+
+        String[] edited = QuickTemplates.withSlot(
+                QuickTemplates.defaults(), 15, "  KOFFIE   PSE ");
+        check("quick templates: edit one slot, rest stock",
+                "KOFFIE PSE".equals(edited[15])
+                        && QuickTemplates.isStock(edited, 14)
+                        && !QuickTemplates.isStock(edited, 15)
+                        && QuickTemplates.anyEdited(edited)
+                        && !QuickTemplates.anyEdited(
+                                QuickTemplates.defaults()));
+        check("quick templates: send kind stock vs edited",
+                QuickTemplates.sendKind(edited, 14)
+                        == QuickTemplates.SendKind.STOCK_INDEX
+                        && QuickTemplates.sendKind(edited, 15)
+                                == QuickTemplates.SendKind.PLAIN_TEXT);
+        check("quick templates: re-typed default is stock again",
+                QuickTemplates.isStock(QuickTemplates.withSlot(
+                        edited, 15, " BEER   TIME "), 15));
+        check("quick templates: reset single slot",
+                Arrays.equals(stock, QuickTemplates.resetSlot(
+                        edited, 15)));
+        check("quick templates: invalid edit falls back to default",
+                "BEER TIME".equals(QuickTemplates.withSlot(
+                        edited, 15, "   ")[15])
+                        && "BEER TIME".equals(QuickTemplates
+                                .withSlot(edited, 15,
+                                        repeat("X", 99))[15]));
+        check("quick templates: out-of-range slot is safe",
+                !QuickTemplates.isStock(edited, 16)
+                        && !QuickTemplates.isStock(null, 0)
+                        && Arrays.equals(edited,
+                                QuickTemplates.withSlot(
+                                        edited, 99, "NOPE")));
+
+        String encoded = QuickTemplates.encode(edited);
+        check("quick templates: encode/decode round-trip",
+                Arrays.equals(edited,
+                        QuickTemplates.decode(encoded))
+                        && encoded.split("\n", -1).length == 16);
+        check("quick templates: decode empty/null gives defaults",
+                Arrays.equals(stock, QuickTemplates.decode(""))
+                        && Arrays.equals(stock,
+                                QuickTemplates.decode(null)));
+        String[] corrupt = QuickTemplates.decode(
+                "ONLY ONE\n\n" + repeat("Y", 99));
+        check("quick templates: corrupt slots degrade to defaults",
+                "ONLY ONE".equals(corrupt[0])
+                        && "QRV VOICE".equals(corrupt[1])
+                        && "QRV JL1".equals(corrupt[2])
+                        && "BEER TIME".equals(corrupt[15])
+                        && corrupt.length == 16);
+        check("quick templates: sanitize null/short input",
+                Arrays.equals(stock, QuickTemplates.sanitize(null))
+                        && "HI".equals(QuickTemplates.sanitize(
+                                new String[]{" HI "})[0])
+                        && "QRV VOICE".equals(QuickTemplates
+                                .sanitize(new String[]{"HI"})[1]));
+    }
+
+
+
+    // -------------------------------------------------- UTF-8 / emoji
+    // v0.2.20: emoji + accented text end to end on the app side.
+    // Radio composed budget is 64 BYTES incl. identity/location,
+    // an emoji is 4 bytes; old firmware refused non-ASCII.
+    private static boolean noLoneSurrogate(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 >= s.length()
+                        || !Character.isLowSurrogate(s.charAt(i + 1))) {
+                    return false;
+                }
+                i++;
+            } else if (Character.isLowSurrogate(c)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void utf8EmojiTests() {
+        String monkey = "\uD83D\uDC35"; // monkey face, 4 UTF-8 bytes
+        String beer = "\uD83C\uDF7A";   // beer mug, 4 UTF-8 bytes
+        String cafe = "caf\u00E9";      // e-acute, 2 UTF-8 bytes
+
+        // BT directed payload: exact UTF-8 bytes + byte lengths.
+        String text = "hoi " + monkey + " " + cafe;
+        byte[] textBytes = text.getBytes(UTF8);
+        byte[] payload = FerriteLink.jl1SendPayload("19XX01", text);
+        byte[] tail = Arrays.copyOfRange(payload,
+                payload.length - textBytes.length, payload.length);
+        check("utf8 bt directed payload exact bytes/lengths",
+                payload[0] == FerriteLink.JL1_SEND
+                        && payload[1] == 6
+                        && "19XX01".equals(new String(payload, 2, 6,
+                                UTF8))
+                        && (payload[8] & 0xff) == textBytes.length
+                        && textBytes.length == text.length() + 3
+                        && payload.length == 3 + 6 + textBytes.length
+                        && Arrays.equals(tail, textBytes));
+
+        // BT CQ/broadcast payload: same, sub-op 2.
+        String cqText = "CQ " + beer + " " + cafe;
+        byte[] cqBytes = cqText.getBytes(UTF8);
+        byte[] cq = FerriteLink.jl1CqPayload(cqText);
+        check("utf8 bt cq payload exact bytes/lengths",
+                cq[0] == FerriteLink.JL1_CQ
+                        && (cq[1] & 0xff) == cqBytes.length
+                        && cq.length == 2 + cqBytes.length
+                        && Arrays.equals(Arrays.copyOfRange(cq, 2,
+                                cq.length), cqBytes));
+
+        // Long emoji message: 40 emoji = 160 bytes still fits the
+        // BT payload; 60 emoji = 240 bytes overflows it and the
+        // refusal must come out friendly, never raw.
+        byte[] longPayload = FerriteLink.jl1SendPayload("19XX01",
+                repeat(monkey, 40));
+        check("utf8 bt long emoji payload byte length",
+                (longPayload[8] & 0xff) == 160
+                        && longPayload.length == 3 + 6 + 160);
+        String overflow = "";
+        try {
+            FerriteLink.jl1CqPayload(repeat(monkey, 60));
+        } catch (IllegalArgumentException e) {
+            overflow = e.getMessage();
+        }
+        check("utf8 bt oversize emoji payload refused + friendly",
+                overflow.contains("too long")
+                        && SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_BAD_ARG, overflow)
+                                .contains("64 bytes")
+                        && !SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_BAD_ARG, overflow)
+                                .contains("payload too long"));
+
+        // Friendly errors: old-firmware ASCII gate + too-long.
+        String oldFw = SendRouter.friendlyBtError(
+                FerriteLink.STATUS_REFUSED,
+                "jl1: text must be printable ASCII");
+        check("utf8 friendly old-firmware ascii refusal",
+                oldFw.equals("Not sent \u2014 radio firmware is "
+                        + "too old for emoji/accents; update "
+                        + "Monkey Talkie firmware, or send plain "
+                        + "text")
+                        && !oldFw.contains("ASCII")
+                        && !oldFw.contains("jl1:"));
+        String tooLong = SendRouter.friendlyBtError(
+                FerriteLink.STATUS_REFUSED, "jl1: text too long");
+        check("utf8 friendly too-long refusal mentions budget",
+                tooLong.contains("64 bytes")
+                        && tooLong.contains("emoji counts as 4")
+                        && !tooLong.contains("jl1:")
+                        && SendRouter.friendlyBtError(
+                                FerriteLink.STATUS_BAD_ARG,
+                                "text too long").equals(tooLong));
+
+        // QuickTemplates: byte-aware limit (48 bytes, not chars).
+        check("utf8 quick template byte limit",
+                QuickTemplates.validate(repeat(monkey, 12))
+                        == QuickTemplates.Validation.OK
+                        && QuickTemplates.validate(repeat(monkey, 13))
+                                == QuickTemplates.Validation.TOO_LONG
+                        && QuickTemplates.validate(
+                                repeat("\u00E9", 24))
+                                == QuickTemplates.Validation.OK
+                        && QuickTemplates.validate(
+                                repeat("\u00E9", 25))
+                                == QuickTemplates.Validation.TOO_LONG
+                        && QuickTemplates.utf8Bytes(
+                                "BEER " + beer) == 9
+                        && QuickTemplates.isLong(repeat(monkey, 11))
+                        && !QuickTemplates.isLong(repeat(monkey, 10))
+                        && QuickTemplates.validationMessage(
+                                QuickTemplates.Validation.TOO_LONG)
+                                .contains("bytes")
+                        && QuickTemplates.validationMessage(
+                                QuickTemplates.Validation.TOO_LONG)
+                                .contains("emoji counts as 4"));
+
+        // Surrogate-safe truncation: cq() 240-char cap.
+        final List<byte[]> cqFrames = new ArrayList<byte[]>();
+        Jl1Protocol.Session cqSession = new Jl1Protocol.Session(
+                "PD1XYZ", new Jl1Protocol.Session.Transmit() {
+                    @Override
+                    public void send(byte[] frame, int type,
+                                     String dst, int msgId) {
+                        cqFrames.add(frame);
+                    }
+                }, new RecordingEvents());
+        cqSession.cq(repeat("A", 239) + monkey + "tail");
+        String cqBody = new String(Jl1Protocol.decodeFrame(
+                cqFrames.get(0)).payload, UTF8);
+        cqSession.cq(repeat("A", 238) + monkey + "tail");
+        String cqBody2 = new String(Jl1Protocol.decodeFrame(
+                cqFrames.get(1)).payload, UTF8);
+        check("utf8 cq truncation surrogate-safe",
+                cqBody.equals(repeat("A", 239))
+                        && noLoneSurrogate(cqBody)
+                        && cqBody2.equals(repeat("A", 238) + monkey)
+                        && cqBody2.length() == 240
+                        && Jl1Protocol.truncateToChars(
+                                "ab" + monkey + "cd", 3).equals("ab")
+                        && Jl1Protocol.truncateToChars(
+                                "ab" + monkey + "cd", 4)
+                                .equals("ab" + monkey));
+
+        // History field cap: emoji straddling MAX_FIELD (4000).
+        MessageHistory hist = new MessageHistory();
+        hist.add(histRecord("*", "PD1XYZ", "*",
+                repeat("X", 3999) + monkey + "tail",
+                true, false, 1000));
+        hist.add(histRecord("*", "PD1XYZ", "*",
+                repeat("Y", 3998) + monkey,
+                true, false, 2000));
+        MessageHistory.Loaded histBack =
+                MessageHistory.parse(hist.serialize());
+        check("utf8 history field cap surrogate-safe",
+                histBack.history.records().get(0).text
+                        .equals(repeat("X", 3999))
+                        && noLoneSurrogate(
+                                histBack.history.records().get(0).text)
+                        && histBack.history.records().get(1).text
+                                .equals(repeat("Y", 3998) + monkey));
+
+        // Audio protocol round-trip: emoji + accents, with the
+        // emoji's 4 UTF-8 bytes split across the 180-byte
+        // fragment boundary (bytes 178..181). Byte reassembly
+        // must restore it exactly.
+        String chatText = repeat("a", 178) + monkey + " " + cafe
+                + " " + beer + " einde";
+        final List<byte[]> frames = new ArrayList<byte[]>();
+        Jl1Protocol.Session sender = new Jl1Protocol.Session(
+                "PD1XYZ", new Jl1Protocol.Session.Transmit() {
+                    @Override
+                    public void send(byte[] frame, int type,
+                                     String dst, int msgId) {
+                        frames.add(frame);
+                    }
+                }, new RecordingEvents());
+        RecordingEvents heardEvents = new RecordingEvents();
+        Jl1Protocol.Session receiver = new Jl1Protocol.Session(
+                "19XX01", new Jl1Protocol.Session.Transmit() {
+                    @Override
+                    public void send(byte[] frame, int type,
+                                     String dst, int msgId) {
+                    }
+                }, heardEvents);
+        sender.sendChat(chatText, "*");
+        byte[] firstPayload = Jl1Protocol.decodeFrame(
+                frames.get(0)).payload;
+        for (byte[] frame : frames) receiver.receive(frame, null);
+        check("utf8 protocol chat emoji+accents fragment boundary",
+                frames.size() == 2
+                        && firstPayload.length == 180
+                        && heardEvents.chats.size() == 1
+                        && heardEvents.chats.get(0).text
+                                .equals(chatText));
+
+        // Bubble display: identity/grid stripping keeps emoji.
+        check("utf8 bubble text keeps emoji",
+                MessageDisplay.cleanText(
+                        "PD1XYZ hoi " + monkey + " " + cafe
+                                + " JO22NC", "PD1XYZ", false)
+                        .equals("hoi " + monkey + " " + cafe)
+                        && MessageDisplay.cleanText(
+                                "CQ PD1XYZ " + beer + " JO22NC",
+                                "PD1XYZ", false)
+                                .equals("CQ " + beer)
+                        && MessageDisplay.cleanText(
+                                monkey + " " + beer, "PD1XYZ", false)
+                                .equals(monkey + " " + beer));
+    }
+
+    // ------------------------------------------------------------ encryption
+    // v0.2.21 JL1 payload encryption (Jl1Crypto): ChaCha20-
+    // Poly1305 + PBKDF2, flag 0x10, readable prefix, radio
+    // sub-op 4 + STATUS ENC extension. Fictional calls only.
+    private static void encryptionTests() {
+        // RFC 8439 Appendix A.5 AEAD test vector.
+        byte[] rfcKey = Jl1Crypto.fromHex(
+                "808182838485868788898a8b8c8d8e8f"
+                + "909192939495969798999a9b9c9d9e9f");
+        byte[] rfcNonce = Jl1Crypto.fromHex("070000004041424344454647");
+        byte[] rfcAad = Jl1Crypto.fromHex("50515253c0c1c2c3c4c5c6c7");
+        byte[] rfcPlain = ("Ladies and Gentlemen of the class of '99: "
+                + "If I could offer you only one tip for the future, "
+                + "sunscreen would be it.").getBytes(UTF8);
+        byte[] rfcSealed = Jl1Crypto.aeadEncrypt(
+                rfcKey, rfcNonce, rfcPlain, rfcAad);
+        check("enc RFC8439 A.5 ciphertext+tag",
+                Jl1Crypto.toHex(rfcSealed).equals(
+                        "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08"
+                        + "fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da"
+                        + "92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd"
+                        + "7f2d778b8c9803aee328091b58fab324e4fad67594558"
+                        + "5808b4831d7bc3ff4def08e4b7a9de576d26586cec64b"
+                        + "6116"
+                        + "1ae10b594f09e26a7e902ecbd0600691"),
+                Jl1Crypto.toHex(rfcSealed));
+        check("enc RFC8439 A.5 decrypt round-trip",
+                Arrays.equals(Jl1Crypto.aeadDecrypt(
+                        rfcKey, rfcNonce, rfcSealed, rfcAad), rfcPlain));
+
+        // Shared app/firmware test vector (8192 PBKDF2 rounds,
+        // firmware fix 4cb66b9d): passphrase "jungle-test-key",
+        // salt "JL1 payload encryption v1", nonce 00..0b,
+        // src PD1XYZ, dst 19XX01, msg_id 0x1234, kind 4
+        // (CHAT), prefix "PD1XYZ JO22NC ", words "héllo 🐒".
+        byte[] key = Jl1Crypto.deriveKey("jungle-test-key");
+        check("enc PBKDF2 derived key (shared vector)",
+                Jl1Crypto.toHex(key).equals(
+                        "5979f6dfb2db63c9f47a2d15c5b8dd66"
+                        + "9516990201678037c993a4138650fac5"),
+                Jl1Crypto.toHex(key));
+        byte[] nonce = new byte[12];
+        for (int i = 0; i < 12; i++) nonce[i] = (byte) i;
+        String words = "héllo \uD83D\uDC12";
+        byte[] payload = Jl1Crypto.encryptPayload(key,
+                "PD1XYZ JO22NC ", words, "PD1XYZ", "19XX01",
+                0x1234, Jl1Protocol.TYPE_CHAT, nonce);
+        int prefixLen = payload[0] & 0xff;
+        byte[] ctTag = Arrays.copyOfRange(payload,
+                1 + prefixLen + 12, payload.length);
+        check("enc shared vector ciphertext+tag",
+                Jl1Crypto.toHex(ctTag).equals(
+                        "f40f14fdf2fee69275b3c8"
+                        + "18552bfdcf1b03d07d0ab449b1807a20"),
+                Jl1Crypto.toHex(ctTag));
+        check("enc payload layout prefix+nonce readable",
+                prefixLen == 14
+                        && "PD1XYZ JO22NC ".equals(
+                                Jl1Crypto.readablePrefix(payload))
+                        && Arrays.equals(Arrays.copyOfRange(payload,
+                                1 + prefixLen, 1 + prefixLen + 12),
+                                nonce)
+                        && payload.length == 1 + 14 + 12 + 11 + 16);
+        Jl1Crypto.Opened opened = Jl1Crypto.decryptPayload(key,
+                payload, "PD1XYZ", "19XX01", 0x1234,
+                Jl1Protocol.TYPE_CHAT);
+        check("enc round-trip emoji+accents",
+                opened.decrypted && opened.words.equals(words)
+                        && opened.displayText().equals(
+                                "PD1XYZ JO22NC " + words));
+        // Wrong key / no key / tampering: placeholder, prefix kept.
+        byte[] wrongKey = Jl1Crypto.deriveKey("wrong-passphrase");
+        Jl1Crypto.Opened wrong = Jl1Crypto.decryptPayload(wrongKey,
+                payload, "PD1XYZ", "19XX01", 0x1234,
+                Jl1Protocol.TYPE_CHAT);
+        check("enc wrong key placeholder, prefix readable",
+                !wrong.decrypted
+                        && wrong.displayText().equals(
+                                Jl1Crypto.PLACEHOLDER)
+                        && wrong.prefix.equals("PD1XYZ JO22NC "));
+        check("enc no key placeholder",
+                !Jl1Crypto.decryptPayload(null, payload, "PD1XYZ",
+                        "19XX01", 0x1234, Jl1Protocol.TYPE_CHAT)
+                        .decrypted);
+        byte[] tampered = payload.clone();
+        tampered[tampered.length - 1] ^= 1;
+        check("enc tampered tag rejected",
+                !Jl1Crypto.decryptPayload(key, tampered, "PD1XYZ",
+                        "19XX01", 0x1234, Jl1Protocol.TYPE_CHAT)
+                        .decrypted);
+        check("enc AAD binds dst/msg_id/kind",
+                !Jl1Crypto.decryptPayload(key, payload, "PD1XYZ",
+                        "19XX02", 0x1234, Jl1Protocol.TYPE_CHAT)
+                        .decrypted
+                        && !Jl1Crypto.decryptPayload(key, payload,
+                                "PD1XYZ", "19XX01", 0x1235,
+                                Jl1Protocol.TYPE_CHAT).decrypted
+                        && !Jl1Crypto.decryptPayload(key, payload,
+                                "PD1XYZ", "19XX01", 0x1234,
+                                Jl1Protocol.TYPE_CQ).decrypted);
+        check("enc malformed payloads never throw",
+                !Jl1Crypto.decryptPayload(key, new byte[0],
+                        "PD1XYZ", "*", 1, 4).decrypted
+                        && !Jl1Crypto.decryptPayload(key,
+                                new byte[]{(byte) 200, 1, 2},
+                                "PD1XYZ", "*", 1, 4).decrypted
+                        && Jl1Crypto.readablePrefix(null).isEmpty());
+
+        // Length cap: payload <= 120, overhead 1+prefix+12+16.
+        check("enc max words bytes with prefix",
+                Jl1Crypto.maxWordsBytes("PD1XYZ JO22NC ") == 77
+                        && Jl1Crypto.fits("PD1XYZ JO22NC ",
+                                repeat("a", 77))
+                        && !Jl1Crypto.fits("PD1XYZ JO22NC ",
+                                repeat("a", 78))
+                        && Jl1Crypto.tooLongMessage("PD1XYZ JO22NC ",
+                                repeat("a", 78)).contains("max 77"));
+        boolean refused = false;
+        try {
+            Jl1Crypto.encryptPayload(key, "PD1XYZ JO22NC ",
+                    repeat("a", 78), "PD1XYZ", "19XX01", 7,
+                    Jl1Protocol.TYPE_CHAT);
+        } catch (IllegalArgumentException e) {
+            refused = e.getMessage().contains("nothing was sent");
+        }
+        check("enc too-long refused, never truncated", refused);
+
+        // Session: directed encrypted chat, ACK unchanged,
+        // retry reuses identical payload bytes.
+        final List<byte[]> txA = new ArrayList<byte[]>();
+        final List<byte[]> txB = new ArrayList<byte[]>();
+        RecordingEvents eventsA = new RecordingEvents();
+        RecordingEvents eventsB = new RecordingEvents();
+        Jl1Protocol.Session a = new Jl1Protocol.Session("PD1XYZ",
+                (frame, type, dst, msgId) -> txA.add(frame), eventsA);
+        Jl1Protocol.Session b = new Jl1Protocol.Session("19XX01",
+                (frame, type, dst, msgId) -> txB.add(frame), eventsB);
+        a.setEncryptionKey(key);
+        b.setEncryptionKey(key);
+        final long[] now = {1000000L};
+        a.setClock(() -> now[0]);
+        a.setAckTimeoutMs(1000);
+        int msgId = a.sendChatEncrypted("PD1XYZ JO22NC ",
+                "secret banana \uD83C\uDF4C", "19XX01");
+        Jl1Protocol.Frame wire = Jl1Protocol.decodeFrame(txA.get(0));
+        check("enc session frame flag/header/payload cap",
+                wire != null && wire.type == Jl1Protocol.TYPE_CHAT
+                        && (wire.flags
+                                & Jl1Protocol.FLAG_ENCRYPTED) != 0
+                        && (wire.flags
+                                & Jl1Protocol.FLAG_ACK_REQUESTED) != 0
+                        && "PD1XYZ".equals(wire.src)
+                        && "19XX01".equals(wire.dst)
+                        && wire.fragCount == 1
+                        && wire.payload.length
+                                <= Jl1Crypto.MAX_PAYLOAD
+                        && !new String(wire.payload, UTF8)
+                                .contains("banana"));
+        b.receive(txA.get(0), null);
+        check("enc session decrypted at peer with prefix",
+                eventsB.chats.size() == 1
+                        && eventsB.chats.get(0).text.equals(
+                                "PD1XYZ JO22NC secret banana "
+                                        + "\uD83C\uDF4C")
+                        && eventsB.encEvents.size() == 1
+                        && eventsB.encEvents.get(0).startsWith(
+                                "chat|true|true|PD1XYZ JO22NC |"));
+        check("enc directed still ACKed", txB.size() == 1
+                && Jl1Protocol.decodeFrame(txB.get(0)).type
+                        == Jl1Protocol.TYPE_ACK);
+        a.receive(txB.get(0), null);
+        check("enc delivery confirmed by ACK",
+                eventsA.deliveries.size() == 1
+                        && eventsA.deliveries.get(0).ok
+                        && eventsA.deliveries.get(0).confirmed
+                        && eventsA.deliveries.get(0).msgId == msgId);
+
+        // Retry: same payload bytes (same nonce/ciphertext).
+        txA.clear();
+        a.sendChatEncrypted("PD1XYZ JO22NC ", "retry me", "19XX01");
+        byte[] firstTry = Jl1Protocol.decodeFrame(txA.get(0)).payload;
+        now[0] += 5000;
+        a.tick();
+        check("enc retry reuses payload, sets retx flag",
+                txA.size() == 2
+                        && Arrays.equals(firstTry,
+                                Jl1Protocol.decodeFrame(txA.get(1))
+                                        .payload)
+                        && (Jl1Protocol.decodeFrame(txA.get(1)).flags
+                                & Jl1Protocol.FLAG_RETRANSMISSION)
+                                != 0
+                        && (Jl1Protocol.decodeFrame(txA.get(1)).flags
+                                & Jl1Protocol.FLAG_ENCRYPTED) != 0);
+
+        // No-key receiver: placeholder bubble data, still ACKs.
+        final List<byte[]> txC = new ArrayList<byte[]>();
+        RecordingEvents eventsC = new RecordingEvents();
+        Jl1Protocol.Session c = new Jl1Protocol.Session("19XX01",
+                (frame, type, dst, msgId2) -> txC.add(frame), eventsC);
+        c.receive(txA.get(0), null);
+        check("enc no-key receiver placeholder + ACK",
+                eventsC.chats.size() == 1
+                        && eventsC.chats.get(0).text.equals(
+                                Jl1Crypto.PLACEHOLDER)
+                        && eventsC.encEvents.get(0).startsWith(
+                                "chat|true|false|PD1XYZ JO22NC |")
+                        && txC.size() == 1
+                        && Jl1Protocol.decodeFrame(txC.get(0)).type
+                                == Jl1Protocol.TYPE_ACK);
+
+        // Broadcast chat + CQ encrypted; CQ placeholder w/o key.
+        txA.clear();
+        a.sendChatEncrypted("PD1XYZ JO22NC ", "all secret", "*");
+        eventsB.chats.clear();
+        eventsB.encEvents.clear();
+        b.receive(txA.get(0), null);
+        check("enc broadcast decrypted, no ACK",
+                eventsB.chats.size() == 1
+                        && eventsB.chats.get(0).broadcast
+                        && eventsB.chats.get(0).text.endsWith(
+                                "all secret"));
+        txA.clear();
+        int cqId = a.cqEncrypted("CQ PD1XYZ JO22NC ", "");
+        Jl1Protocol.Frame cqWire = Jl1Protocol.decodeFrame(txA.get(0));
+        eventsB.cqs.clear();
+        eventsB.encEvents.clear();
+        b.receive(txA.get(0), null);
+        check("enc CQ decrypted, real msg id, kind in AAD",
+                cqWire.type == Jl1Protocol.TYPE_CQ
+                        && cqWire.msgId == cqId && cqId != 0
+                        && (cqWire.flags
+                                & Jl1Protocol.FLAG_ENCRYPTED) != 0
+                        && eventsB.cqs.size() == 1
+                        && eventsB.cqs.get(0).equals(
+                                "PD1XYZ|CQ PD1XYZ JO22NC ")
+                        && eventsB.encEvents.get(0).startsWith(
+                                "cq|true|true|CQ PD1XYZ JO22NC |"));
+        eventsC.cqs.clear();
+        eventsC.encEvents.clear();
+        c.receive(txA.get(0), null);
+        check("enc CQ no-key placeholder",
+                eventsC.cqs.size() == 1
+                        && eventsC.cqs.get(0).equals(
+                                "PD1XYZ|" + Jl1Crypto.PLACEHOLDER));
+
+        // Bubble display strips callsign+grid prefix shape.
+        check("enc bubble text strips prefix grid/gps",
+                MessageDisplay.cleanText(
+                        "PD1XYZ JO22NC secret banana", "PD1XYZ",
+                        false).equals("secret banana")
+                        && MessageDisplay.display(
+                                "PD1XYZ JO22NC secret banana",
+                                "PD1XYZ", false).grid.equals("JO22NC")
+                        && MessageDisplay.cleanText(
+                                "PD1XYZ JO22NC 52.0907N 5.1214E hi",
+                                "PD1XYZ", false).equals("hi")
+                        && MessageDisplay.cleanText(
+                                Jl1Crypto.PLACEHOLDER, "PD1XYZ",
+                                false).equals(Jl1Crypto.PLACEHOLDER));
+
+        // Radio sub-op 4 payloads (BT: key lives in the radio).
+        check("enc radio sub-op 4 set key bytes",
+                Arrays.equals(FerriteLink.jl1EncPayload(
+                        true, "jungle-test-key"),
+                        new byte[]{4, 1, 15, 'j', 'u', 'n', 'g', 'l',
+                                'e', '-', 't', 'e', 's', 't', '-',
+                                'k', 'e', 'y'}));
+        check("enc radio sub-op 4 toggle keeps key (len 0)",
+                Arrays.equals(FerriteLink.jl1EncPayload(false, null),
+                        new byte[]{4, 0, 0})
+                        && Arrays.equals(
+                                FerriteLink.jl1EncPayload(true, ""),
+                                new byte[]{4, 1, 0}));
+        check("enc sub-op 4 is not a send sub-op",
+                !SendRouter.isJl1SendSubOp(FerriteLink.JL1_ENC));
+
+        // STATUS ENC extension: appended
+        // [enc_on][has_key][deriving][progress %] (fixed fw).
+        byte[] base = jl1StatusPayload("19XX01", "PD1XYZ",
+                "JO22NC", 2, true);
+        byte[] withEnc = Arrays.copyOf(base, base.length + 4);
+        withEnc[base.length] = 1;
+        withEnc[base.length + 1] = 1;
+        withEnc[base.length + 2] = 1;  // deriving
+        withEnc[base.length + 3] = 42; // progress %
+        FerriteLink.Jl1Status encSt =
+                FerriteLink.parseJl1Status(withEnc);
+        check("enc status extension deriving+progress",
+                encSt.identityKnown && encSt.encKnown
+                        && encSt.encOn && encSt.hasKey
+                        && encSt.derivingKnown && encSt.deriving
+                        && encSt.encProgress == 42
+                        && encSt.encLine().contains("ENC on")
+                        && encSt.encLine().contains(
+                                "setting key… 42%")
+                        && encSt.identityLine().contains("ENC on"),
+                encSt.describe());
+        byte[] baseNoPos = jl1StatusPayload("", "19XX01", "", 0,
+                false);
+        byte[] withEncOff = Arrays.copyOf(baseNoPos,
+                baseNoPos.length + 4);
+        withEncOff[baseNoPos.length] = 0;
+        withEncOff[baseNoPos.length + 1] = 0;
+        withEncOff[baseNoPos.length + 2] = 0;   // idle
+        withEncOff[baseNoPos.length + 3] = 100; // progress idle
+        FerriteLink.Jl1Status encOff =
+                FerriteLink.parseJl1Status(withEncOff);
+        check("enc status extension idle, off/no key",
+                encOff.encKnown && !encOff.encOn && !encOff.hasKey
+                        && encOff.derivingKnown && !encOff.deriving
+                        && encOff.encProgress == 100
+                        && encOff.encLine().contains("ENC off")
+                        && !encOff.encLine().contains("setting"));
+        // Older firmware: only [enc_on][has_key] appended.
+        byte[] withEncOld = Arrays.copyOf(baseNoPos,
+                baseNoPos.length + 2);
+        withEncOld[baseNoPos.length] = 1;
+        withEncOld[baseNoPos.length + 1] = 1;
+        FerriteLink.Jl1Status encOld =
+                FerriteLink.parseJl1Status(withEncOld);
+        check("enc status 2-byte extension, deriving unknown",
+                encOld.encKnown && encOld.encOn && encOld.hasKey
+                        && !encOld.derivingKnown
+                        && encOld.encProgress == -1);
+        FerriteLink.Jl1Status oldFw =
+                FerriteLink.parseJl1Status(baseNoPos);
+        check("enc status old firmware unknown",
+                oldFw.identityKnown && !oldFw.encKnown
+                        && oldFw.encLine().contains("unknown"));
+        byte[] truncated = Arrays.copyOf(baseNoPos,
+                baseNoPos.length + 1);
+        check("enc status truncated extension ignored",
+                !FerriteLink.parseJl1Status(truncated).encKnown);
+        byte[] truncated3 = Arrays.copyOf(baseNoPos,
+                baseNoPos.length + 3);
+        truncated3[baseNoPos.length] = 1;
+        truncated3[baseNoPos.length + 1] = 1;
+        truncated3[baseNoPos.length + 2] = 1;
+        FerriteLink.Jl1Status trunc3 =
+                FerriteLink.parseJl1Status(truncated3);
+        check("enc status truncated deriving ignored",
+                trunc3.encKnown && !trunc3.derivingKnown);
+
+        // Sub-op 4 answer: immediate
+        // [0][enc_on][has_key][deriving][progress %].
+        FerriteLink.Jl1Answer encAns =
+                FerriteLink.parseJl1EncAnswer(
+                        new byte[]{0, 1, 0, 1, 25});
+        check("enc sub-op 4 answer deriving",
+                encAns.status == FerriteLink.STATUS_OK
+                        && encAns.encKnown && encAns.encOn
+                        && !encAns.hasKey && encAns.derivingKnown
+                        && encAns.deriving
+                        && encAns.encProgress == 25);
+        FerriteLink.Jl1Answer encDone =
+                FerriteLink.parseJl1EncAnswer(
+                        new byte[]{0, 1, 1, 0, 100});
+        check("enc sub-op 4 answer done",
+                encDone.encOn && encDone.hasKey
+                        && !encDone.deriving
+                        && encDone.encProgress == 100);
+        FerriteLink.Jl1Answer encBare =
+                FerriteLink.parseJl1EncAnswer(new byte[]{0});
+        check("enc sub-op 4 bare answer (old firmware)",
+                encBare.status == FerriteLink.STATUS_OK
+                        && !encBare.encKnown
+                        && !encBare.derivingKnown);
+        FerriteLink.Jl1Answer encRefused =
+                FerriteLink.parseJl1EncAnswer(new byte[]{4, 'n', 'o'});
+        check("enc sub-op 4 refusal reason",
+                encRefused.status == FerriteLink.STATUS_REFUSED
+                        && encRefused.reason.equals("no"));
+    }
+
+
+    // ------------------------------------------------ v0.2.22 key-set fix
+    // Field bug 2026-12-25: entering a passphrase reset the
+    // radio during its 50000-round key derivation; the app
+    // cascaded 0x50/0x65 timeouts, GATT status 8 and a
+    // reconnect/HELLO storm. Fixed firmware (4cb66b9d) derives
+    // 8192 rounds in chunks, answers sub-op 4 immediately with
+    // deriving/progress, and appends the same 4 bytes to
+    // STATUS. These tests pin the app-side behaviour: poll
+    // STATUS showing "setting key… %" until deriving clears
+    // (60 s cap), renew/log-poll/sends held, never resent, one
+    // ENC verdict after an interruption, calm HELLO/backoff,
+    // and bare-[0] old-firmware answers still completing.
+    private static int fireTimers(java.util.List<Object[]> timers,
+                                  long ms) {
+        java.util.List<Object[]> due = new java.util.ArrayList<>();
+        for (Object[] t : timers) {
+            if ((Long) t[0] == ms) due.add(t);
+        }
+        timers.removeAll(due);
+        for (Object[] t : due) ((Runnable) t[1]).run();
+        return due.size();
+    }
+
+    private static int countFrames(
+            java.util.List<FerriteLink.Frame> frames,
+            int type, int jl1SubOp) {
+        int n = 0;
+        for (FerriteLink.Frame f : frames) {
+            if (f.type != type) continue;
+            if (jl1SubOp >= 0 && (f.payload.length == 0
+                    || (f.payload[0] & 0xFF) != jl1SubOp)) continue;
+            n++;
+        }
+        return n;
+    }
+
+    private static int countOccurrences(String haystack,
+                                        String needle) {
+        int n = 0;
+        for (int i = haystack.indexOf(needle); i >= 0;
+                i = haystack.indexOf(needle, i + 1)) n++;
+        return n;
+    }
+
+    /**
+     * Fake radio with the fixed-firmware ENC protocol: sub-op 4
+     * answers immediately [0][enc_on][has_key][deriving]
+     * [progress %], STATUS appends the same 4 bytes. Flags can
+     * also simulate a radio that never answers (reset/old fw),
+     * a bare-[0] old-firmware answer, or dead STATUS polls.
+     */
+    private static class KeySetRadio {
+        final java.util.List<FerriteLink.Frame> frames =
+                new java.util.ArrayList<>();
+        final java.util.List<String> console =
+                new java.util.ArrayList<>();
+        final java.util.List<String> statuses =
+                new java.util.ArrayList<>();
+        final java.util.List<Object[]> timers =
+                new java.util.ArrayList<>();
+        final long[] clock = {0};
+        final boolean[] ready = {false};
+        final int[] helloFailed = {0};
+        boolean answerEnc;      // false = sub-op 4 unanswered
+        boolean encBareAnswer;  // old fw: bare [0] answer
+        boolean answerStatus = true; // false = STATUS dead
+        boolean encOn;
+        boolean hasKey;
+        boolean encDeriving;    // STATUS deriving flag
+        int encProgress = 100;  // STATUS progress %
+        boolean encAnswerDeriving; // sub-op 4 deriving flag
+        int encAnswerProgress = 100;
+        FerriteClient client;
+
+        KeySetRadio() {
+            FerriteClient[] box = new FerriteClient[1];
+            client = new FerriteClient(
+                    bytes -> {
+                        FerriteLink.Parser parser =
+                                new FerriteLink.Parser();
+                        for (FerriteLink.Frame req
+                                : parser.feed(bytes)) {
+                            frames.add(req);
+                            byte[] payload;
+                            switch (req.type) {
+                                case FerriteLink.HELLO:
+                                    payload = new byte[]{0, 1,
+                                            (byte) 240, 1, 6, '0',
+                                            '.', '9', '.', '1', '8',
+                                            1, FerriteLink.CAP_JL1};
+                                    break;
+                                case FerriteLink.LOG_READ:
+                                    payload = new byte[]{0, 10, 0,
+                                            0, 0, 9, 0, 0};
+                                    break;
+                                case FerriteLink.SUBSCRIBE:
+                                    payload = new byte[]{0,
+                                            FerriteLink.SUB_LOG, 1};
+                                    break;
+                                case FerriteLink.JL1: {
+                                    int sub = req.payload[0] & 0xFF;
+                                    if (sub == FerriteLink.JL1_ENC
+                                            && !answerEnc) {
+                                        continue; // reset / old fw
+                                    }
+                                    if (sub
+                                            == FerriteLink.JL1_STATUS) {
+                                        if (!answerStatus) continue;
+                                        byte[] base =
+                                                jl1StatusPayload("",
+                                                        "19XX01", "",
+                                                        0, false);
+                                        payload = Arrays.copyOf(base,
+                                                base.length + 4);
+                                        payload[base.length] =
+                                                (byte) (encOn ? 1 : 0);
+                                        payload[base.length + 1] =
+                                                (byte) (hasKey ? 1 : 0);
+                                        payload[base.length + 2] =
+                                                (byte) (encDeriving
+                                                        ? 1 : 0);
+                                        payload[base.length + 3] =
+                                                (byte) encProgress;
+                                    } else if (sub
+                                            == FerriteLink.JL1_ENC) {
+                                        payload = encBareAnswer
+                                                ? new byte[]{0}
+                                                : new byte[]{0,
+                                                        (byte) (encOn
+                                                                ? 1 : 0),
+                                                        (byte) (hasKey
+                                                                ? 1 : 0),
+                                                        (byte) (encAnswerDeriving
+                                                                ? 1 : 0),
+                                                        (byte) encAnswerProgress};
+                                    } else {
+                                        payload = new byte[]{0};
+                                    }
+                                    break;
+                                }
+                                default:
+                                    payload = new byte[]{0};
+                            }
+                            box[0].feed(FerriteLink.buildFrame(
+                                    req.type | FerriteLink.ANSWER,
+                                    req.seq, payload));
+                        }
+                    },
+                    (ms, r) -> timers.add(new Object[]{ms, r}),
+                    () -> clock[0],
+                    new FerriteClient.Listener() {
+                        @Override public void onConsole(String l) {
+                            console.add(l);
+                        }
+                        @Override public void onStatus(String st) {
+                            statuses.add(st);
+                        }
+                        @Override public void onReady(
+                                FerriteLink.Hello h) {
+                            ready[0] = true;
+                        }
+                        @Override public void onAuthNeeded() { }
+                        @Override public void onHelloFailed() {
+                            helloFailed[0]++;
+                        }
+                        @Override public void onJl1Log(
+                                FerriteLink.LogRecord r,
+                                FerriteLink.Jl1Log j,
+                                boolean live) { }
+                        @Override public void onOtherLog(
+                                FerriteLink.LogRecord r) { }
+                    });
+            box[0] = client;
+        }
+
+        int encFrames() {
+            return countFrames(frames, FerriteLink.JL1,
+                    FerriteLink.JL1_ENC);
+        }
+        int subscribes() {
+            return countFrames(frames, FerriteLink.SUBSCRIBE, -1);
+        }
+        int statusRequests() {
+            return countFrames(frames, FerriteLink.JL1,
+                    FerriteLink.JL1_STATUS);
+        }
+        FerriteLink.Frame lastEncFrame() {
+            for (int i = frames.size() - 1; i >= 0; i--) {
+                FerriteLink.Frame f = frames.get(i);
+                if (f.type == FerriteLink.JL1
+                        && (f.payload[0] & 0xFF)
+                                == FerriteLink.JL1_ENC) return f;
+            }
+            return null;
+        }
+    }
+
+    private static void keySetRecoveryTests() {
+        // KDF count: single constant, pinned with the shared
+        // vector in encryptionTests() — change both together
+        // when aligning with the firmware.
+        check("kdf iteration constant pinned",
+                Jl1Crypto.PBKDF2_ITERATIONS == 8192);
+        check("enc config never bad-frame retried",
+                !SendRouter.shouldRetryBadFrame(FerriteLink.JL1,
+                        FerriteLink.JL1_ENC, 0)
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_SEND, 0));
+        check("key-set cap + poll cadence pinned",
+                FerriteClient.KEY_SET_TIMEOUT_MS == 60000
+                        && FerriteClient.KEY_SET_POLL_MS == 1000
+                        && FerriteClient.HELLO_TIMEOUT_MS == 5000
+                        && FerriteClient.MAX_HELLO_ATTEMPTS == 3
+                        && FerriteClient.REQUEST_TIMEOUT_MS == 8000);
+
+        // -- A: immediate ack deriving=1, STATUS polls show %,
+        //    completion at deriving=0, renew/sends held.
+        KeySetRadio a = new KeySetRadio();
+        a.client.onTransportReady();
+        check("keyset radio ready", a.ready[0]
+                && a.statusRequests() == 1, a.console.toString());
+        a.answerEnc = true;
+        a.encOn = true;           // radio switched ENC on
+        a.hasKey = false;         // key not derived yet
+        a.encAnswerDeriving = true;
+        a.encAnswerProgress = 25;
+        a.encDeriving = true;
+        a.encProgress = 60;
+        int[] cbStatus = {-99};
+        String[] cbText = {""};
+        a.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> {
+                    cbStatus[0] = status;
+                    cbText[0] = text;
+                });
+        check("keyset acked deriving, callback parked, 25%",
+                a.encFrames() == 1 && a.client.isSettingKey()
+                        && cbStatus[0] == -99
+                        && a.statuses.toString().contains(
+                                "Setting key in radio… 25%"),
+                a.statuses + " " + a.console);
+        check("keyset arms 60 s cap, not 8 s",
+                a.timers.stream().anyMatch(t -> (Long) t[0]
+                        == FerriteClient.KEY_SET_TIMEOUT_MS));
+        // Second tap while deriving: refused, radio gets one.
+        int[] cb2 = {-99};
+        a.client.jl1SetEncryption(true, "other-key",
+                (status, text) -> cb2[0] = status);
+        check("keyset second tap refused, not queued",
+                cb2[0] == -1 && a.encFrames() == 1);
+        // A JL1 send while deriving is held, not transmitted
+        // under the old/no key.
+        int[] sendStatus = {-99};
+        a.client.jl1Send("19XX01", "hello",
+                (status, text) -> sendStatus[0] = status);
+        check("keyset holds JL1 sends while deriving",
+                countFrames(a.frames, FerriteLink.JL1,
+                        FerriteLink.JL1_SEND) == 0
+                        && sendStatus[0] == -99);
+        // Renew cycle fires while deriving: held, no 0x50 sent
+        // to time out behind the key-set.
+        int subsBefore = a.subscribes();
+        fireTimers(a.timers, 8000L);
+        check("keyset holds subscribe renew",
+                a.subscribes() == subsBefore
+                        && a.client.isSettingKey(),
+                "subs=" + a.subscribes());
+        // First STATUS poll: still deriving at 60%.
+        fireTimers(a.timers, FerriteClient.KEY_SET_POLL_MS);
+        check("keyset poll shows 60%, still parked",
+                a.statusRequests() == 2
+                        && cbStatus[0] == -99
+                        && a.client.isSettingKey()
+                        && a.statuses.toString().contains(
+                                "Setting key in radio… 60%")
+                        && countFrames(a.frames, FerriteLink.JL1,
+                                FerriteLink.JL1_SEND) == 0,
+                a.statuses + " " + a.console);
+        // Derivation finishes: next poll completes, renews,
+        // then the held send goes out. Passphrase sent once.
+        a.encDeriving = false;
+        a.encProgress = 100;
+        a.hasKey = true;
+        fireTimers(a.timers, FerriteClient.KEY_SET_POLL_MS);
+        check("keyset completes at deriving=0 + renew + send",
+                cbStatus[0] == FerriteLink.STATUS_OK
+                        && !a.client.isSettingKey()
+                        && a.subscribes() == subsBefore + 1
+                        && a.statusRequests() == 3
+                        && a.encFrames() == 1
+                        && countFrames(a.frames, FerriteLink.JL1,
+                                FerriteLink.JL1_SEND) == 1
+                        && sendStatus[0] == FerriteLink.STATUS_OK,
+                cbText[0] + " subs=" + a.subscribes()
+                        + " " + a.console);
+        fireTimers(a.timers, FerriteClient.KEY_SET_TIMEOUT_MS);
+        check("keyset stale cap timer harmless",
+                !a.console.toString().contains("timed out")
+                        && !a.console.toString().contains(
+                                "No answer while setting key"),
+                a.console.toString());
+
+        // -- B: disconnect mid-derivation (radio reset while
+        //    polling), reconnect, one ENC verdict, never resent.
+        KeySetRadio b = new KeySetRadio();
+        b.client.onTransportReady();
+        b.answerEnc = true;
+        b.encOn = true;
+        b.encAnswerDeriving = true;
+        b.encAnswerProgress = 40;
+        b.encDeriving = true;
+        b.encProgress = 40;
+        int[] bStatus = {-99};
+        String[] bText = {""};
+        b.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> {
+                    bStatus[0] = status;
+                    bText[0] = text;
+                });
+        check("keyset polling before disconnect",
+                b.client.isSettingKey() && bStatus[0] == -99);
+        b.client.onTransportDown(); // GATT status 8
+        check("keyset disconnect = interrupted, not failure",
+                bStatus[0] == FerriteClient
+                        .STATUS_KEY_SET_INTERRUPTED
+                        && bText[0].contains("not resent")
+                        && !b.client.isSettingKey(),
+                bStatus[0] + " " + bText[0]);
+        // Radio comes back with the key stored, idle.
+        b.encOn = true;
+        b.hasKey = true;
+        b.encDeriving = false;
+        b.encProgress = 100;
+        int statusBefore = b.statusRequests();
+        b.client.onTransportReady();
+        check("keyset reconnect checks ENC exactly once",
+                b.ready[0]
+                        && b.statusRequests() == statusBefore + 1
+                        && b.encFrames() == 1
+                        && b.console.toString().contains(
+                                "Key-set check: radio ENC is ON"),
+                b.console.toString());
+        // Another reconnect: normal status only, no 2nd verdict.
+        b.client.onTransportDown();
+        b.client.onTransportReady();
+        check("keyset verdict not repeated next session",
+                countOccurrences(b.console.toString(),
+                        "Key-set check:") == 1
+                        && b.encFrames() == 1,
+                b.console.toString());
+
+        // -- C: sub-op 4 unanswered for the 60 s cap (old fw /
+        //    reset), quiet period, then one check.
+        KeySetRadio c = new KeySetRadio();
+        c.client.onTransportReady();
+        int[] cStatus = {-99};
+        c.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> cStatus[0] = status);
+        fireTimers(c.timers, FerriteClient.KEY_SET_TIMEOUT_MS);
+        check("keyset timeout = interrupted, not resent",
+                cStatus[0] == FerriteClient
+                        .STATUS_KEY_SET_INTERRUPTED
+                        && c.encFrames() == 1
+                        && c.console.toString().contains(
+                                "No answer while setting key"),
+                c.console.toString());
+        int cSubs = c.subscribes();
+        fireTimers(c.timers, 8000L); // renew during quiet
+        check("keyset quiet period holds renew",
+                c.subscribes() == cSubs);
+        c.clock[0] += 31000;
+        int cStatusReq = c.statusRequests();
+        fireTimers(c.timers, 30000L); // quiet-period timer
+        check("keyset quiet end renews + checks ENC once",
+                c.subscribes() == cSubs + 1
+                        && c.statusRequests() == cStatusReq + 1
+                        && c.encFrames() == 1
+                        && c.console.toString().contains(
+                                "was not stored; set it again "
+                                        + "manually"),
+                c.console.toString());
+
+        // -- D: bad-frame answer to ENC is never auto-retried;
+        //    a plain toggle keeps the normal timeout.
+        KeySetRadio d = new KeySetRadio();
+        d.client.onTransportReady();
+        int[] dStatus = {-99};
+        d.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> dStatus[0] = status);
+        d.client.feed(FerriteLink.buildFrame(
+                FerriteLink.ANSWER, 0,
+                new byte[]{FerriteLink.STATUS_BAD_FRAME}));
+        check("keyset bad-frame not retried",
+                dStatus[0] == FerriteLink.STATUS_BAD_FRAME
+                        && d.encFrames() == 1
+                        && !d.client.isSettingKey()
+                        && d.timers.stream().noneMatch(
+                                t -> (Long) t[0] == 700L),
+                d.console.toString());
+        d.answerEnc = true;
+        int[] dToggle = {-99};
+        d.client.jl1SetEncryption(false, null,
+                (status, text) -> dToggle[0] = status);
+        check("enc toggle normal path, not a key-set",
+                dToggle[0] == FerriteLink.STATUS_OK
+                        && !d.client.isSettingKey()
+                        && d.encFrames() == 2);
+        // Older firmware derives before answering with a bare
+        // [0]: completes immediately, no polling.
+        d.encBareAnswer = true;
+        int dStatusReq = d.statusRequests();
+        int[] dBare = {-99};
+        d.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> dBare[0] = status);
+        check("keyset bare-[0] old firmware completes",
+                dBare[0] == FerriteLink.STATUS_OK
+                        && !d.client.isSettingKey()
+                        && d.encFrames() == 3
+                        && d.statusRequests() == dStatusReq,
+                d.console.toString());
+
+        // -- G: poll cap expires while still deriving: interrupt,
+        //    quiet, one verdict (key stored by then), no resend.
+        KeySetRadio g = new KeySetRadio();
+        g.client.onTransportReady();
+        g.answerEnc = true;
+        g.encOn = true;
+        g.encAnswerDeriving = true;
+        g.encAnswerProgress = 10;
+        g.encDeriving = true;
+        g.encProgress = 10;
+        int[] gStatus = {-99};
+        g.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> gStatus[0] = status);
+        fireTimers(g.timers, FerriteClient.KEY_SET_TIMEOUT_MS);
+        check("keyset poll cap = interrupted, not resent",
+                gStatus[0] == FerriteClient
+                        .STATUS_KEY_SET_INTERRUPTED
+                        && !g.client.isSettingKey()
+                        && g.encFrames() == 1
+                        && g.console.toString().contains(
+                                "Setting key timed out"),
+                g.console.toString());
+        int gStatusReq = g.statusRequests();
+        fireTimers(g.timers, FerriteClient.KEY_SET_POLL_MS);
+        check("keyset no polls after cap interrupt",
+                g.statusRequests() == gStatusReq);
+        g.encDeriving = false;
+        g.encProgress = 100;
+        g.hasKey = true;
+        g.clock[0] += 31000;
+        fireTimers(g.timers, 30000L); // quiet-period timer
+        check("keyset cap verdict: key stored, checked once",
+                g.statusRequests() == gStatusReq + 1
+                        && g.encFrames() == 1
+                        && g.console.toString().contains(
+                                "Key-set check: radio ENC is ON"),
+                g.console.toString());
+
+        // -- H: STATUS polls stop being answered: bounded
+        //    failures interrupt early, passphrase never resent.
+        KeySetRadio h = new KeySetRadio();
+        h.client.onTransportReady();
+        h.answerEnc = true;
+        h.encOn = true;
+        h.encAnswerDeriving = true;
+        h.encAnswerProgress = 5;
+        int[] hStatus = {-99};
+        h.client.jl1SetEncryption(true, "jungle-test-key",
+                (status, text) -> hStatus[0] = status);
+        h.answerStatus = false; // radio goes silent
+        for (int round = 0; round < 3; round++) {
+            fireTimers(h.timers, FerriteClient.KEY_SET_POLL_MS);
+            fireTimers(h.timers, FerriteClient.REQUEST_TIMEOUT_MS);
+        }
+        check("keyset dead polls interrupt, not resent",
+                hStatus[0] == FerriteClient
+                        .STATUS_KEY_SET_INTERRUPTED
+                        && !h.client.isSettingKey()
+                        && h.encFrames() == 1
+                        && h.console.toString().contains(
+                                "stopped answering STATUS"),
+                h.console.toString());
+
+        // -- E: HELLO silence -> bounded, one onHelloFailed.
+        // Bare client whose radio never answers HELLO.
+        final java.util.List<Object[]> eTimers =
+                new java.util.ArrayList<>();
+        final int[] eHellos = {0};
+        final int[] eFailed = {0};
+        FerriteClient eClient = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser parser =
+                            new FerriteLink.Parser();
+                    for (FerriteLink.Frame req
+                            : parser.feed(bytes)) {
+                        if (req.type == FerriteLink.HELLO) {
+                            eHellos[0]++;
+                        }
+                    }
+                },
+                (ms, r) -> eTimers.add(new Object[]{ms, r}),
+                new FerriteClient.Listener() {
+                    @Override public void onConsole(String l) { }
+                    @Override public void onStatus(String s) { }
+                    @Override public void onReady(
+                            FerriteLink.Hello h) { }
+                    @Override public void onAuthNeeded() { }
+                    @Override public void onHelloFailed() {
+                        eFailed[0]++;
+                    }
+                    @Override public void onJl1Log(
+                            FerriteLink.LogRecord r,
+                            FerriteLink.Jl1Log j,
+                            boolean live) { }
+                    @Override public void onOtherLog(
+                            FerriteLink.LogRecord r) { }
+                });
+        eClient.onTransportReady();
+        for (int round = 0; round < 8; round++) {
+            int fired = fireTimers(eTimers,
+                    FerriteClient.HELLO_TIMEOUT_MS)
+                    + fireTimers(eTimers, 1000L)
+                    + fireTimers(eTimers, 2500L);
+            if (fired == 0) break;
+        }
+        check("hello silence bounded + one failure signal",
+                eHellos[0] == FerriteClient.MAX_HELLO_ATTEMPTS
+                        && eFailed[0] == 1,
+                "hellos=" + eHellos[0] + " failed=" + eFailed[0]);
+        // -- F: backoff ladder only resets after stable session.
+        ReconnectBackoff ladder = new ReconnectBackoff();
+        ladder.noteReady(0);
+        boolean stable1 = ladder.noteDisconnected(5000);
+        long d1 = ladder.nextDelayMs();
+        ladder.noteReady(10000);
+        ladder.noteDisconnected(15000);
+        long d2 = ladder.nextDelayMs();
+        ladder.noteReady(20000);
+        boolean stable3 = ladder.noteDisconnected(
+                20000 + ReconnectBackoff.STABLE_SESSION_MS);
+        long d3 = ladder.nextDelayMs();
+        check("reconnect ladder climbs on reset cycle",
+                !stable1 && d1 == 2000 && d2 == 5000
+                        && stable3 && d3 == 2000,
+                d1 + "/" + d2 + "/" + d3);
+    }
+
+    private static String repeat(String s, int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) sb.append(s);
+        return sb.toString();
+    }
+
+    // ------------------------------------------------ v0.2.23 BBS client
+    private static void bbsTests() {
+        // URL validation / normalization.
+        check("bbs url default",
+                BbsClient.DEFAULT_BASE_URL.equals(
+                        BbsClient.normalizeBaseUrl(
+                                "https://dxjungle.nl")));
+        check("bbs url trailing slash stripped",
+                "https://dxjungle.nl".equals(
+                        BbsClient.normalizeBaseUrl(
+                                "https://dxjungle.nl/")));
+        check("bbs url missing scheme becomes https",
+                "https://dxjungle.nl".equals(
+                        BbsClient.normalizeBaseUrl("dxjungle.nl")));
+        check("bbs url home server lan http kept",
+                "http://192.168.1.10:8080".equals(
+                        BbsClient.normalizeBaseUrl(
+                                "http://192.168.1.10:8080/")));
+        check("bbs url subpath kept",
+                "https://example.org/jungle".equals(
+                        BbsClient.normalizeBaseUrl(
+                                "https://example.org/jungle/")));
+        check("bbs url rejects ftp",
+                BbsClient.normalizeBaseUrl(
+                        "ftp://dxjungle.nl") == null);
+        check("bbs url rejects credentials",
+                BbsClient.normalizeBaseUrl(
+                        "https://user:pass@dxjungle.nl") == null);
+        check("bbs url rejects query",
+                BbsClient.normalizeBaseUrl(
+                        "https://dxjungle.nl/?x=1") == null);
+        check("bbs url rejects empty and spaces",
+                BbsClient.normalizeBaseUrl("") == null
+                        && BbsClient.normalizeBaseUrl(null) == null
+                        && BbsClient.normalizeBaseUrl(
+                                "https://dx jungle.nl") == null);
+        check("bbs cleartext + local detection",
+                BbsClient.isCleartext("http://192.168.1.10")
+                        && !BbsClient.isCleartext(
+                                "https://dxjungle.nl")
+                        && BbsClient.isLocalHost(
+                                "http://192.168.1.10:8080")
+                        && BbsClient.isLocalHost(
+                                "http://10.0.0.5")
+                        && BbsClient.isLocalHost(
+                                "http://jungle.local")
+                        && !BbsClient.isLocalHost(
+                                "http://8.8.8.8")
+                        && !BbsClient.isLocalHost(
+                                "https://dxjungle.nl"));
+
+        // CSRF extraction.
+        check("bbs csrf double quotes",
+                "abc123".equals(BbsClient.extractCsrf(
+                        "<div data-csrf=\"abc123\"></div>")));
+        check("bbs csrf single quotes + spaces",
+                "tok-9".equals(BbsClient.extractCsrf(
+                        "<div data-csrf = 'tok-9'></div>")));
+        check("bbs csrf missing is empty",
+                BbsClient.extractCsrf("<html>nope</html>")
+                        .isEmpty()
+                        && BbsClient.extractCsrf(null).isEmpty());
+
+        // JSON build/escape/parse round trip.
+        String json = BbsClient.buildApiJson("command",
+                "0123456789abcdef", "POST \"hi\" \\ back\nline");
+        java.util.Map<String, Object> parsed =
+                BbsClient.tryParseObject(json);
+        check("bbs json build+parse round trip",
+                parsed != null
+                        && "command".equals(parsed.get("action"))
+                        && "0123456789abcdef".equals(
+                                parsed.get("session"))
+                        && "POST \"hi\" \\ back\nline".equals(
+                                parsed.get("command")));
+        check("bbs json escape control chars",
+                "\\u0001".equals(BbsClient.jsonEscape("\u0001")));
+        java.util.Map<String, Object> nested =
+                BbsClient.tryParseObject(
+                        "{\"ok\":true,\"clear\":false,"
+                                + "\"n\":-12.5e2,\"s\":\"héllo "
+                                + "\\ud83d\\udc12\","
+                                + "\"arr\":[1,\"x\",null],"
+                                + "\"obj\":{\"a\":1}}");
+        check("bbs json nested types + surrogate pair",
+                nested != null
+                        && Boolean.TRUE.equals(nested.get("ok"))
+                        && Boolean.FALSE.equals(nested.get("clear"))
+                        && ((Number) nested.get("n"))
+                                .doubleValue() == -1250.0
+                        && "héllo 🐒".equals(nested.get("s"))
+                        && ((java.util.List<?>) nested.get("arr"))
+                                .size() == 3);
+        check("bbs json malformed is null",
+                BbsClient.tryParseObject("{not json") == null
+                        && BbsClient.tryParseObject("[1,2]") == null
+                        && BbsClient.tryParseObject("") == null
+                        && BbsClient.tryParseObject(null) == null);
+
+        // Login redirect classification.
+        check("bbs login dashboard is ok",
+                BbsClient.classifyLogin(302,
+                        "/account/dashboard.php")
+                        == BbsClient.LoginOutcome.OK);
+        check("bbs login back to login is bad credentials",
+                BbsClient.classifyLogin(302, "/login/index.php")
+                        == BbsClient.LoginOutcome.BAD_CREDENTIALS
+                        && BbsClient.classifyLogin(200, null)
+                                == BbsClient.LoginOutcome
+                                        .BAD_CREDENTIALS);
+        check("bbs login recovery page",
+                BbsClient.classifyLogin(302,
+                        "/login/recovery.php")
+                        == BbsClient.LoginOutcome.RECOVERY);
+
+        // Error mapping.
+        check("bbs error 429 rate limit",
+                BbsClient.mapHttpError(429, "").kind
+                        == BbsClient.Kind.RATE_LIMIT);
+        check("bbs error 401 session expired",
+                BbsClient.mapHttpError(401, "").kind
+                        == BbsClient.Kind.SESSION_EXPIRED);
+        check("bbs error 404 no bbs hint",
+                BbsClient.mapHttpError(404, "").getMessage()
+                        .contains("No JungleBBS"));
+        check("bbs api error session/csrf expired",
+                BbsClient.mapApiError("invalid session").kind
+                        == BbsClient.Kind.SESSION_EXPIRED
+                        && BbsClient.mapApiError("bad csrf token")
+                                .kind
+                                == BbsClient.Kind.SESSION_EXPIRED);
+        check("bbs api error other keeps server text",
+                BbsClient.mapApiError("mailbox full")
+                        .getMessage().contains("mailbox full"));
+
+        // Signal Reporter formatting (reporter.js field names,
+        // fictional calls only).
+        java.util.List<String> lines = BbsClient.formatReporter(
+                "{\"ok\":true,\"loggedIn\":true,"
+                        + "\"status\":{\"connected\":true,"
+                        + "\"lastMessageAt\":\"2026-12-25\"},"
+                        + "\"reports\":[{\"txCall\":\"PD1XYZ\","
+                        + "\"rxCall\":\"19XX01\","
+                        + "\"txGrid\":\"JO22NC\","
+                        + "\"rxGrid\":\"JO31AA\","
+                        + "\"band\":\"70cm\",\"mode\":\"JL1\","
+                        + "\"frequencyMHz\":434.75,"
+                        + "\"distanceKm\":123.4,"
+                        + "\"bearing\":90,\"ageSeconds\":125}]}");
+        check("bbs reporter line format",
+                lines.size() == 2
+                        && lines.get(0).contains("live")
+                        && lines.get(1).contains("PD1XYZ → 19XX01")
+                        && lines.get(1).contains("70cm JL1")
+                        && lines.get(1).contains("434.7500 MHz")
+                        && lines.get(1).contains("JO22NC→JO31AA")
+                        && lines.get(1).contains("123 km")
+                        && lines.get(1).contains("2m ago"),
+                lines.toString());
+        check("bbs reporter empty + garbage graceful",
+                BbsClient.formatReporter(
+                        "{\"reports\":[]}").size() == 2
+                        && BbsClient.formatReporter("nope")
+                                .get(0).contains("unreadable"));
+
+        // Form encoding never leaks raw separators.
+        check("bbs form encode",
+                "a%26b%3Dc+d".equals(
+                        BbsClient.formEncode("a&b=c d")));
+    }
+
+    // ------------------------------------------ BBS via radio
+    // Fake gateway: a second BbsRadio.Transport (the home
+    // station) wired frame-to-frame to the visitor, answering
+    // request JSON with response JSON like the Studio adapter.
+    private static void bbsRadioTests() {
+        // Gateway input forms (Studio parity).
+        check("bbs radio gateway input forms",
+                "19XX01".equals(BbsRadio.parseGatewayInput(
+                        "login@19XX01"))
+                        && "19XX01".equals(
+                                BbsRadio.parseGatewayInput(
+                                        " 19xx01 "))
+                        && "19XX01@HOME".equals(
+                                BbsRadio.parseGatewayInput(
+                                        "19XX01@home"))
+                        && "".equals(BbsRadio.parseGatewayInput(
+                                "login@"))
+                        && "".equals(BbsRadio.parseGatewayInput(
+                                "*"))
+                        && "".equals(BbsRadio.parseGatewayInput(
+                                "not a call!")));
+        check("bbs radio command clean matches server grant",
+                "LIST".equals(BbsRadio.cleanCommand("  LIST  "))
+                        && "READ 3".equals(BbsRadio.cleanCommand(
+                                "READ\u0007 3"))
+                        && ".".equals(BbsRadio.cleanCommand(".")));
+        check("bbs radio operation mapping",
+                "more".equals(BbsRadio.operationForCommand(
+                        "MORE"))
+                        && "close".equals(
+                                BbsRadio.operationForCommand(
+                                        "BYE"))
+                        && "close".equals(
+                                BbsRadio.operationForCommand("Q"))
+                        && "command".equals(
+                                BbsRadio.operationForCommand(
+                                        "POST"))
+                        && "command".equals(
+                                BbsRadio.operationForCommand(
+                                        "/cancel")));
+
+        // Request/response JSON wire forms.
+        String requestId = "0123456789abcdef0123456789abcdef";
+        String token = "0123456789abcdef0123456789abcdef"
+                + "0123456789abcdef";
+        String wire = BbsRadio.buildRequestJson(requestId, token,
+                "command", "POST \"hi\" \\ test", "link42");
+        java.util.Map<String, Object> parsed =
+                BbsClient.tryParseObject(wire);
+        check("bbs radio request JSON round-trip",
+                parsed != null
+                        && requestId.equals(parsed.get("request"))
+                        && token.equals(parsed.get("token"))
+                        && "command".equals(parsed.get("operation"))
+                        && "POST \"hi\" \\ test".equals(
+                                parsed.get("command"))
+                        && "link42".equals(parsed.get("link"))
+                        && BbsRadio.isHex(requestId, 32)
+                        && BbsRadio.isHex(token, 48)
+                        && !BbsRadio.isHex(token, 32));
+        BbsRadio.Response resp = BbsRadio.parseResponse(
+                "{\"v\":1,\"request\":\"" + requestId
+                        + "\",\"link\":\"link42\",\"text\":\"hi\\n"
+                        + "there\",\"more\":true,\"prompt\":"
+                        + "\"BULLETINS >\",\"closed\":false}");
+        check("bbs radio response JSON parse",
+                resp != null && "link42".equals(resp.link)
+                        && resp.more && !resp.closed
+                        && resp.text.contains("there")
+                        && BbsRadio.parseResponse("nope") == null
+                        && BbsRadio.parseResponse(
+                                "{\"v\":2,\"request\":\""
+                                        + requestId + "\"}")
+                                == null
+                        && BbsRadio.parseResponse(
+                                "{\"v\":1,\"request\":\"xyz\"}")
+                                == null);
+
+        // Fake-gateway visit: connect -> LIST (more) -> MORE
+        // -> BYE, window-1 ARQ both ways, receipt-verified
+        // state transitions in BbsRadio.Session.
+        final List<byte[]> toGateway = new ArrayList<>();
+        final List<byte[]> toVisitor = new ArrayList<>();
+        final List<String> visitorMsgs = new ArrayList<>();
+        final List<String> gatewayMsgs = new ArrayList<>();
+        final boolean[] visitorDelivered = {false};
+        final BbsRadio.Transport[] gateway =
+                new BbsRadio.Transport[1];
+        BbsRadio.Transport visitor = new BbsRadio.Transport(
+                "19XX02", BbsRadio.MAX_FRAGMENT,
+                (frame, type, dst, msgId, fragIndex) -> {
+                    toGateway.add(frame);
+                },
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        visitorMsgs.add(from + "|" + type + "|"
+                                + text);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) {
+                        visitorDelivered[0] = ok;
+                    }
+                });
+        gateway[0] = new BbsRadio.Transport("19XX01",
+                BbsRadio.MAX_FRAGMENT,
+                (frame, type, dst, msgId, fragIndex) -> {
+                    toVisitor.add(frame);
+                    // Gateway ACKs are instant on air here.
+                    gateway[0].noteTransmitted(msgId, fragIndex);
+                },
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        gatewayMsgs.add(text);
+                        // Answer like the server relay would:
+                        // same request id, paged text.
+                        java.util.Map<String, Object> req =
+                                BbsClient.tryParseObject(text);
+                        String op = String.valueOf(
+                                req.get("operation"));
+                        String body = "connect".equals(op)
+                                ? "JUNGLE PUBLIC ROOM"
+                                : "more".equals(op)
+                                        ? "page two"
+                                        : "close".equals(op)
+                                                ? "bye"
+                                                : "bulletins page one";
+                        String answer = "{\"v\":1,\"request\":\""
+                                + req.get("request")
+                                + "\",\"link\":\"link42\","
+                                + "\"text\":\"" + body + "\","
+                                + "\"more\":"
+                                + "command".equals(op)
+                                + ",\"prompt\":\"BULLETINS >\","
+                                + "\"closed\":"
+                                + "close".equals(op) + "}";
+                        gateway[0].send(from, answer,
+                                BbsRadio.TYPE_RESPONSE);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) {
+                    }
+                });
+        BbsRadio.Session session = new BbsRadio.Session();
+        session.gateway = "19XX01";
+        String[] ops = {"connect", "command", "more", "close"};
+        String[] cmds = {"", "LIST", "", ""};
+        boolean flowOk = true;
+        for (int step = 0; step < ops.length; step++) {
+            String reqId = String.format(
+                    "%032x", step + 1);
+            session.beginPending(reqId, ops[step], 1000);
+            String json = BbsRadio.buildRequestJson(reqId,
+                    token, ops[step], cmds[step],
+                    "connect".equals(ops[step]) ? ""
+                            : session.link);
+            int msgId = visitor.send("19XX01", json,
+                    BbsRadio.TYPE_REQUEST);
+            visitor.noteTransmitted(msgId, 0);
+            // Pump frames both ways until quiescent (ACKs
+            // included); window 1 means strict alternation.
+            for (int round = 0; round < 40; round++) {
+                boolean moved = false;
+                while (!toGateway.isEmpty()) {
+                    gateway[0].receive(toGateway.remove(0));
+                    moved = true;
+                }
+                while (!toVisitor.isEmpty()) {
+                    visitor.receive(toVisitor.remove(0));
+                    moved = true;
+                }
+                if (!moved) break;
+            }
+            if (visitorMsgs.size() != step + 1) {
+                flowOk = false;
+                break;
+            }
+            String delivered = visitorMsgs.get(step);
+            String responseWire = delivered.substring(
+                    delivered.indexOf('|',
+                            delivered.indexOf('|') + 1) + 1);
+            BbsRadio.Response r =
+                    BbsRadio.parseResponse(responseWire);
+            if (r == null || !session.accepts("19XX01", r)
+                    || session.accepts("19XX99", r)) {
+                flowOk = false;
+                break;
+            }
+            session.applyVerified(r);
+            if (step == 1 && !session.more) flowOk = false;
+            if (step == 2 && session.more) flowOk = false;
+        }
+        check("bbs radio fake gateway connect/LIST/MORE/BYE",
+                flowOk && gatewayMsgs.size() == 4
+                        && visitorDelivered[0]
+                        && !session.connected
+                        && session.link.isEmpty(),
+                "gateway=" + gatewayMsgs.size()
+                        + " visitor=" + visitorMsgs.size());
+
+        // Fragmentation: long command at 180 and BT 64,
+        // window-1 order, retry after ACK timeout, dedupe.
+        final List<byte[]> sent = new ArrayList<>();
+        final List<String> got = new ArrayList<>();
+        final long[] now = {0};
+        BbsRadio.Transport tx = new BbsRadio.Transport(
+                "19XX02", BbsRadio.MAX_FRAGMENT_BT,
+                (frame, type, dst, msgId, fragIndex) ->
+                        sent.add(frame),
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        got.add(text);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) {
+                        got.add("delivery:" + ok);
+                    }
+                });
+        tx.setClock(() -> now[0]);
+        StringBuilder longJson = new StringBuilder(
+                "{\"v\":1,\"command\":\"");
+        for (int i = 0; i < 400; i++) longJson.append('x');
+        longJson.append("\"}");
+        int longId = tx.send("19XX01", longJson.toString(),
+                BbsRadio.TYPE_REQUEST);
+        check("bbs radio BT fragments <=64 window 1",
+                sent.size() == 1
+                        && Jl1Protocol.decodeFrame(sent.get(0))
+                                .payload.length
+                                == BbsRadio.MAX_FRAGMENT_BT
+                        && Jl1Protocol.decodeFrame(sent.get(0))
+                                .fragCount == 7);
+        // No ACK: retry only after the timeout from TX.
+        tx.noteTransmitted(longId, 0);
+        now[0] += BbsRadio.ACK_TIMEOUT_MS - 1;
+        tx.tick();
+        boolean noEarlyRetry = sent.size() == 1;
+        now[0] += 2;
+        tx.tick();
+        Jl1Protocol.Frame retry =
+                Jl1Protocol.decodeFrame(sent.get(1));
+        check("bbs radio retry after ACK timeout, RETX flag",
+                noEarlyRetry && sent.size() == 2
+                        && retry.fragIndex == 0
+                        && (retry.flags
+                                & Jl1Protocol
+                                        .FLAG_RETRANSMISSION)
+                                != 0);
+        // Exhaust attempts: bounded, delivery failure.
+        for (int i = 0; i < 6; i++) {
+            tx.noteTransmitted(longId, 0);
+            now[0] += BbsRadio.ACK_TIMEOUT_MS + 1;
+            tx.tick();
+        }
+        check("bbs radio retries bounded",
+                got.contains("delivery:false") && !tx.busy(),
+                "frames=" + sent.size());
+        // Oversize / undirected / self refused.
+        boolean refused = false;
+        try {
+            StringBuilder big = new StringBuilder();
+            for (int i = 0; i < BbsRadio.MAX_MESSAGE_BYTES + 1;
+                    i++) {
+                big.append('y');
+            }
+            tx.send("19XX01", big.toString(),
+                    BbsRadio.TYPE_REQUEST);
+        } catch (IllegalArgumentException e) {
+            refused = true;
+        }
+        try {
+            tx.send("*", "{}", BbsRadio.TYPE_REQUEST);
+            refused = false;
+        } catch (IllegalArgumentException e) {
+            // expected
+        }
+        check("bbs radio oversize/broadcast refused", refused);
+
+        // Inbound dedupe: same response twice -> delivered
+        // once, ACKed twice; overheard BBS not ACKed.
+        final List<byte[]> acks = new ArrayList<>();
+        final List<String> inbox = new ArrayList<>();
+        BbsRadio.Transport rx = new BbsRadio.Transport(
+                "19XX02", BbsRadio.MAX_FRAGMENT,
+                (frame, type, dst, msgId, fragIndex) ->
+                        acks.add(frame),
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        inbox.add(text);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) {
+                    }
+                });
+        Jl1Protocol.Frame responseFrame = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "19XX01", "19XX02",
+                "{\"v\":1}".getBytes(UTF8));
+        responseFrame.msgId = 77;
+        responseFrame.flags =
+                Jl1Protocol.FLAG_ACK_REQUESTED;
+        byte[] responseBytes =
+                Jl1Protocol.encodeFrame(responseFrame);
+        rx.receive(responseBytes);
+        rx.receive(responseBytes);
+        Jl1Protocol.Frame overheard = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "19XX01", "19XX99",
+                "{\"v\":1}".getBytes(UTF8));
+        overheard.msgId = 78;
+        rx.receive(Jl1Protocol.encodeFrame(overheard));
+        check("bbs radio dedupe re-ACK, overheard ignored",
+                inbox.size() == 1 && acks.size() == 2
+                        && Jl1Protocol.decodeFrame(acks.get(0))
+                                .type == BbsRadio.TYPE_ACK);
+
+        // Chat session ignores BBS types (no chat bubble).
+        final List<String> chatTexts = new ArrayList<>();
+        Jl1Protocol.Session chat = new Jl1Protocol.Session(
+                "19XX02", (frame, type, dst, msgId) -> {
+                },
+                new Jl1Protocol.Session.Events() {
+                    @Override public void onChat(String from,
+                            String dst, boolean broadcast,
+                            String text, int msgId, Double snr) {
+                        chatTexts.add(text);
+                    }
+                    @Override public void onAck(String from,
+                            int msgId, int bitmap, Double snr) {
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok, boolean confirmed,
+                            boolean broadcast) {
+                    }
+                    @Override public void onHeard(String id,
+                            Double snr, String grid) {
+                    }
+                    @Override public void onCq(String from,
+                            String text, Double snr) {
+                    }
+                    @Override public void onHello(String from,
+                            String grid, String info) {
+                    }
+                });
+        chat.receive(responseBytes, null);
+        check("bbs radio frames never become chat",
+                chatTexts.isEmpty());
+
+        // BT sub-op 5 payload + EVENT kind 9 + caps.
+        byte[] payload = FerriteLink.jl1BbsPayload(
+                BbsRadio.TYPE_REQUEST, "19XX01", 0x1234, 1, 3,
+                Jl1Protocol.FLAG_ACK_REQUESTED
+                        | Jl1Protocol.FLAG_MORE_FRAGMENTS,
+                "{\"v\":1}".getBytes(UTF8));
+        byte[] event = new byte[1 + responseBytes.length];
+        event[0] = (byte) FerriteLink.EVENT_BBS;
+        System.arraycopy(responseBytes, 0, event, 1,
+                responseBytes.length);
+        check("bbs radio BT sub-op5/EVENT9/caps codec",
+                payload[0] == FerriteLink.JL1_BBS
+                        && payload[1] == BbsRadio.TYPE_REQUEST
+                        && FerriteLink.parseEventBbs(event) != null
+                        && FerriteLink.parseEventBbs(
+                                new byte[]{5, 1, 2}) == null
+                        && SendRouter.isJl1SendSubOp(
+                                FerriteLink.JL1_BBS)
+                        && FerriteLink.CAP_JL1_BBS == 16
+                        && FerriteLink.SUB_BBS == 128);
+        boolean badKind = false;
+        try {
+            FerriteLink.jl1BbsPayload(BbsRadio.TYPE_RESPONSE,
+                    "19XX01", 1, 0, 1, 0,
+                    "{}".getBytes(UTF8));
+        } catch (IllegalArgumentException e) {
+            badKind = true;
+        }
+        check("bbs radio BT refuses response kind TX", badKind);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -3874,6 +6456,7 @@ public class Jl1Test {
         jl1LogParseRobustTests();
         gattWriteQueueTests();
         ferriteBadFrameRetryTests();
+        btRobustnessTests();
         ferriteJl1BinaryTests();
         ferriteHelloTimeoutRetryTests();
         sendRouterTests();
@@ -3888,6 +6471,12 @@ public class Jl1Test {
         backlog5Tests();
         backlog6Tests();
         historyTests();
+        quickTemplatesTests();
+        utf8EmojiTests();
+        encryptionTests();
+        keySetRecoveryTests();
+        bbsTests();
+        bbsRadioTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

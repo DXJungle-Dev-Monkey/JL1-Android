@@ -169,4 +169,183 @@ public final class SendRouter {
     public static boolean audioCaptureAllowed(boolean bluetoothMode) {
         return !bluetoothMode;
     }
+
+    // ------------------------------------- BT send queue / retry policy
+    //
+    // Field evidence 2026-12-25: short BT messages fine, longer
+    // (~28-33 chars, i.e. a multi-chunk GATT frame) failed with
+    // "radio refused: Radio could not parse the frame (bad-frame)".
+    // A bad-frame answer (type 0x80, seq 0) means the radio never
+    // parsed the request, so it cannot have queued anything on
+    // air: resending the whole frame is safe and cannot duplicate
+    // the message. A plain timeout is the opposite — the radio
+    // may have queued it and only the answer got lost — so a
+    // timeout is never auto-retried. STATUS_BUSY likewise means
+    // "not queued", so a bounded delayed retry is safe there too.
+    // There is no app-side message id in the JL1 request payload
+    // (the radio assigns the msg id in its answer), so the retry
+    // is byte-identical apart from the link seq.
+
+    /** JL1 sends (directed/CQ/quick) allowed to wait in queue. */
+    public static final int MAX_QUEUED_SENDS = 8;
+    /** Identical send tapped again within this window coalesces. */
+    public static final long COALESCE_MS = 2500;
+    /** Quiet gap between two JL1 sends to the radio. */
+    public static final long SEND_PACE_MS = 350;
+    /** Automatic whole-frame retries after a bad-frame answer. */
+    public static final int BAD_FRAME_MAX_RETRIES = 2;
+    /** Automatic retries after the radio answers STATUS_BUSY. */
+    public static final int BUSY_MAX_RETRIES = 2;
+
+    /** True for JL1 sub-ops that put a message on air. */
+    public static boolean isJl1SendSubOp(int subOp) {
+        return subOp == FerriteLink.JL1_SEND
+                || subOp == FerriteLink.JL1_CQ
+                || subOp == FerriteLink.JL1_QUICK
+                || subOp == FerriteLink.JL1_BBS;
+    }
+
+    /**
+     * May this request be resent after a bad-frame answer?
+     * HELLO keeps its own bounded retry in FerriteClient; AUTH is
+     * never auto-retried (PIN lockout caution, even though a
+     * bad-frame means the PIN was not parsed); the encryption
+     * config (sub-op 4) is never auto-retried either — resending
+     * a passphrase could re-trigger the radio's long key
+     * derivation (field bug 2026-12-25: radio reset while
+     * setting a key), so a garbled key-set is reported and the
+     * user retries manually, once. Everything else — JL1 sends
+     * above all — retries a bounded number of times.
+     */
+    public static boolean shouldRetryBadFrame(int type, int jl1SubOp,
+                                              int retriesUsed) {
+        if (retriesUsed >= BAD_FRAME_MAX_RETRIES) return false;
+        if (type == FerriteLink.AUTH) return false;
+        if (type == FerriteLink.HELLO) return false; // own policy
+        if (type == FerriteLink.JL1
+                && jl1SubOp == FerriteLink.JL1_ENC) return false;
+        if (type == FerriteLink.JL1) return true;
+        return type == FerriteLink.SUBSCRIBE
+                || type == FerriteLink.CMD
+                || type == FerriteLink.MORE;
+    }
+
+    /**
+     * Delay before bad-frame retry {@code retryIndex} (0-based).
+     * The grace period doubles as a guard against a stray
+     * bad-frame that belonged to an earlier garbled frame: if the
+     * real answer arrives during the grace period, the retry is
+     * cancelled and nothing is resent.
+     */
+    public static long badFrameRetryDelayMs(int retryIndex) {
+        return retryIndex <= 0 ? 700 : 1400;
+    }
+
+    /** May this JL1 send be resent after a STATUS_BUSY answer? */
+    public static boolean shouldRetryBusy(int type, int jl1SubOp,
+                                          int retriesUsed) {
+        return type == FerriteLink.JL1 && isJl1SendSubOp(jl1SubOp)
+                && retriesUsed < BUSY_MAX_RETRIES;
+    }
+
+    /** Delay before busy retry {@code retryIndex} (0-based). */
+    public static long busyRetryDelayMs(int retryIndex) {
+        return retryIndex <= 0 ? 1500 : 3000;
+    }
+
+    /**
+     * Duplicate-tap coalescing: an identical send still waiting
+     * in the queue always merges (beacon repeats under load must
+     * not pile up); one already in flight merges only when it
+     * was tapped again almost immediately (double tap), so an
+     * intentional repeat a few seconds later still sends.
+     */
+    public static boolean shouldCoalesce(boolean identicalQueued,
+                                         boolean identicalInFlight,
+                                         long inFlightAgeMs) {
+        if (identicalQueued) return true;
+        return identicalInFlight && inFlightAgeMs >= 0
+                && inFlightAgeMs <= COALESCE_MS;
+    }
+
+    /** "queued (2 waiting)" status for the bubble/console. */
+    public static String queuedMessage(int waiting) {
+        return waiting <= 1 ? "queued (1 waiting)"
+                : "queued (" + waiting + " waiting)";
+    }
+
+    /** Friendly queue-full refusal (never a raw error). */
+    public static String queueFullMessage(int waiting) {
+        return "Not sent — send queue full (" + waiting
+                + " waiting); wait a moment and resend";
+    }
+
+    /**
+     * User-friendly text for a failed BT send. Raw protocol
+     * strings ("bad-frame", "status 7", hex types) never reach
+     * the bubble; the console keeps the technical detail.
+     */
+    public static String friendlyBtError(int status, String raw) {
+        String text = raw == null ? "" : raw.trim();
+        String low = text.toLowerCase(java.util.Locale.US);
+        if (low.contains("printable ascii")
+                || low.contains("must be ascii")
+                || low.contains("non-ascii")
+                || low.contains("not ascii")) {
+            // Old radio firmware gate (pre UTF-8 JL1): the radio
+            // refused emoji/accented text. Never show the raw
+            // protocol wording; say what to do instead.
+            return "Not sent — radio firmware is too old for "
+                    + "emoji/accents; update Monkey Talkie "
+                    + "firmware, or send plain text";
+        }
+        if (low.contains("too long")
+                || low.contains("too large")
+                || low.contains("exceeds")
+                || low.contains("over the limit")) {
+            // Composed on-air budget: 64 bytes including the
+            // radio's identity/location; emoji cost 4 bytes.
+            return "Not sent — message too long for the radio: "
+                    + "max 64 bytes on air including "
+                    + "callsign/location (an emoji counts as 4, "
+                    + "an accented letter as 2); shorten it and "
+                    + "resend";
+        }
+        if (status == FerriteLink.STATUS_BUSY
+                || low.contains("busy")) {
+            return "Not sent — radio is busy transmitting; "
+                    + "wait a moment and resend";
+        }
+        if (status == FerriteLink.STATUS_BAD_FRAME
+                || low.contains("bad-frame")
+                || low.contains("bad frame")
+                || low.contains("could not parse")) {
+            return "Not sent — Bluetooth garbled the message; "
+                    + "move closer to the radio or reconnect, "
+                    + "then resend";
+        }
+        if (low.contains("disconnect") || low.contains("not connected")) {
+            return "Not sent — Monkey Talkie disconnected; "
+                    + "reconnect and resend";
+        }
+        if (low.contains("timeout") || low.contains("no answer")) {
+            // Honest: the radio may have queued it already.
+            return "No answer from the radio — the message may "
+                    + "still be queued on the radio; check before "
+                    + "resending";
+        }
+        if (low.contains("queue full")) return text;
+        if (status == FerriteLink.STATUS_NOT_AUTHORISED) {
+            return "Not sent — radio asks for its PIN "
+                    + "(Settings → Monkey Talkie)";
+        }
+        if (!text.isEmpty()
+                && !low.startsWith("status ")
+                && !low.contains("0x")) {
+            // A real reason from the radio ("decoder off", ...).
+            return text;
+        }
+        return "Not sent — radio refused ("
+                + FerriteLink.statusName(status) + ")";
+    }
 }

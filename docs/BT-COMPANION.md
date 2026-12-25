@@ -324,8 +324,78 @@ still waiting for its ACK when the app stopped returns as
 message id still turns it into the green check.
 
 The matching Monkey Talkie firmware is JL1 Chat Edition
-v1.0.13, in the web flash tool:
+v1.0.14, in the web flash tool:
 https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+
+## Encryption: key in the radio (v0.2.24, hardware-verified)
+
+Payload encryption (flag `0x10`, ChaCha20-Poly1305, readable
+callsign/grid prefix — see README) follows the identity rule:
+in Monkey Talkie mode the **key and logic live in the radio**
+and the app never encrypts app-side. The key is
+PBKDF2-HMAC-SHA256(passphrase UTF-8, salt
+`JL1 payload encryption v1`, **8192 rounds**, 32 bytes) —
+aligned with firmware fix `4cb66b9d`, which derives in chunks
+so the MCU watchdog stays fed. ⚠ A key set with an older
+build/firmware (50000 rounds) no longer matches: re-set the
+same passphrase on **both** sides.
+
+Settings → Encryption shows the radio ENC state from the
+STATUS answer extension (`[enc_on u8][has_key u8]
+[deriving u8][progress u8 %]` appended last, after the
+identity extension; progress 100 when idle; older firmware
+sends only the first 2 bytes or nothing, and the app shows
+"unknown" rather than guessing) and can change it with binary
+JL1 sub-op 4: `[4][on u8][key_len u8][passphrase UTF-8]`,
+where `key_len 0` keeps the key already in the radio (toggle
+only). Sub-op 4 answers immediately with
+`[status][enc_on][has_key][deriving][progress %]`; while
+`deriving=1` the app polls STATUS once a second showing
+"setting key… %" until deriving clears (60 s cap), holding
+renew/log-poll/JL1-send traffic meanwhile. The passphrase is
+never auto-retried or resent — not on bad-frame, busy,
+timeout or disconnect; after an interruption the app checks
+the ENC state and reports the verdict instead. Setting a key
+asks for confirmation first; the passphrase travels over the
+paired Bluetooth link only, the radio stores only the derived
+key, and the app does not store the passphrase. After every
+change the app re-reads STATUS and shows the radio's own
+state. Received decrypted text — or the 🔒 Encrypted message
+placeholder when the radio has no matching key — arrives
+through the event log as before and shows as a locked bubble.
+The app key (Audio mode) is not used in this mode. ⚠ Encrypted
+traffic may not be allowed on amateur/PMR/CB bands in many
+countries; checking local rules is the operator's
+responsibility (full EN+NL warning in the app and README).
+
+## BBS via radio frames (v0.2.24, JL5 audio mode)
+
+JL1 BBS-via-radio (public JungleBBS room through a gateway
+station, docs/BBS-CLIENT.md) needs arbitrary JL1 frame types
+(0xB request / 0xC response / 0xD transport ACK) through the
+radio, which sub-ops 0–4 cannot express. The app side is ready
+and defines the extension; firmware without it is never sent
+these bytes:
+
+- HELLO caps bit **16** (`CAP_JL1_BBS`) advertises support.
+- Binary JL1 **sub-op 5**: `[5][kind u8 0xB/0xD][dst_len][dst]
+  [msg_id u16 LE][frag_idx][frag_count][flags][payload_len]
+  [payload ≤ 64]`. The radio builds the frame with its own
+  callsign as source (identity stays in the radio), queues it
+  on the bounded TX path like directed chat, and answers
+  `[0][msg_id u16 LE]` or a refusal reason. ENC on must refuse
+  (public room). Fragmentation/ARQ (64-byte fragments, window 1)
+  lives in the app (`BbsRadio.Transport`); the gateway accepts
+  any fragment size up to 180.
+- SUBSCRIBE mask bit **128** (`SUB_BBS`) asks for **EVENT kind
+  9** pushes: `[9][raw JL1 frame bytes]` for every decoded
+  0xC/0xD frame addressed to the radio. The radio itself ACKs
+  directed 0xC fragments with 0xD (bitmap, as chat), so the app
+  never ACKs over Bluetooth. BBS frames must not become chat
+  bubbles or event-log chat; a short log line is fine.
+- Without caps bit 16 the app shows "BBS via radio needs a
+  Monkey Talkie firmware update (JL1 BBS), or use Audio mode"
+  and sends nothing.
 
 ## Honest limits
 

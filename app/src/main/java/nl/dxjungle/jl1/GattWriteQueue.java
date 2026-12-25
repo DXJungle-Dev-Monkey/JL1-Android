@@ -4,35 +4,73 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Serialised, paced GATT write queue for the Monkey Talkie Bluetooth
- * module. Pure Java (no Android types) so the pacing/queueing rules
- * are unit-tested with a fake transport. By DX Jungle — dxjungle.nl.
+ * Serialised, paced, frame-atomic GATT write queue for the Monkey
+ * Talkie Bluetooth module. Pure Java (no Android types) so the
+ * pacing/queueing rules are unit-tested with a fake transport.
+ * By DX Jungle — dxjungle.nl.
  *
  * Why this exists (field bug 2026-12-24, v0.2.11): HELLO and CMD
- * frames arrived garbled at the radio, which answered every one with
- * a bad-frame reply (type 0x80, seq 0) and the app then timed out.
- * The old write path preferred write-without-response (no link-layer
- * acknowledgement), paced chunks only 30 ms apart, let a fresh
- * write() call bypass that pacing gap entirely, ignored the write
- * status, and when Android refused to start a write it logged
- * "retrying shortly" but never actually retried — the chunk sat at
- * the head of the queue until some later write happened to pump it.
- * The firmware learned the same lesson on its side of the module
- * (LINK-36): 20-byte bursts 30 ms apart lost bytes on the bench,
- * 40 ms lost none, and it now uses a 50 ms gap (~280 B/s at the
- * module's 9600 baud resting rate). This queue mirrors that:
+ * frames arrived garbled at the radio, which answered every one
+ * with a bad-frame reply (type 0x80, seq 0) and the app then
+ * timed out. The old write path preferred write-without-response
+ * (no link-layer acknowledgement), paced chunks only 30 ms
+ * apart, let a fresh write() call bypass that pacing gap
+ * entirely, ignored the write status, and when Android refused
+ * to start a write it logged "retrying shortly" but never
+ * actually retried. The firmware learned the same lesson on its
+ * side of the module (LINK-36): 20-byte bursts 30 ms apart lost
+ * bytes on the bench, 40 ms lost none, and it now uses a 50 ms
+ * gap (~280 B/s at the module's 9600 baud resting rate).
  *
- * - one GATT write outstanding at a time, ever (Android rule);
- * - chunks of at most 20 bytes and at most MTU-3, whichever is
- *   smaller (the module forwards in 20-byte pieces);
- * - a 60 ms quiet gap after every chunk completes before the next
- *   chunk may start, and enqueueing more data cannot bypass it;
- * - a chunk is only dropped after a bounded number of failed
- *   attempts (refused start or failed status), with a log line —
- *   never silently, never stuck forever.
+ * Field bug 2026-12-25 (v0.2.17): short BT messages fine, longer
+ * ones (~28-33 chars = a ~42-48 byte frame = 3 chunks) failed
+ * with bad-frame, worse under load / app backgrounded. Audit
+ * findings in the v0.2.17 queue, fixed here:
  *
- * The caller picks the write type (see {@link #useWriteWithResponse})
- * and reports completion via {@link #onWriteComplete(boolean)}.
+ * - Pacing was measured from the write callback. With
+ *   write-without-response (or a fast callback) the callback
+ *   only means Android queued the write; in the background the
+ *   stack can then deliver several queued chunks to the module
+ *   in one burst when a connection event finally runs. Pacing
+ *   is now a minimum interval measured from chunk *start* and
+ *   enforced with an elapsed-time check: a scheduler that fires
+ *   early (interrupted sleep, throttled Handler) reschedules
+ *   for the remainder instead of bursting, and a scheduler
+ *   that fires late never "catches up" — the next interval
+ *   starts when the chunk actually goes out.
+ * - Multi-chunk frames (anything over one chunk, exactly the
+ *   failing size) now use a conservative profile: 16-byte
+ *   chunks, 110 ms minimum interval. A retry after bad-frame
+ *   uses the slow profile (10-byte chunks, 170 ms) via
+ *   {@link #enqueueSlow}, and any chunk failure puts the queue
+ *   in cautious mode for the next few frames.
+ * - Frames are atomic queue entries: chunks of one frame can
+ *   never interleave with another frame's chunks, whatever
+ *   thread enqueues (keepalive, event-log poll, JL1 send).
+ * - A chunk that exhausts its attempts used to be dropped
+ *   alone, leaving the rest of its frame (and, if the tail
+ *   chunk with the COBS delimiter was dropped, the whole next
+ *   frame) to be parsed as one garbled frame. Now the whole
+ *   frame is dropped and a single 0x00 resync delimiter is
+ *   sent before the next frame, so the radio parser is clean.
+ * - There was no write watchdog: a completion callback that
+ *   never arrived (background stack stall) wedged the queue
+ *   forever and every later frame piled up behind it. A chunk
+ *   with no callback within {@link #WRITE_TIMEOUT_MS} is
+ *   retried (bounded); the late callback, if it ever arrives,
+ *   is recognised as stale and eaten instead of retiring the
+ *   wrong chunk. Repeated watchdog hits notify
+ *   {@link #setOnStuck} so the transport can reconnect instead
+ *   of sitting silently wedged.
+ * - The queue was unbounded: sends under load piled up without
+ *   limit and stale frames went out minutes later. It is now
+ *   bounded; overflow is refused with a log line (the session
+ *   layer above bounds user sends much tighter and reports
+ *   "queued (n)" / queue-full to the user).
+ *
+ * The caller picks the write type (see
+ * {@link #useWriteWithResponse}) and reports completion via
+ * {@link #onWriteComplete(boolean)}.
  */
 public class GattWriteQueue {
     /** Starts one GATT write; false = Android refused to start it. */
@@ -43,6 +81,11 @@ public class GattWriteQueue {
     /** Runs a runnable after a delay (Handler/thread in the app). */
     public interface Scheduler {
         void after(long ms, Runnable r);
+    }
+
+    /** Monotonic clock for the elapsed-time pacing guard. */
+    public interface Clock {
+        long nowMs();
     }
 
     public interface Log {
@@ -56,43 +99,111 @@ public class GattWriteQueue {
 
     /** The module forwards in 20-byte pieces; never write more. */
     public static final int MAX_CHUNK = 20;
-    /** Quiet gap after each chunk (firmware LINK-36: 40 ms safe). */
+    /** Chunk size for multi-chunk (long) frames. */
+    public static final int LONG_CHUNK = 16;
+    /** Chunk size for the slow bad-frame retry profile. */
+    public static final int SLOW_CHUNK = 10;
+    /** Minimum interval between chunk starts, single-chunk frame. */
     public static final long PACE_MS = 60;
+    /** Minimum interval between chunk starts, multi-chunk frame. */
+    public static final long LONG_PACE_MS = 110;
+    /** Minimum interval between chunk starts, slow profile. */
+    public static final long SLOW_PACE_MS = 170;
     /** Delay before retrying a refused/failed chunk. */
     public static final long RETRY_MS = 200;
-    /** Total attempts per chunk before it is dropped with a log. */
+    /** Total attempts per chunk before the frame is dropped. */
     public static final int MAX_ATTEMPTS = 4;
+    /** No completion callback within this = wedged write. */
+    public static final long WRITE_TIMEOUT_MS = 3000;
+    /** Bounded queue: frames waiting + in flight. */
+    public static final int MAX_QUEUED_FRAMES = 16;
+    /** Frames kept cautious after any chunk failure. */
+    static final int CAUTIOUS_FRAMES = 4;
+
+    /** One whole frame: the atomic unit of this queue. */
+    private static final class Frame {
+        final byte[] data;
+        final boolean slow;
+        final boolean resync;
+        int offset; // bytes already acknowledged
+        int attempts; // attempts spent on the current chunk
+        int chunkLen; // length of the outstanding chunk
+
+        Frame(byte[] data, boolean slow, boolean resync) {
+            this.data = data;
+            this.slow = slow;
+            this.resync = resync;
+        }
+    }
 
     private final Sender sender;
     private final Scheduler scheduler;
+    private final Clock clock;
     private final Log log;
-    private final Deque<byte[]> queue = new ArrayDeque<>();
+    private final Deque<Frame> queue = new ArrayDeque<>();
     private int mtu = 23; // BLE default until negotiated
     private boolean paused; // e.g. while descriptor writes run
     private boolean busy; // a write is outstanding
-    private boolean pacing; // inside the quiet gap / retry delay
-    private int attempts; // attempts spent on the head chunk
+    private boolean pacing; // a pace timer is already scheduled
     private int generation; // invalidates scheduled pumps on clear()
+    private long nextAllowedAt; // earliest next chunk start (clock)
+    private int writeToken; // identifies the outstanding chunk
+    private int staleCallbacks; // late callbacks still expected
+    private int cautiousFrames; // frames left in cautious mode
+    private int watchdogHits; // consecutive callback timeouts
+    private Runnable onStuck;
 
     public GattWriteQueue(Sender sender, Scheduler scheduler, Log log) {
+        this(sender, scheduler,
+                () -> System.nanoTime() / 1000000L, log);
+    }
+
+    public GattWriteQueue(Sender sender, Scheduler scheduler,
+                          Clock clock, Log log) {
         this.sender = sender;
         this.scheduler = scheduler;
+        this.clock = clock;
         this.log = log;
     }
 
     /**
-     * Prefer write-with-response whenever the characteristic offers
-     * it: the completion callback then means the module actually
-     * acknowledged the chunk, instead of Android merely queueing a
-     * fire-and-forget write that the module may drop under load.
-     * Write-without-response is only for characteristics that offer
-     * nothing else (then the pacing gap is the only protection).
+     * Prefer write-with-response whenever the characteristic
+     * offers it: the completion callback then means the module
+     * actually acknowledged the chunk, instead of Android merely
+     * queueing a fire-and-forget write that the module may drop
+     * under load. Write-without-response is only for
+     * characteristics that offer nothing else (then the pacing
+     * interval is the only protection, which is why it is
+     * measured from chunk start, not from the callback).
      */
     public static boolean useWriteWithResponse(int properties) {
         return (properties & PROPERTY_WRITE) != 0;
     }
 
-    /** Chunk size for the negotiated MTU, capped at the module's 20. */
+    /**
+     * Chunk size for one frame: slow profile and cautious mode
+     * shrink chunks; any frame that needs more than one chunk
+     * uses the long profile. Always capped by MTU-3 and by the
+     * module's 20-byte forwarding piece.
+     */
+    public static int chunkSizeFor(int frameLen, boolean slow,
+                                   boolean cautious, int mtu) {
+        int cap = Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
+        int want = slow ? SLOW_CHUNK
+                : (cautious || frameLen > cap) ? LONG_CHUNK
+                : MAX_CHUNK;
+        return Math.max(1, Math.min(want, cap));
+    }
+
+    /** Minimum chunk-start interval for one frame profile. */
+    public static long paceMsFor(int frameLen, boolean slow,
+                                 boolean cautious, int mtu) {
+        if (slow) return SLOW_PACE_MS;
+        int cap = Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
+        return (cautious || frameLen > cap) ? LONG_PACE_MS : PACE_MS;
+    }
+
+    /** Normal chunk size for the negotiated MTU (module cap 20). */
     public synchronized int chunkSize() {
         return Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
     }
@@ -109,96 +220,227 @@ public class GattWriteQueue {
         if (!paused) pump();
     }
 
-    public synchronized int pendingChunks() { return queue.size(); }
+    public synchronized boolean isPaused() { return paused; }
+
+    /** Frames waiting + in flight (resync delimiters excluded). */
+    public synchronized int pendingFrames() {
+        int n = 0;
+        for (Frame f : queue) if (!f.resync) n++;
+        return n;
+    }
+
+    /** Chunks still to go out across all queued frames. */
+    public synchronized int pendingChunks() {
+        int n = 0;
+        for (Frame f : queue) {
+            int chunk = chunkSizeFor(f.data.length, f.slow,
+                    cautiousFrames > 0, mtu);
+            int left = f.data.length - f.offset;
+            n += (left + chunk - 1) / chunk;
+        }
+        return n;
+    }
+
+    /**
+     * Called when write callbacks keep timing out: the GATT
+     * stack is wedged and only a reconnect will clear it.
+     */
+    public synchronized void setOnStuck(Runnable onStuck) {
+        this.onStuck = onStuck;
+    }
 
     /** Drop everything (disconnect); scheduled pumps become no-ops. */
     public synchronized void clear() {
         queue.clear();
         busy = false;
         pacing = false;
-        attempts = 0;
+        paused = false;
+        staleCallbacks = 0;
+        watchdogHits = 0;
+        nextAllowedAt = 0;
         generation++;
     }
 
-    /** Queue bytes, chunked to the current MTU/module limit, FIFO. */
-    public synchronized void enqueue(byte[] data) {
-        int chunk = chunkSize();
-        for (int i = 0; i < data.length; i += chunk) {
-            int n = Math.min(chunk, data.length - i);
-            byte[] part = new byte[n];
-            System.arraycopy(data, i, part, 0, n);
-            queue.add(part);
-        }
-        pump();
+    /**
+     * Queue one whole frame, atomically. Returns false (with a
+     * log line) when the bounded queue is full — never silently
+     * queued forever, never silently dropped.
+     */
+    public synchronized boolean enqueue(byte[] data) {
+        return enqueueFrame(data, false);
     }
 
     /**
-     * The outstanding write finished. Success retires the head chunk;
-     * failure retries it (bounded). Either way the pacing gap runs
-     * before the next chunk may start.
+     * Queue one frame on the slow profile (10-byte chunks,
+     * 170 ms interval): the bad-frame retry path.
+     */
+    public synchronized boolean enqueueSlow(byte[] data) {
+        return enqueueFrame(data, true);
+    }
+
+    private boolean enqueueFrame(byte[] data, boolean slow) {
+        if (data == null || data.length == 0) return true;
+        if (pendingFrames() >= MAX_QUEUED_FRAMES) {
+            log.log("BLE write queue full (" + MAX_QUEUED_FRAMES
+                    + " frames); frame refused — link too slow, "
+                    + "reconnect if this persists");
+            return false;
+        }
+        queue.add(new Frame(data.clone(), slow, false));
+        pump();
+        return true;
+    }
+
+    /**
+     * The outstanding write finished. Success retires the chunk;
+     * failure retries it (bounded), then drops the whole frame
+     * with a resync delimiter. A callback that arrives after
+     * its chunk already timed out is stale and eaten here so it
+     * cannot retire the retry chunk by mistake.
      */
     public synchronized void onWriteComplete(boolean success) {
-        if (!busy) return; // stale/duplicate callback
+        if (staleCallbacks > 0) {
+            staleCallbacks--;
+            log.log("BLE write callback arrived after its chunk "
+                    + "timed out; ignoring the stale callback");
+            return;
+        }
+        if (!busy) return; // duplicate callback, nothing outstanding
         busy = false;
+        Frame frame = queue.peek();
+        if (frame == null) return;
         if (success) {
-            queue.poll();
-            attempts = 0;
-            pace(PACE_MS);
-        } else {
-            attempts++;
-            if (attempts >= MAX_ATTEMPTS) {
+            watchdogHits = 0;
+            frame.offset += frame.chunkLen;
+            frame.attempts = 0;
+            if (frame.offset >= frame.data.length) {
                 queue.poll();
-                attempts = 0;
-                log.log("BLE write failed " + MAX_ATTEMPTS
-                        + " times; chunk dropped (frame will be "
-                        + "retried by the link layer)");
-            } else {
-                log.log("BLE write failed; retrying chunk (attempt "
-                        + (attempts + 1) + "/" + MAX_ATTEMPTS + ")");
+                if (cautiousFrames > 0) cautiousFrames--;
             }
-            pace(RETRY_MS);
+            pace();
+        } else {
+            failChunk(frame, "BLE write failed");
         }
     }
 
     private void pump() {
-        if (paused || busy || pacing || queue.isEmpty()) return;
-        byte[] chunk = queue.peek();
+        if (paused || busy || queue.isEmpty()) return;
+        long now = clock.nowMs();
+        if (now < nextAllowedAt) {
+            // Elapsed-time guard: however early the scheduler
+            // fired, the next chunk does not start before its
+            // interval. Reschedule for the remainder.
+            schedulePace(nextAllowedAt - now);
+            return;
+        }
+        Frame frame = queue.peek();
+        boolean cautious = cautiousFrames > 0;
+        int chunk = chunkSizeFor(frame.data.length, frame.slow,
+                cautious, mtu);
+        int n = Math.min(chunk, frame.data.length - frame.offset);
+        byte[] part = new byte[n];
+        System.arraycopy(frame.data, frame.offset, part, 0, n);
+        frame.chunkLen = n;
         busy = true;
+        // Interval measured from chunk start: even an instant
+        // callback (write-without-response queued in the stack)
+        // cannot make the next chunk start early, and a late
+        // scheduler cannot create a catch-up burst.
+        nextAllowedAt = now + paceMsFor(frame.data.length,
+                frame.slow, cautious, mtu);
+        final int token = ++writeToken;
+        final int gen = generation;
         boolean started;
         try {
-            started = sender.send(chunk.clone());
+            started = sender.send(part);
         } catch (RuntimeException e) {
             started = false;
         }
         if (!started) {
-            // Android refused (another GATT operation outstanding,
-            // stack busy, ...). Actually schedule the retry this
-            // time instead of leaving the chunk stuck at the head.
+            // Android refused (another GATT operation
+            // outstanding, stack busy, ...). Actually schedule
+            // the retry instead of leaving the chunk stuck.
             busy = false;
-            attempts++;
-            if (attempts >= MAX_ATTEMPTS) {
-                queue.poll();
-                attempts = 0;
-                log.log("BLE write refused by Android " + MAX_ATTEMPTS
-                        + " times; chunk dropped (frame will be "
-                        + "retried by the link layer)");
-            } else {
-                log.log("BLE write refused by Android; retrying in "
-                        + RETRY_MS + " ms (attempt " + (attempts + 1)
-                        + "/" + MAX_ATTEMPTS + ")");
+            failChunk(frame, "BLE write refused by Android");
+            return;
+        }
+        // Watchdog: a callback that never comes must not wedge
+        // the queue (and every frame behind it) forever.
+        scheduler.after(WRITE_TIMEOUT_MS, () -> {
+            synchronized (GattWriteQueue.this) {
+                if (gen != generation || !busy
+                        || token != writeToken) return;
+                busy = false;
+                staleCallbacks++;
+                watchdogHits++;
+                log.log("BLE write callback missing for "
+                        + WRITE_TIMEOUT_MS + " ms; retrying chunk "
+                        + "(link may be wedged)");
+                Frame head = queue.peek();
+                if (head != null) failChunk(head, "BLE write timed out");
+                if (watchdogHits >= MAX_ATTEMPTS && onStuck != null) {
+                    watchdogHits = 0;
+                    onStuck.run();
+                }
             }
-            pace(RETRY_MS);
+        });
+    }
+
+    /**
+     * One chunk attempt failed (refused start, failed status or
+     * callback timeout). Retry the same chunk bounded times,
+     * then drop the whole frame and resync the radio parser
+     * with a lone delimiter before anything else goes out.
+     */
+    private void failChunk(Frame frame, String what) {
+        cautiousFrames = Math.max(cautiousFrames, CAUTIOUS_FRAMES);
+        frame.attempts++;
+        if (frame.attempts >= MAX_ATTEMPTS) {
+            queue.poll();
+            log.log(what + " " + MAX_ATTEMPTS
+                    + " times; whole frame dropped ("
+                    + frame.data.length + " B) — the session layer "
+                    + "retries it after the radio's bad-frame answer");
+            if (!frame.resync && frame.offset > 0) {
+                // Part of the frame reached the radio and its
+                // COBS delimiter never will: flush the parser so
+                // the next frame is not glued onto the remains.
+                Frame resync = new Frame(new byte[]{0}, true, true);
+                Deque<Frame> rest = new ArrayDeque<>(queue);
+                queue.clear();
+                queue.add(resync);
+                queue.addAll(rest);
+            }
+        } else {
+            log.log(what + "; retrying chunk in " + RETRY_MS
+                    + " ms (attempt " + (frame.attempts + 1) + "/"
+                    + MAX_ATTEMPTS + ")");
+        }
+        nextAllowedAt = Math.max(nextAllowedAt,
+                clock.nowMs() + RETRY_MS);
+        pace();
+    }
+
+    /** Schedule the next pump at/after nextAllowedAt (once). */
+    private void pace() {
+        if (paused || busy || queue.isEmpty()) return;
+        long wait = nextAllowedAt - clock.nowMs();
+        if (wait <= 0) {
+            pump();
+        } else {
+            schedulePace(wait);
         }
     }
 
-    private void pace(long ms) {
+    private void schedulePace(long waitMs) {
+        if (pacing) return;
         pacing = true;
         final int gen = generation;
-        scheduler.after(ms, () -> {
+        scheduler.after(Math.max(1, waitMs), () -> {
             synchronized (GattWriteQueue.this) {
                 if (gen != generation) return;
                 pacing = false;
-                pump();
+                pump(); // re-checks elapsed time; may reschedule
             }
         });
     }

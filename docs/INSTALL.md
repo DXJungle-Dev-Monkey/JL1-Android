@@ -14,14 +14,14 @@ Talkie 950 Pro.
 ## Wat je nodig hebt
 
 - Een Android-telefoon met **Android 7.0 of nieuwer**
-- ± 1 MB vrije ruimte (de app is 674 KB)
+- ± 1 MB vrije ruimte (de app is 738 KB)
 - Voor de eerste test: een tweede telefoon met JL1 Chat, JungleLink Studio
   op dxjungle.nl, of een portofoon op 434.750 FM
 
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.17.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk)**
+**[JL1Chat-v0.2.24.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.17 is
-`481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.24 is
+`618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.17.apk`.
+  `JL1Chat-v0.2.24.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -149,6 +149,25 @@ verbindt de app zelf opnieuw met groeiende pauzes (2 s tot 60 s); de
 status staat in Settings en op de notificatie. Verbreken in Settings
 of via de notificatie stopt alles voor deze app-sessie.
 
+**Nieuw in v0.2.24 — BBS, versleuteling, emoji, Quick-knop:**
+het **BBS-tabblad** heeft twee gescheiden clients: **📻 BBS
+via JL1-radio (JL5 audio-modus)** bezoekt de publieke
+JungleBBS-room via een gatewaystation (alleen publiek, ENC
+uit, geen wachtwoord in de ether) en **🌐 BBS via internet**
+is de volledige JungleBBS-terminal met je DX Jungle-account —
+BBS wordt later verder uitgebreid. **Settings → Encryption**
+(standaard uit, op hardware geverifieerd) versleutelt de
+woorden van chat/CQ/Quick Send met een gedeelde passphrase;
+⚠ versleuteld verkeer is op amateur-/PMR-/CB-banden in veel
+landen mogelijk niet toegestaan — controleer je lokale
+regels; in Monkey Talkie-modus leeft de sleutel in de porto
+en zet je hem via Bluetooth. Emoji/UTF-8 versturen schoon,
+een ⚡ Quick-knop naast Send opent de bewerkbare templates,
+de gesprekschips scrollen zijwaarts en Bluetooth-verzendingen
+gaan in een wachtrij met bad-frame auto-retry.
+Berichtenhistorie/verwijderen en ACK-retries (max 3
+standaard) uit v0.2.17 zijn er nog steeds.
+
 **Nieuw in v0.2.17 — historie, ACK-retries, watchdog:**
 verzonden en ontvangen berichten worden op de telefoon
 bewaard en komen na een app-herstart terug (per chat en in
@@ -257,8 +276,8 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.17.apk` heet en volledig is gedownload
-(674 KB) — download opnieuw als het kleiner is.
+het bestand echt `JL1Chat-v0.2.24.apk` heet en volledig is gedownload
+(738 KB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
 Meestal één van deze: te weinig vrije ruimte, een beschadigde download
@@ -294,7 +313,7 @@ telefoon bewaard — de historie komt na een herstart terug.
 - Broncode en releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
 - Het JL1-protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
 - Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
-- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.13): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
+- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.14): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
 
 JL1 Chat wordt ontwikkeld door **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌

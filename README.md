@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk"><strong>⬇ Download JL1 Chat v0.2.17 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk"><strong>⬇ Download JL1 Chat v0.2.24 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 674 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 738 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.17.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.17.apk)
+- **Direct APK:** [JL1Chat-v0.2.24.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.17 release APK:
+SHA-256 of the v0.2.24 release APK:
 
 ```
-481c7af1790e7109af7902bf6938f02dc5cbc994d639e19e3f3c2bb1077e6487
+618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec
 ```
 
 ## Screenshots
@@ -72,8 +72,53 @@ SHA-256 of the v0.2.17 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.17)
+## Features (v0.2.24)
 
+- **📻 BBS via JL1 radio (JL5 audio mode) + 🌐 BBS via internet
+  (new)** — the BBS tab has two clearly separate clients. Via
+  radio you visit the public JungleBBS room through a gateway
+  station (a member's JungleLink Studio + radio at the home
+  station): `login@19XX01` gateway field (fictional example),
+  Connect via radio, LIST/HELP/POST/MORE/BYE, public only (ENC
+  must be off, no private mail), one-use HTTPS grants from your
+  login — no password ever goes on air — and receipt-verified
+  replies. Via internet is the full JungleBBS client: log in
+  with your DX Jungle account and use the terminal (bulletins,
+  mail, who is on, files, games) plus the Signal Reporter view.
+  BBS will be expanded further in later versions. Details
+  (EN+NL): [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
+- **🔒 Encryption (new, hardware-verified)** — Settings →
+  Encryption encrypts the words of chat/CQ/Quick Send with a
+  passphrase both sides share (default OFF, with a prominent
+  warning: encrypted traffic may not be allowed on
+  amateur/PMR/CB bands in many countries — checking your local
+  rules is your responsibility; callsign/grid stay readable).
+  Audio mode uses the app key; Monkey Talkie mode keeps the key
+  **in the radio**, set over Bluetooth from Settings, and the
+  app never encrypts app-side there. See the Encryption
+  section below.
+- **😀 Emoji / UTF-8 (new)** — emoji and accented text send
+  cleanly over Bluetooth and Audio (an emoji counts as 4 bytes
+  of the radio's 64-byte composed budget; the radio screen
+  shows '?' for emoji glyphs, chat bubbles show the real
+  emoji). Quick Send templates are byte-aware (max 48 UTF-8
+  bytes).
+- **⚡ Quick button beside Send + editable templates (new)** —
+  a ⚡ Quick button next to the composer's Send button opens
+  the 16 templates and sends the tapped one to the open chat
+  (directed with ACK in a station chat, broadcast in
+  Channel/All messages); it hides while typing so the composer
+  keeps full width. Templates are editable in the Quick Send
+  tab (✎, persisted, reset per slot or all).
+- **Scrollable conversation chips (new)** — the All messages /
+  Channel / heard-station chips scroll sideways at natural
+  width instead of being squeezed on narrow screens.
+- **Bad-frame auto-retry + send queue (new)** — Bluetooth
+  multi-chunk writes are frame-atomic with slower pacing,
+  bad-frame answers retry automatically slower (max 2), and
+  sends queue (8 waiting, paced, duplicate taps coalesce,
+  queued count in the header); a disconnect fails queued sends
+  visibly instead of losing them.
 - **Message history that survives a restart** — sent and
   received messages are stored on the phone and come back
   after an app restart: per chat and in All messages, with
@@ -328,15 +373,121 @@ dxjungle.nl.
 | Location (coarse/fine) | Send location Grid / Grid+GPS, distance to heard stations | Only if you switch Send location on; default Off |
 | Bluetooth scan/connect | Monkey Talkie mode (Ferrite link over BLE) | Only when you choose Monkey Talkie in Settings → Connection |
 | Notifications / foreground service / wake lock | Keep the Monkey Talkie link open with the screen off | Only while connected in Monkey Talkie mode; quiet notification, no sound |
-| Internet / network state | PSK Reporter reporting | Only used when you switch PSK Reporter on (default off) |
+| Internet / network state | PSK Reporter reporting; JungleBBS client (BBS tab) | PSK Reporter only when switched on (default off); BBS only when you log in there |
 
-No account, no analytics, no tracking, no server of ours. Messages and
-settings are stored on the phone only (app-private storage). The only network
-traffic the app can generate is the opt-in PSK Reporter report (your
-callsign, grid, and the stations you heard — that is what PSK Reporter is
-for). Your location is only transmitted over the radio if you explicitly
+No analytics, no tracking. Messages and settings are stored on the
+phone only (app-private storage). Network traffic only happens when
+you switch it on: the opt-in PSK Reporter report (your callsign,
+grid, and the stations you heard — that is what PSK Reporter is
+for) and the JungleBBS client when you log in there (your DX Jungle
+account on dxjungle.nl, or your own home server). Your location is only transmitted over the radio if you explicitly
 choose Grid or Grid+GPS, and then it is part of the message text, visible
 to everyone who hears it — like on the Monkey Talkie.
+
+## JungleBBS client (BBS tab, new in v0.2.24)
+
+The **BBS tab** has two separate clients. **📻 BBS via JL1 radio
+(gateway, JL5 audio mode)** visits the public JungleBBS room over JL1 radio through
+a gateway station (a member's updated JungleLink Studio + radio at
+the home station): `login@19XX01` gateway field (fictional example),
+Connect via radio, LIST/HELP/POST/MORE/BYE, public only, ENC must
+be off, one-use HTTPS grants from your login (no password on air),
+receipt-verified replies. **🌐 BBS via internet** is the full
+**JungleBBS** internet client on [dxjungle.nl](https://dxjungle.nl):
+log in with your DX Jungle website account and use the BBS terminal
+(bulletins, mail, who is on, files, games) from the phone, plus a
+**Signal Reporter** view with the latest PSK Reporter spots. The
+server address is configurable, so a home server you switch on
+works too (plain `http://` on your LAN only after an explicit
+warning). The password is memory-only unless you tick "remember",
+in which case it is stored encrypted under an Android Keystore
+key; logout clears it. Details (EN+NL):
+[docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
+
+## Encryption 🔒 (new in v0.2.24, hardware-verified)
+
+Settings → **Encryption** can encrypt the *words* of chat, CQ and
+Quick Send messages (ChaCha20-Poly1305, key from a passphrase both
+sides share). Default is **OFF**. The JL1 header and a readable
+prefix (`PD1XYZ JO22NC `, `CQ PD1XYZ JO22NC `) stay in the clear, so
+your callsign/identification — and grid, when Send location is on —
+remain readable; HELLO/beacon stay plain. Without the matching key
+a received message shows as **🔒 Encrypted message** (routing and
+ACKs work as usual). Encrypted messages fit in one fragment
+(payload ≤ 120 bytes), so the text is shorter than plain chat
+(about 77 bytes with a callsign+grid prefix; emoji count as 4
+bytes) — too-long messages are refused with an explanation, never
+cut off.
+
+Which key is used depends on the mode, and the app says so in
+Settings: **Audio mode** encrypts in the app with the *app key*
+(only the derived key is stored on the phone, never the
+passphrase); **Monkey Talkie mode** keeps encryption and the key
+*in the radio* — the app shows the radio ENC state, can set the
+key in the radio over Bluetooth (with confirmation), and never
+encrypts app-side there. The app key is not used in Monkey Talkie
+mode.
+
+> ⚠ **WARNING:** Encrypted traffic may not be allowed on amateur,
+> PMR or CB bands in many countries. It is your responsibility to
+> check your local rules before switching this on. Your
+> callsign/identification stays readable (header + prefix), both
+> sides need the same key, and a lost key means the messages stay
+> unreadable.
+
+> ⚠ **Re-set old keys on both sides:** the key derivation is now
+> PBKDF2-HMAC-SHA256 with **8192 rounds** (salt
+> `JL1 payload encryption v1`), aligned with the fixed Monkey
+> Talkie firmware, which derives in chunks and reports progress
+> ("setting key… %") while the app polls the radio status. A key
+> set with an older build/firmware (50000 rounds) no longer
+> matches, even with the same passphrase — re-set the same
+> passphrase on **both** sides (app key and/or radio key) before
+> using encryption.
+
+### Versleuteling 🔒 (nieuw in v0.2.24, op hardware geverifieerd)
+
+Settings → **Encryption** kan de *woorden* van chat-, CQ- en
+Quick Send-berichten versleutelen (ChaCha20-Poly1305, sleutel uit
+een passphrase die beide kanten delen). Standaard **UIT**. De
+JL1-header en een leesbare prefix (`PD1XYZ JO22NC `,
+`CQ PD1XYZ JO22NC `) blijven leesbaar, dus je
+callsign/identificatie — en grid, als Send location aan staat —
+blijven zichtbaar; HELLO/beacon blijven onversleuteld. Zonder de
+juiste sleutel zie je **🔒 Encrypted message** (routering en ACKs
+werken zoals altijd). Versleutelde berichten passen in één
+fragment (payload ≤ 120 bytes), dus de tekst is korter dan gewone
+chat (ongeveer 77 bytes met callsign+grid-prefix; emoji tellen
+als 4 bytes) — te lange berichten worden geweigerd met uitleg,
+nooit afgekapt.
+
+Welke sleutel wordt gebruikt hangt af van de modus, en de app zegt
+dat in Settings: **Audio-modus** versleutelt in de app met de
+*app-sleutel* (alleen de afgeleide sleutel wordt op de telefoon
+bewaard, nooit de passphrase); **Monkey Talkie-modus** houdt
+versleuteling en sleutel *in de porto* — de app toont de
+ENC-status van de porto, kan de sleutel via Bluetooth in de porto
+zetten (met bevestiging), en versleutelt daar nooit zelf. De
+app-sleutel wordt in Monkey Talkie-modus niet gebruikt.
+
+> ⚠ **WAARSCHUWING:** Versleuteld verkeer is op amateur-, PMR- of
+> CB-banden in veel landen mogelijk niet toegestaan. Het is jouw
+> verantwoordelijkheid om de lokale regels te controleren voordat
+> je dit aanzet. Je callsign/identificatie blijft leesbaar
+> (header + prefix), beide kanten hebben dezelfde sleutel nodig,
+> en een verloren sleutel betekent dat de berichten onleesbaar
+> blijven.
+
+> ⚠ **Zet oude sleutels opnieuw aan beide kanten:** de
+> sleutelafleiding is nu PBKDF2-HMAC-SHA256 met **8192 rondes**
+> (salt `JL1 payload encryption v1`), gelijk aan de herstelde
+> Monkey Talkie-firmware, die in stukjes afleidt en voortgang
+> meldt ("setting key… %") terwijl de app de portostatus
+> opvraagt. Een sleutel die met een oudere build/firmware is
+> gezet (50000 rondes) past niet meer, ook niet met dezelfde
+> passphrase — zet dezelfde passphrase opnieuw aan **beide**
+> kanten (app-sleutel en/of porto-sleutel) voordat je
+> versleuteling gebruikt.
 
 ## Bluetooth — Monkey Talkie mode (experimental)
 
@@ -398,7 +549,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.17 (versionCode 20).
+target SDK 34, version 0.2.24 (versionCode 27).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -428,7 +579,11 @@ javac -encoding UTF-8 -d /tmp/jl1test \
   app/src/main/java/nl/dxjungle/jl1/AudioWatchdog.java \
   app/src/main/java/nl/dxjungle/jl1/PrefsSanity.java \
   app/src/main/java/nl/dxjungle/jl1/PttSettings.java \
-  app/src/main/java/nl/dxjungle/jl1/MessageHistory.java tests/Jl1Test.java
+  app/src/main/java/nl/dxjungle/jl1/MessageHistory.java \
+  app/src/main/java/nl/dxjungle/jl1/QuickTemplates.java \
+  app/src/main/java/nl/dxjungle/jl1/Jl1Crypto.java \
+  app/src/main/java/nl/dxjungle/jl1/BbsClient.java \
+  app/src/main/java/nl/dxjungle/jl1/BbsRadio.java tests/Jl1Test.java
 java -cp /tmp/jl1test Jl1Test
 ```
 
@@ -513,7 +668,7 @@ JL1 Chat is a working test build, not a finished product:
   — the JL1 protocol, documented for other developers.
 - **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
   — handheld firmware (Ferrite-based) with the JL1 background decoder,
-  P2000 FLEX and more; JL1 Chat Edition v1.0.13 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+  P2000 FLEX and more; JL1 Chat Edition v1.0.14 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 - **JL1 Chat** (this repo) — the Android client.
 
 ## Contributing

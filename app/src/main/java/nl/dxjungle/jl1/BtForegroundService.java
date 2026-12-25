@@ -33,6 +33,16 @@ import android.os.PowerManager;
  * Started only from the foreground, when the user taps a device to
  * connect (Android 14 foreground-service rules). Audio mode never
  * starts it. By DX Jungle — dxjungle.nl.
+ *
+ * Background robustness (2026-12-25): status/unread refreshes used
+ * to call startForegroundService unguarded — from the background
+ * (link drop while screen off) that throws
+ * ForegroundServiceStartNotAllowedException on Android 12+ and
+ * could crash the very reconnect path it was reporting. Starts
+ * are now guarded and recorded in {@link #lastError()}, a manual
+ * stop immediately blocks refresh-resurrection, and the
+ * notification title says "reconnecting" while the link is down
+ * instead of claiming "connected".
  */
 public class BtForegroundService extends Service {
     private static final String CHANNEL_ID = "jl1_monkey_talkie";
@@ -45,6 +55,7 @@ public class BtForegroundService extends Service {
     private static volatile String statusText = "Monkey Talkie connected";
     private static volatile int unreadCount;
     private static volatile Runnable disconnectCallback;
+    private static volatile String lastError = "";
 
     private PowerManager.WakeLock wakeLock;
 
@@ -55,15 +66,32 @@ public class BtForegroundService extends Service {
 
     public static boolean isRunning() { return running; }
 
-    /** Start (from the foreground) or refresh the notification. */
+    /**
+     * Last foreground-start failure ("" = none), for the UI to
+     * surface instead of the link silently losing its service.
+     */
+    public static String lastError() { return lastError; }
+
+    /**
+     * Start (from the foreground) or refresh the notification.
+     * Guarded: starting a foreground service from the background
+     * throws on Android 12+, and a status refresh must never
+     * crash the reconnect path it is reporting on.
+     */
     public static void start(Context context, String status) {
         statusText = status;
         Intent intent = new Intent(context, BtForegroundService.class);
         intent.putExtra(EXTRA_STATUS, status);
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+            lastError = "";
+        } catch (RuntimeException e) {
+            lastError = "Foreground service could not start: "
+                    + e.getMessage();
         }
     }
 
@@ -80,7 +108,14 @@ public class BtForegroundService extends Service {
     }
 
     public static void stop(Context context) {
-        context.stopService(new Intent(context, BtForegroundService.class));
+        // Block refresh-resurrection immediately: a late status
+        // update racing this stop must not restart the service
+        // after a manual disconnect.
+        running = false;
+        try {
+            context.stopService(new Intent(context,
+                    BtForegroundService.class));
+        } catch (RuntimeException ignored) { }
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
@@ -93,23 +128,48 @@ public class BtForegroundService extends Service {
             else stopSelf();
             return START_NOT_STICKY;
         }
-        if (intent != null && intent.hasExtra(EXTRA_STATUS)) {
-            statusText = intent.getStringExtra(EXTRA_STATUS);
-        }
+        // statusText (static) is authoritative: an intent extra
+        // can be older than a refresh that raced this start.
         createChannel();
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo
+                                .FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (RuntimeException e) {
+            // e.g. connectedDevice prerequisites not met on
+            // Android 14 (no BLUETOOTH_CONNECT grant): fail
+            // visibly via lastError instead of crashing, and do
+            // not claim to be running.
+            running = false;
+            lastError = "Foreground service refused: "
+                    + e.getMessage();
+            stopSelf();
+            return START_NOT_STICKY;
         }
         running = true;
+        lastError = "";
         acquireWakeLock();
         // Not sticky: if Android kills us anyway, a restarted shell
         // without the Activity's BLE session would lie about being
         // connected. The user reconnects from Settings.
         return START_NOT_STICKY;
+    }
+
+    /**
+     * Android 15+ foreground-service timeout (no @Override: the
+     * compile SDK is 34, the runtime still dispatches by
+     * signature). Stop cleanly rather than being killed with a
+     * stale "connected" notification.
+     */
+    public void onTimeout(int startId) {
+        running = false;
+        releaseWakeLock();
+        stopSelf();
     }
 
     @Override public void onDestroy() {
@@ -176,13 +236,23 @@ public class BtForegroundService extends Service {
         if (unreadCount > 0) {
             text = text + " · " + unreadCount + " unread";
         }
+        // Truthful title: while the link is down/reconnecting the
+        // notification must not claim "connected".
+        String low = text.toLowerCase(java.util.Locale.US);
+        boolean reconnecting = low.contains("reconnect")
+                || low.contains("connection lost")
+                || low.contains("not connected")
+                || low.contains("connecting");
+        String title = reconnecting
+                ? "JL1 Chat — Monkey Talkie reconnecting"
+                : "JL1 Chat — Monkey Talkie connected";
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         builder.setSmallIcon(R.drawable.aap_thumb)
                 .setLargeIcon(BitmapFactory.decodeResource(
                         getResources(), R.drawable.aap_thumb))
-                .setContentTitle("JL1 Chat — Monkey Talkie connected")
+                .setContentTitle(title)
                 .setContentText(text)
                 .setSubText("DX Jungle · dxjungle.nl")
                 .setColor(0xFF80D94B) // Monkey Talkie green

@@ -85,6 +85,12 @@ public final class Jl1Protocol {
     public static final int FLAG_BROADCAST = 0x02;
     public static final int FLAG_RETRANSMISSION = 0x04;
     public static final int FLAG_MORE_FRAGMENTS = 0x08;
+    /**
+     * Payload words are ChaCha20-Poly1305 encrypted (v0.2.21,
+     * see Jl1Crypto); CHAT/CQ only, header + readable
+     * callsign/grid prefix stay in the clear.
+     */
+    public static final int FLAG_ENCRYPTED = 0x10;
 
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
@@ -166,6 +172,24 @@ public final class Jl1Protocol {
         String text = normalizeIdentity(identity);
         int at = text.indexOf('@');
         return at > 0 ? text.substring(at + 1) : "";
+    }
+
+    /**
+     * Truncate to at most {@code maxChars} UTF-16 chars without
+     * splitting a surrogate pair: when the cut would land between
+     * the halves of an emoji (or any astral character), the whole
+     * character is dropped instead of leaving a lone surrogate
+     * that later UTF-8 encoding would mangle into '?'. Emoji and
+     * accented text are first-class JL1 text (v0.2.20); every
+     * character cap on user text goes through here.
+     */
+    public static String truncateToChars(String text, int maxChars) {
+        String s = text == null ? "" : text;
+        if (maxChars <= 0) return "";
+        if (s.length() <= maxChars) return s;
+        int end = maxChars;
+        if (Character.isHighSurrogate(s.charAt(end - 1))) end--;
+        return s.substring(0, end);
     }
 
     public static boolean isBroadcastIdentity(String identity) {
@@ -407,14 +431,20 @@ public final class Jl1Protocol {
         String gridText = (grid == null ? "" : grid).toUpperCase(Locale.ROOT);
         StringBuilder padded = new StringBuilder(gridText);
         while (padded.length() < 6) padded.append(' ');
-        byte[] gridBytes = padded.substring(0, 6).getBytes(UTF8);
-        String infoText = info == null ? "" : info;
-        if (infoText.length() > 60) infoText = infoText.substring(0, 60);
+        byte[] gridBytes = truncateToChars(padded.toString(), 6)
+                .getBytes(UTF8);
+        String infoText = truncateToChars(info, 60);
         byte[] infoBytes = infoText.getBytes(UTF8);
         byte[] out = new byte[6 + 1 + 2 + infoBytes.length];
         // Grid is ASCII in practice; a non-ASCII grid is truncated to the
-        // 6-byte field here (the JS would produce a longer field).
-        System.arraycopy(gridBytes, 0, out, 0, Math.min(6, gridBytes.length));
+        // 6-byte field here (the JS would produce a longer field), backing
+        // off so a multi-byte UTF-8 sequence is never split in half.
+        int gridTake = Math.min(6, gridBytes.length);
+        while (gridTake > 0 && gridTake < gridBytes.length
+                && (gridBytes[gridTake] & 0xc0) == 0x80) {
+            gridTake--;
+        }
+        System.arraycopy(gridBytes, 0, out, 0, gridTake);
         out[6] = (byte) (speeds & 0x07);
         putU16(out, 7, maxFragment);
         System.arraycopy(infoBytes, 0, out, 9, infoBytes.length);
@@ -504,6 +534,30 @@ public final class Jl1Protocol {
 
             void onCq(String from, String text, Double snrDb);
 
+            /**
+             * Chat with encryption state (v0.2.21). {@code text}
+             * is prefix+words when decrypted, or
+             * Jl1Crypto.PLACEHOLDER when encrypted but not
+             * readable here (no/wrong key); {@code prefix} is
+             * the readable callsign/grid prefix ("" for plain).
+             * Default forwards to onChat so existing hosts keep
+             * working unchanged.
+             */
+            default void onChatEx(String from, String dst,
+                                  boolean broadcast, String text,
+                                  int msgId, Double snrDb,
+                                  boolean encrypted,
+                                  boolean decrypted, String prefix) {
+                onChat(from, dst, broadcast, text, msgId, snrDb);
+            }
+
+            /** CQ with encryption state; see onChatEx. */
+            default void onCqEx(String from, String text,
+                                Double snrDb, boolean encrypted,
+                                boolean decrypted, String prefix) {
+                onCq(from, text, snrDb);
+            }
+
             void onHello(String from, String grid, String info);
         }
 
@@ -517,6 +571,7 @@ public final class Jl1Protocol {
             String dst;
             byte[][] fragments;
             boolean broadcast;
+            boolean encrypted;
             final boolean[] acked;
             final boolean[] sent;
             final long[] sentAt;
@@ -535,6 +590,7 @@ public final class Jl1Protocol {
             String dst;
             int fragCount;
             boolean broadcast;
+            boolean encrypted;
             final Map<Integer, byte[]> fragments = new HashMap<Integer, byte[]>();
             long updatedAt;
         }
@@ -552,6 +608,8 @@ public final class Jl1Protocol {
         private long ackTimeoutMs = 9000;
         /** Attempts per directed message, first send included. */
         private int maxAttempts = AckRetry.DEFAULT_ATTEMPTS;
+        /** Derived encryption key (Jl1Crypto), null = none set. */
+        private byte[] encryptionKey;
         private int nextMsgId;
         private final Map<Integer, Outbound> outbound =
                 new LinkedHashMap<Integer, Outbound>();
@@ -627,6 +685,22 @@ public final class Jl1Protocol {
             return maxAttempts;
         }
 
+        /**
+         * Set/clear the derived payload-encryption key
+         * (Jl1Crypto.deriveKey). Incoming FLAG_ENCRYPTED
+         * CHAT/CQ is decrypted whenever a key is set; outgoing
+         * encryption is explicit per send (sendChatEncrypted /
+         * cqEncrypted) so the host's toggle decides. The key
+         * is copied; the caller may wipe its array.
+         */
+        public void setEncryptionKey(byte[] key) {
+            encryptionKey = key == null ? null : key.clone();
+        }
+
+        public boolean hasEncryptionKey() {
+            return encryptionKey != null;
+        }
+
         /** Live attempt progress of one outbound message. */
         public static final class Progress {
             /** Attempt in progress, 1-based (first send = 1). */
@@ -692,13 +766,41 @@ public final class Jl1Protocol {
             sendFrame(frame);
         }
 
-        /** Broadcast a CQ (text truncated to 240 chars, as JS). */
+        /**
+         * Broadcast a CQ (text truncated to 240 chars, as JS,
+         * surrogate-safe so an emoji at the cut is dropped whole
+         * rather than split).
+         */
         public void cq(String text) {
-            String body = text == null ? "" : text;
-            if (body.length() > 240) body = body.substring(0, 240);
+            String body = truncateToChars(text, 240);
             Frame frame = new Frame(TYPE_CQ, identity, "*", body.getBytes(UTF8));
             frame.flags = FLAG_BROADCAST;
             sendFrame(frame);
+        }
+
+        /**
+         * Broadcast an encrypted CQ (v0.2.21): readable prefix
+         * (e.g. "CQ PD1XYZ JO22NC ") + encrypted words (may be
+         * empty). Gets a real message id (plain CQ keeps 0) so
+         * the AAD binds this exact frame. Single fragment,
+         * payload at most Jl1Crypto.MAX_PAYLOAD; too-long
+         * words throw with a friendly message, never truncate.
+         */
+        public int cqEncrypted(String prefix, String words) {
+            if (encryptionKey == null) {
+                throw new IllegalStateException(
+                        "No encryption key set.");
+            }
+            int msgId = nextMsgId;
+            nextMsgId = (nextMsgId + 1) & 0xffff;
+            if (nextMsgId == 0) nextMsgId = 1;
+            byte[] payload = Jl1Crypto.encryptPayload(encryptionKey,
+                    prefix, words, identity, "*", msgId, TYPE_CQ);
+            Frame frame = new Frame(TYPE_CQ, identity, "*", payload);
+            frame.flags = FLAG_BROADCAST | FLAG_ENCRYPTED;
+            frame.msgId = msgId;
+            sendFrame(frame);
+            return msgId;
         }
 
         /** Ping a station; a PING addressed to me is answered with PONG. */
@@ -743,6 +845,46 @@ public final class Jl1Protocol {
             return msgId;
         }
 
+        /**
+         * Queue an encrypted chat message (v0.2.21): readable
+         * prefix (callsign/grid) + encrypted user words, one
+         * fragment of at most Jl1Crypto.MAX_PAYLOAD payload
+         * bytes (firmware parity; encrypted messages are not
+         * fragmented). Directed messages ACK/retry exactly like
+         * plain chat and every retry reuses the identical
+         * payload bytes (same nonce/ciphertext). Too-long words
+         * throw IllegalArgumentException with a friendly
+         * message; nothing is truncated or sent.
+         *
+         * @return the message id (also used in onAck/onDelivery)
+         */
+        public int sendChatEncrypted(String prefix, String words,
+                                     String dst) {
+            if (encryptionKey == null) {
+                throw new IllegalStateException(
+                        "No encryption key set.");
+            }
+            String target = normalizeIdentity(dst);
+            if (target.length() == 0) {
+                throw new IllegalArgumentException(
+                        "No destination station.");
+            }
+            int msgId = nextMsgId;
+            nextMsgId = (nextMsgId + 1) & 0xffff;
+            if (nextMsgId == 0) nextMsgId = 1;
+            byte[] payload = Jl1Crypto.encryptPayload(encryptionKey,
+                    prefix, words, identity, target, msgId, TYPE_CHAT);
+            Outbound msg = new Outbound(1);
+            msg.msgId = msgId;
+            msg.dst = target;
+            msg.fragments = new byte[][]{payload};
+            msg.broadcast = isBroadcastIdentity(target);
+            msg.encrypted = true;
+            outbound.put(Integer.valueOf(msgId), msg);
+            pump(msg);
+            return msgId;
+        }
+
         private void pump(Outbound msg) {
             int inFlight = 0;
             for (int i = 0; i < msg.fragments.length; i++) {
@@ -772,7 +914,8 @@ public final class Jl1Protocol {
             frame.fragCount = msg.fragments.length;
             frame.flags = (msg.broadcast ? FLAG_BROADCAST : FLAG_ACK_REQUESTED)
                     | (last ? 0 : FLAG_MORE_FRAGMENTS)
-                    | (isRetry ? FLAG_RETRANSMISSION : 0);
+                    | (isRetry ? FLAG_RETRANSMISSION : 0)
+                    | (msg.encrypted ? FLAG_ENCRYPTED : 0);
             sendFrame(frame);
             msg.sent[index] = true;
             msg.sentAt[index] = now();
@@ -917,8 +1060,21 @@ public final class Jl1Protocol {
                 }
                 case TYPE_CQ:
                     if (events != null) {
-                        events.onCq(frame.src,
-                                new String(frame.payload, UTF8), snrDb);
+                        if ((frame.flags & FLAG_ENCRYPTED) != 0) {
+                            Jl1Crypto.Opened opened =
+                                    Jl1Crypto.decryptPayload(
+                                            encryptionKey, frame.payload,
+                                            frame.src, frame.dst,
+                                            frame.msgId, TYPE_CQ);
+                            events.onCqEx(frame.src,
+                                    opened.displayText(), snrDb,
+                                    true, opened.decrypted,
+                                    opened.prefix);
+                        } else {
+                            events.onCq(frame.src,
+                                    new String(frame.payload, UTF8),
+                                    snrDb);
+                        }
                     }
                     break;
                 case TYPE_CONNECT:
@@ -1023,6 +1179,8 @@ public final class Jl1Protocol {
                 part.dst = frame.dst;
                 part.fragCount = frame.fragCount;
                 part.broadcast = broadcast;
+                part.encrypted =
+                        (frame.flags & FLAG_ENCRYPTED) != 0;
                 part.updatedAt = now();
                 inbound.put(key, part);
             }
@@ -1053,8 +1211,28 @@ public final class Jl1Protocol {
                 inbound.remove(key);
                 completed.put(key, Long.valueOf(now()));
                 if (events != null) {
-                    events.onChat(frame.src, part.dst, part.broadcast,
-                            new String(bytes, UTF8), frame.msgId, snrDb);
+                    if (part.encrypted) {
+                        // Decrypt after reassembly (senders use
+                        // one fragment; a fragmented encrypted
+                        // payload still opens). No/wrong key:
+                        // locked placeholder, routing/ACK above
+                        // already behaved exactly like plain.
+                        Jl1Crypto.Opened opened =
+                                Jl1Crypto.decryptPayload(
+                                        encryptionKey, bytes,
+                                        frame.src, part.dst,
+                                        frame.msgId, TYPE_CHAT);
+                        events.onChatEx(frame.src, part.dst,
+                                part.broadcast,
+                                opened.displayText(), frame.msgId,
+                                snrDb, true, opened.decrypted,
+                                opened.prefix);
+                    } else {
+                        events.onChat(frame.src, part.dst,
+                                part.broadcast,
+                                new String(bytes, UTF8),
+                                frame.msgId, snrDb);
+                    }
                 }
             }
         }

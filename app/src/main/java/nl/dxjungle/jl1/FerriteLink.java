@@ -97,6 +97,13 @@ public final class FerriteLink {
     public static final int CAP_LINE_CMDS = 4;
     /** HELLO caps bit: binary JL1 request (type 0x65) supported. */
     public static final int CAP_JL1 = 8;
+    /**
+     * HELLO caps bit: JL1 BBS-via-radio frames (sub-op 5 +
+     * EVENT kind 9, v0.2.24). Absent on older firmware: the
+     * app then says BBS via radio needs a firmware update
+     * or Audio mode, and never sends sub-op 5.
+     */
+    public static final int CAP_JL1_BBS = 16;
 
     // SUBSCRIBE mask bits.
     public static final int SUB_HEARD = 1;
@@ -106,6 +113,8 @@ public final class FerriteLink {
     public static final int SUB_STATE = 16;
     public static final int SUB_LISTS = 32;
     public static final int SUB_ACARS = 64;
+    /** Raw JL1 BBS frames (EVENT kind 9), with CAP_JL1_BBS. */
+    public static final int SUB_BBS = 128;
     /**
      * SUBSCRIBE flags byte (payload[2]) bit 0: this is a renew of the
      * same subscription, keep the radio's event-log cursor. Without
@@ -125,6 +134,8 @@ public final class FerriteLink {
     public static final int EVENT_STATE = 6;
     public static final int EVENT_LISTS = 7;
     public static final int EVENT_ACARS = 8;
+    /** One raw JL1 BBS frame (0xB/0xC/0xD) after the kind byte. */
+    public static final int EVENT_BBS = 9;
 
     /** True for every published Ferrite link frame type (answers too). */
     public static boolean isKnownFrameType(int type) {
@@ -155,7 +166,7 @@ public final class FerriteLink {
     }
 
     public static boolean isKnownEventKind(int kind) {
-        return kind >= EVENT_HEARD && kind <= EVENT_ACARS;
+        return kind >= EVENT_HEARD && kind <= EVENT_BBS;
     }
 
     public static String eventKindName(int kind) {
@@ -168,6 +179,7 @@ public final class FerriteLink {
             case EVENT_STATE: return "STATE";
             case EVENT_LISTS: return "LISTS";
             case EVENT_ACARS: return "ACARS";
+            case EVENT_BBS: return "BBS";
             default: return "kind 0x" + Integer.toHexString(kind);
         }
     }
@@ -197,6 +209,25 @@ public final class FerriteLink {
             case STATUS_CANCELLED: return "cancelled";
             default: return "status " + status;
         }
+    }
+
+    /**
+     * The radio's bad-frame answer: type 0x80, seq 0, status
+     * {@link #STATUS_BAD_FRAME}. It means the radio received
+     * bytes it could not parse (COBS/CRC) — the request was
+     * never acted on, so resending the whole frame cannot
+     * duplicate anything on air. (A JL1 answer 0xE5 carrying
+     * status 1 is the same verdict for a frame that did parse
+     * far enough to be identified.)
+     */
+    public static boolean isBadFrameAnswer(Frame frame) {
+        return frame != null && frame.type == ANSWER && frame.seq == 0;
+    }
+
+    /** Approximate wire length of a frame with this payload. */
+    public static int frameWireLength(int payloadLen) {
+        // type + seq + payload + crc16, COBS overhead, delimiter.
+        return payloadLen + 6 + payloadLen / 254;
     }
 
     // ------------------------------------------------------------ framing
@@ -309,6 +340,12 @@ public final class FerriteLink {
 
         public int droppedFrames() { return dropped; }
 
+        /**
+         * Drop any partial frame: bytes from a dead session must
+         * not glue onto the next session's first answer.
+         */
+        public void reset() { pending.reset(); }
+
         public List<Frame> feed(byte[] data) {
             List<Frame> frames = new ArrayList<>();
             for (byte b : data) {
@@ -410,6 +447,22 @@ public final class FerriteLink {
     public static final int JL1_SEND = 1;
     public static final int JL1_CQ = 2;
     public static final int JL1_QUICK = 3;
+    /** Encryption config (v0.2.21): [4][on u8][key_len u8][passphrase]. */
+    public static final int JL1_ENC = 4;
+    /**
+     * One raw JL1 BBS frame (v0.2.24, CAP_JL1_BBS):
+     * [5][kind u8 0xB request / 0xD ACK][dst_len][dst]
+     * [msg_id u16 LE][frag_idx][frag_count][flags]
+     * [payload_len][payload <= 64]. The radio builds the
+     * frame with its own callsign as source, exactly as
+     * directed chat; identity stays in the radio. The app
+     * owns fragmentation/ARQ (BbsRadio.Transport, 64-byte
+     * fragments over Bluetooth). Answer: [0][msg_id u16 LE]
+     * or a refusal reason. Received 0xC/0xD frames for the
+     * radio come back as EVENT kind 9 raw frames; the radio
+     * itself ACKs directed 0xC with 0xD.
+     */
+    public static final int JL1_BBS = 5;
 
     /** JL1 status request payload: sub-op only, no more bytes. */
     public static byte[] jl1StatusPayload() {
@@ -454,6 +507,83 @@ public final class FerriteLink {
         return new byte[]{(byte) JL1_QUICK, (byte) index};
     }
 
+    /**
+     * JL1 encryption-config payload (sub-op 4, v0.2.21):
+     * [4][on u8][key_len u8][passphrase UTF-8]. key_len 0 keeps
+     * the key already in the radio (toggle only); a non-empty
+     * passphrase sets/replaces the radio key (the radio derives
+     * and stores only the derived key, like the app). The
+     * passphrase travels over the paired Bluetooth link only,
+     * never over the air and never into the app history/prefs.
+     */
+    public static byte[] jl1EncPayload(boolean on, String passphrase) {
+        byte[] key = passphrase == null || passphrase.isEmpty()
+                ? new byte[0] : utf8(passphrase, "passphrase");
+        byte[] p = new byte[3 + key.length];
+        p[0] = (byte) JL1_ENC;
+        p[1] = (byte) (on ? 1 : 0);
+        p[2] = (byte) key.length;
+        System.arraycopy(key, 0, p, 3, key.length);
+        return checkedJl1(p);
+    }
+
+
+    /** JL1 BBS frame payload (sub-op 5); see JL1_BBS. */
+    public static byte[] jl1BbsPayload(int kind, String dst,
+                                       int msgId, int fragIndex,
+                                       int fragCount, int flags,
+                                       byte[] payload) {
+        if (kind != BbsRadio.TYPE_REQUEST
+                && kind != BbsRadio.TYPE_ACK) {
+            throw new IllegalArgumentException(
+                    "BBS frame kind must be request or ACK");
+        }
+        byte[] d = utf8(dst, "destination");
+        byte[] body = payload == null ? new byte[0] : payload;
+        if (d.length == 0 || body.length == 0
+                || body.length > BbsRadio.MAX_FRAGMENT_BT
+                || fragCount < 1
+                || fragCount > BbsRadio.MAX_FRAGMENTS
+                || fragIndex < 0 || fragIndex >= fragCount) {
+            throw new IllegalArgumentException(
+                    "bad BBS frame");
+        }
+        byte[] p = new byte[9 + d.length + body.length];
+        p[0] = (byte) JL1_BBS;
+        p[1] = (byte) kind;
+        p[2] = (byte) d.length;
+        System.arraycopy(d, 0, p, 3, d.length);
+        int at = 3 + d.length;
+        p[at] = (byte) msgId;
+        p[at + 1] = (byte) (msgId >> 8);
+        p[at + 2] = (byte) fragIndex;
+        p[at + 3] = (byte) fragCount;
+        p[at + 4] = (byte) flags;
+        p[at + 5] = (byte) body.length;
+        System.arraycopy(body, 0, p, at + 6, body.length);
+        return checkedJl1(p);
+    }
+
+    /**
+     * Raw JL1 frame from an EVENT kind 9 payload, or null
+     * when it is not one / does not decode as a BBS frame.
+     */
+    public static byte[] parseEventBbs(byte[] payload) {
+        if (payload == null || payload.length < 21
+                || payload[0] != EVENT_BBS) {
+            return null;
+        }
+        byte[] frame = new byte[payload.length - 1];
+        System.arraycopy(payload, 1, frame, 0, frame.length);
+        Jl1Protocol.Frame decoded =
+                Jl1Protocol.decodeFrame(frame);
+        if (decoded == null
+                || !BbsRadio.isBbsType(decoded.type)) {
+            return null;
+        }
+        return frame;
+    }
+
     private static byte[] utf8(String s, String what) {
         byte[] b = (s == null ? "" : s).getBytes(StandardCharsets.UTF_8);
         if (b.length > 255) {
@@ -477,6 +607,20 @@ public final class FerriteLink {
         public int msgId = -1;
         /** Refusal reason (UTF-8) when the radio sent one. */
         public String reason = "";
+        // Encryption-config answer fields (sub-op 4 only, set by
+        // parseJl1EncAnswer): the radio answers immediately with
+        // [status][enc_on][has_key][deriving][progress %] and
+        // derives the key in the background; deriving=1 means
+        // poll STATUS until it clears. encKnown/derivingKnown
+        // stay false on older firmware that answers a bare
+        // [status] after deriving (or not at all).
+        public boolean encKnown;
+        public boolean encOn;
+        public boolean hasKey;
+        public boolean derivingKnown;
+        public boolean deriving;
+        /** Derivation progress 0-100; -1 when not reported. */
+        public int encProgress = -1;
     }
 
     public static Jl1Answer parseJl1Answer(byte[] payload) {
@@ -488,6 +632,42 @@ public final class FerriteLink {
         } else if (payload.length > 1) {
             a.reason = new String(payload, 1, payload.length - 1,
                     StandardCharsets.UTF_8).trim();
+        }
+        return a;
+    }
+
+    /**
+     * JL1 encryption-config answer (sub-op 4): on success
+     * [0][enc_on u8][has_key u8][deriving u8][progress u8 %],
+     * answered immediately — the radio derives in chunks and
+     * the app polls STATUS (same 4 bytes appended there) until
+     * deriving clears, progress 100 when idle. Older firmware
+     * answers a bare [0] (encKnown false: it derived before
+     * answering, so the config is simply done) or refuses with
+     * [status][reason] like every JL1 answer.
+     */
+    public static Jl1Answer parseJl1EncAnswer(byte[] payload) {
+        Jl1Answer a = new Jl1Answer();
+        if (payload.length == 0) return a;
+        a.status = payload[0] & 0xFF;
+        if (a.status != STATUS_OK) {
+            if (payload.length > 1) {
+                a.reason = new String(payload, 1,
+                        payload.length - 1,
+                        StandardCharsets.UTF_8).trim();
+            }
+            return a;
+        }
+        if (payload.length >= 3) {
+            a.encKnown = true;
+            a.encOn = payload[1] != 0;
+            a.hasKey = payload[2] != 0;
+        }
+        if (payload.length >= 5) {
+            a.derivingKnown = true;
+            a.deriving = payload[3] != 0;
+            a.encProgress = Math.max(0,
+                    Math.min(100, payload[4] & 0xFF));
         }
         return a;
     }
@@ -527,6 +707,15 @@ public final class FerriteLink {
      * shows "identity unknown — update radio firmware" instead of
      * guessing. A truncated extension is ignored the same way;
      * the base status is never thrown away over it.
+     *
+     * <p>Encryption extension (v0.2.21), appended after the
+     * identity extension (after lat/lon when present):
+     * [enc_on u8][has_key u8], and since the chunked-KDF
+     * firmware fix the same 4 bytes as the sub-op 4 answer:
+     * [enc_on u8][has_key u8][deriving u8][progress u8 %]
+     * (progress 100 when idle). Older firmware ends before the
+     * extension (encKnown false, Settings shows unknown) or
+     * after the first 2 bytes (derivingKnown false).
      */
     public static final class Jl1Status {
         public int status = -1;
@@ -549,6 +738,18 @@ public final class FerriteLink {
         public boolean hasPos;
         public double lat;
         public double lon;
+        /** True when the encryption extension was present. */
+        public boolean encKnown;
+        /** Radio payload encryption on (only when encKnown). */
+        public boolean encOn;
+        /** A key is set in the radio (only when encKnown). */
+        public boolean hasKey;
+        /** True when deriving/progress were reported (new fw). */
+        public boolean derivingKnown;
+        /** Radio is deriving a key right now (chunked KDF). */
+        public boolean deriving;
+        /** Derivation progress 0-100 (100 idle); -1 unknown. */
+        public int encProgress = -1;
 
         public double freqMHz() { return freq10Hz * 10.0 / 1_000_000.0; }
 
@@ -587,7 +788,28 @@ public final class FerriteLink {
                 sb.append(" · send location ")
                         .append(jl1LocModeName(locMode));
             }
+            if (encKnown) sb.append(" · ").append(encLine());
             return sb.toString();
+        }
+
+        /**
+         * Radio encryption in one line for Settings:
+         * "radio ENC on · key set in radio", "radio ENC off ·
+         * no key in radio", or the unknown wording for older
+         * firmware that does not report it.
+         */
+        public String encLine() {
+            if (!encKnown) {
+                return "radio ENC unknown — update radio firmware";
+            }
+            String line = "radio ENC " + (encOn ? "on" : "off")
+                    + (hasKey ? " · key set in radio"
+                              : " · no key in radio");
+            if (derivingKnown && deriving) {
+                line += " · setting key… "
+                        + Math.max(0, encProgress) + "%";
+            }
+            return line;
         }
     }
 
@@ -649,6 +871,25 @@ public final class FerriteLink {
                         s.hasPos = hasPos != 0;
                         s.lat = lat;
                         s.lon = lon;
+                        // Encryption extension (v0.2.21),
+                        // appended after lat/lon when present:
+                        // [enc_on][has_key], new firmware adds
+                        // [deriving][progress %] (100 idle).
+                        int encAt = i + (hasPos != 0 ? 8 : 0);
+                        if (encAt + 2 <= payload.length) {
+                            s.encKnown = true;
+                            s.encOn = payload[encAt] != 0;
+                            s.hasKey = payload[encAt + 1] != 0;
+                            if (encAt + 4 <= payload.length) {
+                                s.derivingKnown = true;
+                                s.deriving =
+                                        payload[encAt + 2] != 0;
+                                s.encProgress = Math.max(0,
+                                        Math.min(100,
+                                                payload[encAt + 3]
+                                                        & 0xFF));
+                            }
+                        }
                     }
                 }
             }
@@ -670,6 +911,10 @@ public final class FerriteLink {
         public boolean hasLineCmds() { return (caps & CAP_LINE_CMDS) != 0; }
         /** Binary JL1 send/CQ/quick/status (type 0x65) supported. */
         public boolean hasJl1() { return (caps & CAP_JL1) != 0; }
+        /** JL1 BBS-via-radio frames (sub-op 5) supported. */
+        public boolean hasJl1Bbs() {
+            return (caps & CAP_JL1_BBS) != 0;
+        }
     }
 
     /**
