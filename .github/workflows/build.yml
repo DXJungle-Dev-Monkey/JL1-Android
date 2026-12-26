@@ -70,6 +70,9 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/Jl1Crypto.java \
             app/src/main/java/nl/dxjungle/jl1/BbsClient.java \
             app/src/main/java/nl/dxjungle/jl1/BbsRadio.java \
+            app/src/main/java/nl/dxjungle/jl1/Jl1Ext.java \
+            app/src/main/java/nl/dxjungle/jl1/RpRepeat.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsLink.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
