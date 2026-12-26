@@ -3,6 +3,62 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.31 — 2026-12-26
+
+Bluetooth long-message reliability release, field-tested with
+Monkey Talkie JL1 Chat Edition firmware v1.0.17 (update both).
+Everything from the v0.2.29–v0.2.30 testbuilds below ships in
+this release (they were never published as releases): typed
+bad-frame answers retry like 0x80 ones (HELLO no longer gives
+up after attempt 2), escalating bad-frame retries, and a relay
+repeat of an own CQ folds into the original bubble with ↻
+(including CQ marker and grid/GPS suffix). (versionCode 35.)
+
+- Bluetooth garbling deep-dive: chat-sized multi-chunk frames
+  (21–64 B) now go as module-native 20-byte chunks at the XL
+  pace (250 ms, slow retry 350 ms) instead of 10-byte chunks —
+  a 37-byte frame is 2 chunks, not 4, halving the window in
+  which a radio EVENT push can interleave at the module.
+  Frames over 64 B keep the 10/8-byte XL profile. Matching
+  firmware v1.0.17 holds EVENT pushes while a request frame
+  is half in. Per-chunk debug lines in the console (frame size,
+  chunk count, ack timing) for field diagnosis. (versionCode 35.)
+
+## v0.2.30 — testbuild only, shipped in v0.2.31 (2026-12-26)
+
+- Connect-path regression fix: v0.2.29 had trouble making the
+  Bluetooth connection in the field, while v0.2.28 connected
+  fine. The two connect-time changes are reverted: no lone
+  resync delimiter before HELLO (HELLO goes first again, bounded
+  bad-frame retry as before), and connection-priority HIGH is
+  only re-requested before truly large frames (>64 B, BBS
+  fragments) instead of every frame over 20 B — no parameter
+  update right at connect time.
+- Typed bad-frame answers now retry like 0x80 ones: when the
+  radio can read type+seq of a garbled frame it answers that
+  type/seq with status BadFrame (e.g. HELLO 0x81), which the
+  client treated as a refusal and gave up after attempt 2
+  instead of trying attempt 3 (field log 2026-12-26).
+- The v0.2.29 garbling fix (XL
+  write profile for every multi-chunk chat frame, escalating
+  bad-frame retries) and the RP ↻ dedupe fix stay.
+
+## v0.2.29 — testbuild only, shipped in v0.2.31 (2026-12-26)
+
+- Bluetooth bad-frame fix: every multi-chunk frame to the Monkey
+  Talkie now uses the slow XL write profile (10-byte chunks,
+  250 ms apart; retry 8-byte/350 ms) instead of only frames over
+  64 bytes — field log showed short single-chunk chat always
+  queued while longer chat garbled through all retries at MTU 23.
+- (A lone resync delimiter before HELLO shipped in this
+  testbuild and was reverted again in v0.2.30.)
+- Bad-frame retries: 4 bounded retries (was 2) at escalating
+  delays; a bad-frame answer proves nothing was queued.
+- Relay repeat of an own CQ ("CQ words GRID [via CALL-1 h1]")
+  now folds into the original bubble with ↻ instead of landing
+  as a separate own bubble (CQ marker stripped in dedupe
+  normalisation, grid/GPS already were).
+
 ## v0.2.28 — 2026-12-26
 
 Public offgrid BBS room client, BBS tab in Monkey Talkie
