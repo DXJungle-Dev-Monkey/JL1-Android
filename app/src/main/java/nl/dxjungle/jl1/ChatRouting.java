@@ -18,11 +18,28 @@ import java.util.Locale;
  *   - every received message goes to All messages (caller's job);
  *   - broadcast/CQ/HELLO goes to Channel;
  *   - a directed message always groups under the peer (the sender,
- *     or the destination when the sender is our own callsign), and
+ *     or the destination when the sender is our own station), and
  *     that chat/station is auto-created by the caller;
  *   - directed traffic that is not addressed to our identity
  *     ALSO goes to Channel with a "to DST" label, so third-party
  *     traffic stays visible there too.
+ *
+ * APRS SSID (v0.2.25, DX Jungle — dxjungle.nl): a station
+ * identity is CALL[-SSID] with SSID 0..15, -7 the handheld,
+ * SSID 0 the bare callsign. PD1XYZ and PD1XYZ-7 are separate
+ * stations with separate chats — avoiding duplicate calls is
+ * the point — while a directed message to the bare PD1XYZ
+ * still counts as addressed to the PD1XYZ-7 handheld (legacy
+ * addressing; Jl1Protocol.addressedTo). A message to another
+ * SSID of my callsign is overheard traffic for that station,
+ * grouped under the sender and shown in Channel, never
+ * claimed as mine.
+ *
+ * Originator rule (v0.2.25): the caller passes the originator
+ * as {@code from} for relayed/RP messages (ext-trailer ORIGIN
+ * or the origin inside legacy RP text), so the chat peer,
+ * station and reply target are always the originator; the
+ * repeater lives only in the bubble's ↻ relay details.
  *
  * By DX Jungle — dxjungle.nl.
  */
@@ -34,52 +51,107 @@ public final class ChatRouting {
         public String chatKey = "*";
         /** Also show in Channel (directed, not addressed to us). */
         public boolean alsoChannel;
-        /** DST addresses our identity (identity@… tolerant). */
+        /** DST addresses our station (bare-call alias tolerant). */
         public boolean forMe;
-        /** Sender is our own callsign (e.g. our radio in the log). */
+        /** Sender is our own station (exact CALL-SSID). */
         public boolean fromMe;
         public String status = "";
     }
 
-    /** Callsign part of an identity ("PD1XYZ@JO22" -> "PD1XYZ"). */
+    /**
+     * Station identity of an identity, SSID kept, @username
+     * stripped, -0 canonicalised away: "PD1XYZ-7@JO22" ->
+     * "PD1XYZ-7", "PD1XYZ-0" -> "PD1XYZ". Unparseable input
+     * (a display name, "?") passes through trimmed/upper-case
+     * minus any @suffix, as before.
+     */
     public static String callsignOf(String identity) {
         if (identity == null) return "";
+        String station = Jl1Protocol.identityCallsign(identity);
+        if (!station.isEmpty()) return station;
         String s = identity.trim();
         int at = s.indexOf('@');
         if (at > 0) s = s.substring(0, at);
         return s.toUpperCase(Locale.US);
     }
 
-    /** True when two identities are the same station. */
+    /**
+     * Bare callsign (the operator) of an identity, SSID and
+     * @username stripped: "PD1XYZ-7@JO22" -> "PD1XYZ".
+     */
+    public static String baseCallsignOf(String identity) {
+        String base = Jl1Protocol.baseCallsign(identity);
+        if (!base.isEmpty()) return base;
+        String station = callsignOf(identity);
+        int dash = station.lastIndexOf('-');
+        return dash > 0 ? station.substring(0, dash) : station;
+    }
+
+    /**
+     * True when two identities are the same station: exact
+     * CALL-SSID (@username ignored). PD1XYZ and PD1XYZ-7 are
+     * different stations.
+     */
     public static boolean sameStation(String a, String b) {
         String ca = callsignOf(a);
         return !ca.isEmpty() && ca.equals(callsignOf(b));
+    }
+
+    /**
+     * True when two identities are the same operator (bare
+     * callsign equal, any SSID). Echo/RP/text-dedupe matching
+     * only — stations and chats stay separate per SSID.
+     */
+    public static boolean sameOperator(String a, String b) {
+        String ca = baseCallsignOf(a);
+        return !ca.isEmpty() && ca.equals(baseCallsignOf(b));
+    }
+
+    /**
+     * True when {@code dst} addresses station {@code me}:
+     * exact station, or the bare callsign as legacy alias for
+     * my SSID station. Another SSID is not for me.
+     */
+    public static boolean addressedTo(String dst, String me) {
+        return Jl1Protocol.addressedTo(dst, me);
+    }
+
+    /** Canonical chat/station key for an identity. */
+    public static String stationKey(String identity) {
+        String normalized = Jl1Protocol.normalizeIdentity(
+                identity == null ? "" : identity);
+        return normalized.isEmpty()
+                ? (identity == null ? "" : identity.trim())
+                : normalized;
     }
 
     public static Route route(String from, String dst, boolean broadcast,
                               String myCallsign) {
         Route r = new Route();
         String sender = from == null || from.trim().isEmpty()
-                ? "?" : from.trim();
+                ? "?" : stationKey(from);
         String dest = dst == null || dst.trim().isEmpty()
-                ? "*" : dst.trim();
+                ? "*" : stationKey(dst);
         r.fromMe = sameStation(sender, myCallsign);
-        r.forMe = !broadcast && sameStation(dest, myCallsign);
+        r.forMe = !broadcast && addressedTo(dest, myCallsign);
         if (broadcast || "*".equals(dest)) {
             r.chatKey = "*";
             r.status = "broadcast";
             return r;
         }
         // Group by the other party, whoever addressed whom.
+        // The peer keeps its full CALL-SSID identity, so the
+        // home station and the handheld get separate chats.
         r.chatKey = r.fromMe ? dest : sender;
         if (r.forMe) {
             r.status = "directed to you";
         } else if (r.fromMe) {
-            r.status = "from your callsign · to " + dest;
+            r.status = "from your station · to " + dest;
             r.alsoChannel = true;
         } else {
-            // Addressed to the radio or a third station: visible
-            // under the sender AND in Channel, never hidden.
+            // Addressed to another station (possibly another
+            // SSID of my own callsign): visible under the
+            // sender AND in Channel, never hidden, never mine.
             r.status = "to " + dest;
             r.alsoChannel = true;
         }

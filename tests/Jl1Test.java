@@ -6834,6 +6834,444 @@ public class Jl1Test {
                                 .relayCount == 0);
     }
 
+    // ------------------------------------------------------------ SSID
+    // APRS SSID station identities (v0.2.25): CALL[-SSID][@user],
+    // -7 handheld, SSID 0 = bare call. Fictional calls only.
+    private static void ssidTests() {
+        check("ssid normalize 0/7/15/@user",
+                "PD1XYZ".equals(Jl1Protocol.normalizeIdentity("PD1XYZ-0"))
+                        && "PD1XYZ-7".equals(
+                                Jl1Protocol.normalizeIdentity("pd1xyz-7"))
+                        && "PD1XYZ-7".equals(
+                                Jl1Protocol.normalizeIdentity("PD1XYZ-07"))
+                        && "19XX01-15".equals(
+                                Jl1Protocol.normalizeIdentity("19XX01-15"))
+                        && "PD1XYZ-7@NAME".equals(
+                                Jl1Protocol.normalizeIdentity(
+                                        "PD1XYZ-7@name"))
+                        && "PD1XYZ".equals(
+                                Jl1Protocol.normalizeIdentity("PD1XYZ")));
+        check("ssid 16 and junk invalid",
+                Jl1Protocol.normalizeIdentity("PD1XYZ-16").isEmpty()
+                        && Jl1Protocol.normalizeIdentity("PD1XYZ-").isEmpty()
+                        && Jl1Protocol.normalizeIdentity("PD1XYZ-7-8")
+                                .isEmpty()
+                        && Jl1Protocol.normalizeIdentity("-7").isEmpty());
+        check("ssid parts",
+                "PD1XYZ-7".equals(
+                        Jl1Protocol.identityCallsign("PD1XYZ-7@name"))
+                        && "PD1XYZ".equals(
+                                Jl1Protocol.baseCallsign("PD1XYZ-7@name"))
+                        && Jl1Protocol.ssidOf("PD1XYZ-7") == 7
+                        && Jl1Protocol.ssidOf("PD1XYZ") == 0
+                        && Jl1Protocol.ssidOf("PD1XYZ-0") == 0
+                        && Jl1Protocol.ssidOf("*") == -1
+                        && Jl1Protocol.ssidOf("PD1XYZ-16") == -1);
+        check("ssid station vs operator",
+                Jl1Protocol.sameStation("PD1XYZ-7", "PD1XYZ-7@name")
+                        && !Jl1Protocol.sameStation("PD1XYZ", "PD1XYZ-7")
+                        && Jl1Protocol.sameOperator("PD1XYZ", "PD1XYZ-7")
+                        && !Jl1Protocol.sameOperator("PD1XYZ-7", "19XX01-7"));
+        check("ssid addressedTo bare alias only",
+                Jl1Protocol.addressedTo("PD1XYZ-7", "PD1XYZ-7")
+                        && Jl1Protocol.addressedTo("PD1XYZ", "PD1XYZ-7")
+                        && !Jl1Protocol.addressedTo("PD1XYZ-9", "PD1XYZ-7")
+                        && !Jl1Protocol.addressedTo("PD1XYZ-7", "PD1XYZ")
+                        && Jl1Protocol.addressedTo("PD1XYZ", "PD1XYZ")
+                        && Jl1Protocol.addressedTo(
+                                "PD1XYZ@name", "PD1XYZ-7"));
+        check("ssid identityMatches ack tolerance",
+                Jl1Protocol.identityMatches("PD1XYZ", "PD1XYZ-7")
+                        && Jl1Protocol.identityMatches("PD1XYZ-7", "PD1XYZ")
+                        && !Jl1Protocol.identityMatches(
+                                "PD1XYZ-7", "PD1XYZ-9"));
+        Jl1Protocol.Frame ssidFrame = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ-7", "19XX01-7",
+                "hi".getBytes(UTF8));
+        ssidFrame.msgId = 5;
+        Jl1Protocol.Frame ssidBack = Jl1Protocol.decodeFrame(
+                Jl1Protocol.encodeFrame(ssidFrame));
+        check("ssid frame roundtrip",
+                ssidBack != null && ssidBack.src.equals("PD1XYZ-7")
+                        && ssidBack.dst.equals("19XX01-7"));
+
+        // Directed to bare call and to CALL-7 both reach the
+        // handheld identity and are ACKed from CALL-7; another
+        // SSID is overheard only, and the bare home station
+        // does not claim handheld traffic.
+        String[] dsts = {"19XX02", "19XX02-7", "19XX02-9"};
+        boolean[] expectAck = {true, true, false};
+        boolean directedOk = true;
+        for (int i = 0; i < dsts.length; i++) {
+            RecordingEvents ev = new RecordingEvents();
+            Capture tx = new Capture();
+            Jl1Protocol.Session me = new Jl1Protocol.Session(
+                    "19XX02-7", tx, ev);
+            Jl1Protocol.Frame f = new Jl1Protocol.Frame(
+                    Jl1Protocol.TYPE_CHAT, "PD1XYZ-7", dsts[i],
+                    "hoi".getBytes(UTF8));
+            f.flags = Jl1Protocol.FLAG_ACK_REQUESTED;
+            f.msgId = 10 + i;
+            me.receive(Jl1Protocol.encodeFrame(f), 5.0);
+            directedOk &= ev.chats.size() == 1
+                    && (tx.frames.size() == 1) == expectAck[i];
+            if (expectAck[i]) {
+                Jl1Protocol.Frame ack = Jl1Protocol.decodeFrame(
+                        tx.frames.get(0));
+                directedOk &= ack != null
+                        && ack.src.equals("19XX02-7")
+                        && ack.dst.equals("PD1XYZ-7");
+            }
+        }
+        RecordingEvents homeEv = new RecordingEvents();
+        Capture homeTx = new Capture();
+        Jl1Protocol.Session home = new Jl1Protocol.Session(
+                "19XX02", homeTx, homeEv);
+        Jl1Protocol.Frame toHandheld = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ-7", "19XX02-7",
+                "hoi".getBytes(UTF8));
+        toHandheld.flags = Jl1Protocol.FLAG_ACK_REQUESTED;
+        toHandheld.msgId = 20;
+        home.receive(Jl1Protocol.encodeFrame(toHandheld), 5.0);
+        check("ssid directed bare/-7 acked, other ssid overheard",
+                directedOk && homeEv.chats.size() == 1
+                        && homeTx.frames.isEmpty());
+
+        // Own echo is exact-station: the bare home station
+        // heard by the handheld is a separate station.
+        RecordingEvents echoEv = new RecordingEvents();
+        Jl1Protocol.Session handheld = new Jl1Protocol.Session(
+                "19XX02-7", new Capture(), echoEv);
+        Jl1Protocol.Frame fromHome = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX02", "*",
+                "19XX02 QRV JO22NC".getBytes(UTF8));
+        fromHome.flags = Jl1Protocol.FLAG_BROADCAST;
+        handheld.receive(Jl1Protocol.encodeFrame(fromHome), 5.0);
+        Jl1Protocol.Frame ownEcho = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX02-7", "*",
+                "19XX02-7 QRV JO22NC".getBytes(UTF8));
+        ownEcho.flags = Jl1Protocol.FLAG_BROADCAST;
+        handheld.receive(Jl1Protocol.encodeFrame(ownEcho), 5.0);
+        check("ssid own echo exact, home station separate",
+                echoEv.chats.size() == 1
+                        && echoEv.chats.get(0).from.equals("19XX02"));
+
+        // ACK matching: sent to bare, ACK from CALL-7 counts;
+        // sent to CALL-7, legacy bare ACK counts; another
+        // non-zero SSID never ACKs.
+        check("ssid ack tracker matching",
+                ackMatches("PD1XYZ", "PD1XYZ-7")
+                        && ackMatches("PD1XYZ-7", "PD1XYZ")
+                        && ackMatches("PD1XYZ-7", "PD1XYZ-7")
+                        && !ackMatches("PD1XYZ-7", "PD1XYZ-9"));
+        RecordingEvents ackEv = new RecordingEvents();
+        Capture ackTx = new Capture();
+        Jl1Protocol.Session ackSession = new Jl1Protocol.Session(
+                "19XX02-7", ackTx, ackEv);
+        int sentId = ackSession.sendChat("hoi", "PD1XYZ");
+        Jl1Protocol.Frame ackFromHandheld = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_ACK, "PD1XYZ-7", "19XX02-7",
+                Jl1Protocol.encodeAckPayload(sentId, 1, 5.0, 255));
+        ackSession.receive(
+                Jl1Protocol.encodeFrame(ackFromHandheld), 5.0);
+        check("ssid session ack from CALL-7 confirms bare send",
+                ackEv.deliveries.size() == 1
+                        && ackEv.deliveries.get(0).confirmed);
+
+        // Routing: separate chats per SSID, bare alias for-me,
+        // other SSID overheard in Channel.
+        ChatRouting.Route toBare = ChatRouting.route(
+                "PD1XYZ-7", "19XX02", false, "19XX02-7");
+        ChatRouting.Route fromHomeRoute = ChatRouting.route(
+                "19XX02", "PD1XYZ-7", false, "19XX02-7");
+        ChatRouting.Route otherSsid = ChatRouting.route(
+                "PD1XYZ-7", "19XX02-9", false, "19XX02-7");
+        check("ssid routing separate chats, bare alias",
+                toBare.forMe && !toBare.alsoChannel
+                        && "PD1XYZ-7".equals(toBare.chatKey)
+                        && !fromHomeRoute.fromMe
+                        && "19XX02".equals(fromHomeRoute.chatKey)
+                        && !otherSsid.forMe && otherSsid.alsoChannel
+                        && "PD1XYZ-7".equals(otherSsid.chatKey));
+        check("ssid station tap own vs home",
+                !StationTap.forStation("19XX02-7", "19XX02-7").directed
+                        && StationTap.forStation(
+                                "19XX02", "19XX02-7").directed);
+
+        // Text dedupe/RP: same operator collapses, stations
+        // stay separate (routing above).
+        MessageDedupe dedupe = new MessageDedupe();
+        boolean firstCopy = !dedupe.note("PD1XYZ-7", "19XX02-7",
+                "QRV", false, -1, 1000).duplicate;
+        boolean echoCopy = dedupe.note("PD1XYZ", "19XX02",
+                "QRV", false, -1, 2000).duplicate;
+        boolean otherOp = !dedupe.note("19XX01", "19XX02",
+                "QRV", false, -1, 3000).duplicate;
+        check("ssid dedupe same operator, other operator new",
+                firstCopy && echoCopy && otherOp);
+        RpRepeat.Parsed rpSsid = RpRepeat.parse(
+                "RP -- PD1XYZ-7 > 19XX02-7: QRV VOICE JO22NC",
+                "19XX01");
+        check("ssid rp parse origin/dst, 16 invalid",
+                rpSsid != null && rpSsid.origin.equals("PD1XYZ-7")
+                        && rpSsid.dst.equals("19XX02-7")
+                        && rpSsid.via.equals("19XX01")
+                        && RpRepeat.parse(
+                                "RP -- PD1XYZ-16: QRV", "19XX01")
+                                == null);
+        check("ssid rp matches bare bubble, dedup operator",
+                RpRepeat.matches(rpSsid, "PD1XYZ",
+                        "PD1XYZ QRV VOICE JO22NC", null)
+                        && RpRepeat.dedupKey("PD1XYZ-7", "QRV")
+                                .equals(RpRepeat.dedupKey(
+                                        "PD1XYZ", "QRV")));
+
+        // Prefix parsing CALL-7 + grid (display + heard grid).
+        check("ssid display prefix stripped",
+                "QRV VOICE".equals(MessageDisplay.cleanText(
+                        "PD1XYZ-7 QRV VOICE JO22NC", "PD1XYZ-7",
+                        false))
+                        && "CQ".equals(MessageDisplay.cleanText(
+                                "CQ PD1XYZ-7 JO22NC", "PD1XYZ",
+                                false)));
+        Distance.Parsed cqGrid = Distance.parse(
+                "CQ PD1XYZ-7 JO22NC QRV");
+        Distance.Parsed prefixGrid = Distance.parse(
+                "PD1XYZ-7 JO22NC");
+        check("ssid heard prefix grid parses",
+                cqGrid != null && cqGrid.grid.equals("JO22NC")
+                        && prefixGrid != null
+                        && prefixGrid.grid.equals("JO22NC")
+                        && Distance.parse("CQ PD1XYZ-16 JO22NC QRV") == null);
+
+        // PSK Reporter: bare call out, CALL-7 heard accepted,
+        // own SSID never reported.
+        PskReporter psk = new PskReporter(null);
+        psk.configure(true, "19XX02-7", "JO22NC",
+                PskReporter.Band.BAND_70CM);
+        boolean heardHandheld = psk.heard("PD1XYZ-7", "JO22NC", 5);
+        boolean heardOwn = psk.heard("19XX02", "JO22NC", 5);
+        byte[] datagram = PskReporter.buildDatagram(
+                PskReporter.pskCallsign("19XX02-7"), "JO22NC",
+                java.util.Collections.singletonList(
+                        new PskReporter.Spot(
+                                PskReporter.pskCallsign("PD1XYZ-7"),
+                                "JO22NC", 434750000L, 5, 1000L)),
+                0, 1, 1000L);
+        String wire = new String(datagram, UTF8);
+        check("ssid psk bare call, own ssid skipped",
+                "PD1XYZ".equals(PskReporter.pskCallsign("PD1XYZ-7"))
+                        && PskReporter.isValidCallsign("PD1XYZ-7")
+                        && !PskReporter.isValidCallsign("PD1XYZ-16")
+                        && heardHandheld && !heardOwn
+                        && psk.queued() == 1
+                        && wire.contains("PD1XYZ")
+                        && !wire.contains("PD1XYZ-7")
+                        && wire.contains("19XX02")
+                        && !wire.contains("19XX02-7"));
+
+        // BT log + STATUS identity carry CALL-7.
+        FerriteLink.LogRecord directedRec = FerriteLink
+                .parseLogRecord(logRecordBytes(50, 9, 0,
+                        "PD1XYZ-7",
+                        "PD1XYZ-7 > 19XX02-7: QRV JO22NC"), 0);
+        FerriteLink.Jl1Log directedLog =
+                FerriteLink.parseJl1Log(directedRec);
+        FerriteLink.Jl1Status ssidStatus = FerriteLink
+                .parseJl1Status(jl1StatusPayload("", "19XX02-7",
+                        "JO22NC", 1, false));
+        check("ssid bt log route + status identity",
+                directedLog != null
+                        && directedLog.from.equals("PD1XYZ-7")
+                        && directedLog.dst.equals("19XX02-7")
+                        && !directedLog.broadcast
+                        && ssidStatus.identityKnown
+                        && ssidStatus.identity.equals("19XX02-7")
+                        && "19XX02-7".equals(
+                                SendRouter.effectiveIdentity(
+                                        true, "NOCALL", "19XX02-7"))
+                        && "PD1XYZ-7".equals(
+                                SendRouter.effectiveIdentity(
+                                        false, "PD1XYZ-7", "")));
+
+        // BBS: gateway SSID input, full identity unstripped,
+        // bare-alias reply accepted, other SSID not.
+        check("ssid bbs gateway input",
+                "19XX01-10".equals(BbsRadio.parseGatewayInput(
+                        "login@19XX01-10"))
+                        && "".equals(BbsRadio.parseGatewayInput(
+                                "19XX01-16")));
+        final List<byte[]> bbsTx = new ArrayList<byte[]>();
+        final List<String> bbsMsgs = new ArrayList<String>();
+        BbsRadio.Transport bbsVisitor = new BbsRadio.Transport(
+                "PD1XYZ-7", 64,
+                (frame, type, dst, msgId, frag) -> bbsTx.add(frame),
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        bbsMsgs.add(from + "|" + text);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) { }
+                });
+        check("ssid bbs identity unstripped",
+                bbsVisitor.identity().equals("PD1XYZ-7"));
+        Jl1Protocol.Frame bbsReply = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "19XX01", "PD1XYZ",
+                "{\"v\":1}".getBytes(UTF8));
+        bbsReply.msgId = 31;
+        bbsVisitor.receive(Jl1Protocol.encodeFrame(bbsReply));
+        Jl1Protocol.Frame bbsOtherSsid = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "19XX01", "PD1XYZ-9",
+                "{\"v\":1}".getBytes(UTF8));
+        bbsOtherSsid.msgId = 32;
+        bbsVisitor.receive(Jl1Protocol.encodeFrame(bbsOtherSsid));
+        check("ssid bbs bare-alias reply in, other ssid out",
+                bbsMsgs.size() == 1
+                        && bbsMsgs.get(0).startsWith("19XX01|"));
+    }
+
+    private static boolean ackMatches(String dst, String from) {
+        AckTracker tracker = new AckTracker();
+        tracker.register(dst, "hoi", 7, 1000, new Object());
+        return tracker.onAck(from, 7, 2000).matched();
+    }
+
+    // Originator rule (v0.2.25): a repeated/relayed message
+    // plots the ORIGINATOR in heard/stations/chat/PSK, never
+    // the repeater; the repeater is a station only through
+    // its own beacon/CQ/chat. Me = 19XX02-7 (handheld),
+    // originator PD1XYZ-7, repeater 19XX01.
+    private static void originatorTests() {
+        // Legacy RP directed to my CALL-7 via repeater:
+        // heard plots origin only, ACK goes to originator.
+        RecordingEvents ev = new RecordingEvents();
+        Capture tx = new Capture();
+        Jl1Protocol.Session me = new Jl1Protocol.Session(
+                "19XX02-7", tx, ev);
+        Jl1Protocol.Frame rpFrame = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX01", "*",
+                "RP -- PD1XYZ-7 > 19XX02-7: QRV VOICE JO22NC"
+                        .getBytes(UTF8));
+        rpFrame.flags = Jl1Protocol.FLAG_BROADCAST;
+        rpFrame.msgId = 41;
+        me.receive(Jl1Protocol.encodeFrame(rpFrame), 8.0);
+        RpRepeat.Parsed rp = RpRepeat.parse(
+                "RP -- PD1XYZ-7 > 19XX02-7: QRV VOICE JO22NC",
+                "19XX01");
+        ChatRouting.Route rpRoute = ChatRouting.route(
+                rp.origin, rp.dst, false, "19XX02-7");
+        Jl1Protocol.Frame rpAck = tx.frames.size() == 1
+                ? Jl1Protocol.decodeFrame(tx.frames.get(0)) : null;
+        check("originator rp heard/chat/ack, no repeater",
+                ev.heard.isEmpty()
+                        && ev.chats.size() == 1
+                        && rpRoute.forMe
+                        && "PD1XYZ-7".equals(rpRoute.chatKey)
+                        && rpAck != null
+                        && rpAck.dst.equals("PD1XYZ-7")
+                        && rpAck.src.equals("19XX02-7"),
+                ev.heard.toString());
+        // Bare-call alias inside RP also reaches the handheld.
+        RecordingEvents aliasEv = new RecordingEvents();
+        Capture aliasTx = new Capture();
+        Jl1Protocol.Session aliasMe = new Jl1Protocol.Session(
+                "19XX02-7", aliasTx, aliasEv);
+        Jl1Protocol.Frame rpAlias = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX01", "*",
+                "RP -- PD1XYZ-7 > 19XX02: QRV JO22NC"
+                        .getBytes(UTF8));
+        rpAlias.flags = Jl1Protocol.FLAG_BROADCAST;
+        rpAlias.msgId = 42;
+        aliasMe.receive(Jl1Protocol.encodeFrame(rpAlias), 8.0);
+        check("originator rp bare dst alias ack to origin",
+                aliasTx.frames.size() == 1
+                        && Jl1Protocol.decodeFrame(
+                                aliasTx.frames.get(0)).dst
+                                .equals("PD1XYZ-7"));
+
+        // Ext-trailer relay copy first heard: heard plots the
+        // ORIGIN identity with no SNR (repeater RF path), chat
+        // from the preserved originator src.
+        Jl1Ext.Trailer trailer = new Jl1Ext.Trailer();
+        trailer.hopCount = 1;
+        trailer.hopLimit = 4;
+        trailer.origin = "PD1XYZ-7";
+        trailer.lastRelay = "19XX01";
+        trailer.path.add("19XX01");
+        byte[] core = "PD1XYZ-7 QRV VOICE JO22NC".getBytes(UTF8);
+        Jl1Protocol.Frame relayFrame = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ-7", "19XX02-7",
+                Jl1Ext.append(core, trailer));
+        relayFrame.flags = Jl1Protocol.FLAG_ACK_REQUESTED
+                | Jl1Protocol.FLAG_RELAYED
+                | Jl1Protocol.FLAG_EXT_TRAILER;
+        relayFrame.msgId = 43;
+        RecordingEvents relayEv = new RecordingEvents();
+        Capture relayTx = new Capture();
+        Jl1Protocol.Session relayMe = new Jl1Protocol.Session(
+                "19XX02-7", relayTx, relayEv);
+        relayMe.receive(Jl1Protocol.encodeFrame(relayFrame), 8.0);
+        check("originator relay heard origin no snr, ack origin",
+                relayEv.heard.size() == 1
+                        && relayEv.heard.get(0)
+                                .startsWith("PD1XYZ-7|null|")
+                        && relayEv.chats.size() == 1
+                        && relayEv.chats.get(0).from
+                                .equals("PD1XYZ-7")
+                        && relayTx.frames.size() == 1
+                        && Jl1Protocol.decodeFrame(
+                                relayTx.frames.get(0)).dst
+                                .equals("PD1XYZ-7"),
+                relayEv.heard.toString());
+
+        // PSK/heard grid: spot is the originator (bare call)
+        // with the originator grid from the repeated text.
+        Distance.Parsed originGrid = Distance.parse(rp.text);
+        PskReporter psk = new PskReporter(null);
+        psk.configure(true, "19XX02-7", "JO22NC",
+                PskReporter.Band.BAND_70CM);
+        boolean spotOrigin = originGrid != null && psk.heard(
+                rp.origin, originGrid.grid, null);
+        check("originator psk spot origin grid, not repeater",
+                spotOrigin && psk.queued() == 1
+                        && "PD1XYZ".equals(
+                                PskReporter.pskCallsign(rp.origin))
+                        && originGrid.grid.equals("JO22NC"));
+
+        // The repeater's own HELLO beacon afterwards makes it
+        // a station in its own right, direct SNR and grid.
+        Jl1Protocol.Frame beacon = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_HELLO, "19XX01", "*",
+                Jl1Protocol.encodeHelloPayload("JO22AB",
+                        "repeater"));
+        beacon.flags = Jl1Protocol.FLAG_BROADCAST;
+        me.receive(Jl1Protocol.encodeFrame(beacon), 9.0);
+        check("originator repeater beacon own station",
+                ev.heard.size() == 1
+                        && ev.heard.get(0)
+                                .startsWith("19XX01|9.0|JO22AB")
+                        && ev.hellos.size() == 1,
+                ev.heard.toString());
+        // Its own CQ likewise; a further RP still plots no
+        // repeater heard entry.
+        Jl1Protocol.Frame ownCq = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CQ, "19XX01", "*",
+                "CQ 19XX01 JO22AB".getBytes(UTF8));
+        ownCq.flags = Jl1Protocol.FLAG_BROADCAST;
+        me.receive(Jl1Protocol.encodeFrame(ownCq), 7.0);
+        Jl1Protocol.Frame rpAgain = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX01", "*",
+                "RP -- PD1XYZ-7: QSL JO22NC".getBytes(UTF8));
+        rpAgain.flags = Jl1Protocol.FLAG_BROADCAST;
+        rpAgain.msgId = 44;
+        me.receive(Jl1Protocol.encodeFrame(rpAgain), 8.0);
+        check("originator repeater cq direct, rp still origin",
+                ev.heard.size() == 2
+                        && ev.heard.get(1).startsWith("19XX01|7.0|")
+                        && ev.cqs.size() == 1);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -6879,6 +7317,8 @@ public class Jl1Test {
         relayExtTests();
         rpRepeatTests();
         bbsLinkTests();
+        ssidTests();
+        originatorTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

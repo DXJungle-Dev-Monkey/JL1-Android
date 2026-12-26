@@ -7,8 +7,12 @@ import java.util.regex.Pattern;
  * Distance from the user to a heard station, from the location the
  * station sent with its message. Same convention as the Monkey Talkie
  * and this app's own Send location: a Maidenhead grid appended to the
- * message text ({@code CQ PD1XYZ JO22NC}), optionally followed by GPS
- * coordinates ({@code CQ PD1XYZ JO22NC 52.0907N 5.1214E}).
+ * message text ({@code CQ PD1XYZ-7 JO22NC}), optionally followed by GPS
+ * coordinates ({@code CQ PD1XYZ-7 JO22NC 52.0907N 5.1214E}), or in
+ * the readable prefix of an encrypted message
+ * ({@code PD1XYZ-7 JO22NC <words>}). The callsign may carry an
+ * APRS SSID (-7 handheld); the grid plotted is the originator's,
+ * also when the message arrived via a repeater.
  *
  * Pure functions, unit-tested. A grid is only precise to a few
  * kilometres (a 6-character square is roughly 5 x 6 km), so grid-based
@@ -73,7 +77,72 @@ public final class Distance {
             double[] centre = gridCentre(grid);
             if (centre != null) return new Parsed(centre[0], centre[1], false, grid);
         }
-        return null;
+        return parsePrefix(tokens);
+    }
+
+    /**
+     * Location in the readable prefix: "CQ|HELLO [DE]
+     * CALL[-SSID] grid [latN lonE] words...", or the bare
+     * encrypted-message prefix on its own, "CALL[-SSID] grid
+     * [latN lonE]" with nothing after it. A grid-like word
+     * mid-sentence ("PD1XYZ JO22NC IS HOME") deliberately
+     * does not match: only the documented prefix shapes do.
+     * The callsign token must be callsign-shaped (letters +
+     * a digit, valid SSID).
+     */
+    private static Parsed parsePrefix(String[] tokens) {
+        int at = 0;
+        if (tokens.length >= 3
+                && ("CQ".equalsIgnoreCase(stripPunctuation(tokens[0]))
+                        || "HELLO".equalsIgnoreCase(
+                                stripPunctuation(tokens[0])))) {
+            at = 1;
+            if (tokens.length >= 4
+                    && "DE".equalsIgnoreCase(
+                            stripPunctuation(tokens[at]))) {
+                at++;
+            }
+        }
+        if (tokens.length < at + 2
+                || !isCallsignToken(tokens[at])) return null;
+        if (at == 0 && tokens.length > at + 2
+                && !(tokens.length == at + 4
+                        && coordinate(tokens[at + 2], LAT, 90.0)
+                                != null
+                        && coordinate(tokens[at + 3], LON, 180.0)
+                                != null)) {
+            return null; // bare prefix only, no trailing words
+        }
+        String grid = gridToken(tokens[at + 1]);
+        if (grid.isEmpty()) return null;
+        // Optional GPS pair right after the grid.
+        if (tokens.length >= at + 4) {
+            Double lat = coordinate(tokens[at + 2], LAT, 90.0);
+            Double lon = coordinate(tokens[at + 3], LON, 180.0);
+            if (lat != null && lon != null) {
+                return new Parsed(lat, lon, true, grid);
+            }
+        }
+        double[] centre = gridCentre(grid);
+        return centre == null ? null
+                : new Parsed(centre[0], centre[1], false, grid);
+    }
+
+    /** Callsign-shaped token, APRS SSID allowed (PD1XYZ-7). */
+    private static boolean isCallsignToken(String token) {
+        String t = stripPunctuation(token);
+        String station = Jl1Protocol.identityCallsign(t);
+        if (station.isEmpty()) return false;
+        String base = Jl1Protocol.baseCallsign(t);
+        if (base.length() < 3 || base.length() > 12) return false;
+        boolean letter = false, digit = false;
+        for (int i = 0; i < base.length(); i++) {
+            char c = base.charAt(i);
+            if (c >= 'A' && c <= 'Z') letter = true;
+            else if (c >= '0' && c <= '9') digit = true;
+            else if (c != '/') return false;
+        }
+        return letter && digit;
     }
 
     /** Parse a bare station grid (HELLO payload, Stations list). */

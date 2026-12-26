@@ -13,8 +13,8 @@ import java.util.regex.Pattern;
  * text (PSK Reporter and distance need them — see SendLocation),
  * but the bubble body is the clean message:
  *
- *   "CQ PD1XYZ JO22NC"                       -> "CQ"
- *   "PD1XYZ QRV VOICE JO22NC"                -> "QRV VOICE"
+ *   "CQ PD1XYZ-7 JO22NC"                     -> "CQ"
+ *   "PD1XYZ-7 QRV VOICE JO22NC"              -> "QRV VOICE"
  *   "PD1XYZ QRV VOICE JO22NC 52.0907N 5.1214E" -> "QRV VOICE"
  *   "HELLO PD1XYZ JO22NC"                    -> "HELLO"
  *   "ACK PD1XYZ > 19XX01 msg 3"              -> (no bubble:
@@ -140,7 +140,10 @@ public final class MessageDisplay {
             }
         }
 
-        String senderCall = ChatRouting.callsignOf(sender);
+        // Same operator, any SSID: a text prefix PD1XYZ-7 is
+        // system info also when the log names the sender by
+        // the bare call (and vice versa).
+        String senderCall = ChatRouting.baseCallsignOf(sender);
         boolean senderKnown = !senderCall.isEmpty()
                 && !"?".equals(senderCall);
 
@@ -148,7 +151,7 @@ public final class MessageDisplay {
         if (tokens.size() >= 4 && ">".equals(tokens.get(1))
                 && tokens.get(2).endsWith(":")
                 && senderKnown
-                && senderCall.equals(ChatRouting.callsignOf(
+                && senderCall.equals(ChatRouting.baseCallsignOf(
                         stripPunctuation(tokens.get(0))))) {
             tokens.remove(0);
             tokens.remove(0);
@@ -211,7 +214,8 @@ public final class MessageDisplay {
         if (tokens.size() >= 2) {
             String first = stripPunctuation(tokens.get(0));
             boolean strip = senderKnown
-                    && senderCall.equals(ChatRouting.callsignOf(first));
+                    && senderCall.equals(
+                            ChatRouting.baseCallsignOf(first));
             if (!strip && !senderKnown && isCallsignLike(first)
                     && startsTemplate(tokens.get(1))) {
                 // Sender unknown (should not happen on either
@@ -274,7 +278,8 @@ public final class MessageDisplay {
     private static boolean isSenderToken(String token, String senderCall,
                                          boolean senderKnown) {
         if (senderKnown) {
-            return senderCall.equals(ChatRouting.callsignOf(token));
+            return senderCall.equals(
+                    ChatRouting.baseCallsignOf(token));
         }
         return isCallsignLike(token);
     }
@@ -286,7 +291,13 @@ public final class MessageDisplay {
      * who sent the message.
      */
     static boolean isCallsignLike(String token) {
-        String t = ChatRouting.callsignOf(token);
+        // SSID (PD1XYZ-7) is not part of the shape check, but
+        // an out-of-range SSID (above 15) is not a callsign.
+        if (Jl1Protocol.normalizeIdentity(token).isEmpty()
+                && token != null && token.contains("-")) {
+            return false;
+        }
+        String t = ChatRouting.baseCallsignOf(token);
         if (t.length() < 4 || t.length() > 10) return false;
         boolean letter = false, digit = false;
         for (int i = 0; i < t.length(); i++) {

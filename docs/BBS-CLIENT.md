@@ -118,6 +118,31 @@ LIST/HELP/POST/MORE/BYE quick buttons enabled by state
 (MORE only when a next part exists), output scrollback, and
 plain-language refusals.
 
+### Station identity (APRS SSID) and BBS login
+
+Station identities carry an APRS SSID (v0.2.25, DX Jungle
+convention): `CALL[-SSID]`, SSID 0..15, **-7 = handheld**,
+SSID 0 = the bare callsign (fictional examples `PD1XYZ-7`,
+`19XX01`). In Monkey Talkie mode the app therefore sends
+BBS frames as the radio's full station identity, e.g.
+`PD1XYZ-7`, and the one-use grant request carries that same
+full identity. **The SSID is never stripped client-side** —
+not in frame headers, not in the grant, not in
+ORIGIN/GATEWAY/LAST_RELAY ext-trailer identities — because
+headers must carry the full station identity. The server
+must accept and match `PD1XYZ-7` against the registered
+callsign `PD1XYZ` (same operator), or explicitly register
+it as a separate station identity of that account;
+otherwise BBS login via the handheld breaks the moment the
+firmware reports `CALL-7`. A gateway may likewise be
+addressed as `login@19XX01-10` (proposed SSID 10 =
+gateway/BBS); replies addressed to the bare call still
+reach the `CALL-7` visitor, replies to another SSID do
+not. Visiting your own home gateway from the handheld
+(`PD1XYZ-7` → gateway `PD1XYZ`) is a normal two-station
+visit, not a self-address error. See "Feedback for Codex"
+below.
+
 ### Architecture: client today, gateway-ready headers
 
 The app is a BBS **client**; a future Android BBS **gateway**
@@ -281,6 +306,26 @@ audio-modus voor deze BBS-via-radio-link; BBS wordt in latere
 versies verder uitgebreid (zie "Feedback for Codex" hieronder).
 
 
+### Station-identiteit (APRS-SSID) en BBS-login
+
+Station-identiteiten dragen een APRS-SSID (v0.2.25):
+`CALL[-SSID]`, SSID 0..15, **-7 = porto/handheld**, SSID 0
+= kale callsign (fictieve voorbeelden `PD1XYZ-7`,
+`19XX01`). In Monkey Talkie-modus stuurt de app BBS-frames
+dus als de volledige station-identiteit van de porto,
+bijv. `PD1XYZ-7`, en de eenmalige grant draagt diezelfde
+identiteit. **De SSID wordt client-side nooit gestript** —
+niet in frame-headers, niet in de grant, niet in
+ORIGIN/GATEWAY/LAST_RELAY. De server moet `PD1XYZ-7`
+accepteren/matchen als de geregistreerde callsign
+`PD1XYZ` (zelfde operator), of expliciet als aparte
+station-identiteit van dat account registreren; anders
+breekt BBS-login via de porto zodra de firmware `CALL-7`
+rapporteert. Een gateway mag ook `login@19XX01-10` zijn
+(voorgestelde SSID 10 = gateway/BBS); antwoorden aan de
+kale call bereiken de `CALL-7`-bezoeker nog steeds,
+antwoorden aan een andere SSID niet.
+
 ## Feedback for Codex (Android client, v0.2.25 testbuild)
 
 - **BBS via Bluetooth is the route now**: BBS tab only in
@@ -295,6 +340,24 @@ versies verder uitgebreid (zie "Feedback for Codex" hieronder).
   to adopt: repeater preserves src/dst/kind/session/msg_id/
   frag/core, appends/updates trailer only. `ext_len` is the
   total trailer length including length byte + magic.
+- **CALL-7 grant identity (action needed)**: the handheld
+  now reports/sends as `CALL-7` (APRS SSID, -7 default,
+  SSID 0 = bare call). The app sends the full identity in
+  the grant POST (`identity: "PD1XYZ-7"`, fictional) and in
+  every BBS frame header, unstripped by design. Please make
+  the grant API + gateway accept/match `CALL-7` as the
+  registered callsign's station (same operator), or
+  explicitly as a separate station identity of the account,
+  and reply to the full `CALL-7` (bare-call replies also
+  reach the visitor; another SSID does not). Without this,
+  BBS login via the Monkey Talkie breaks. Gateway identity
+  may carry SSID 10 (`login@19XX01-10`); ORIGIN/GATEWAY/
+  LAST_RELAY always carry full `CALL-SSID`.
+- **Originator plotting**: relayed/RP traffic plots the
+  originator in stations/chats/PSK, never the repeater
+  (repeater only in ↻ details; own beacon = own station).
+  Site repeater: preserve src/dst and set ORIGIN/LAST_RELAY
+  to full station identities so clients can do this.
 - **ENC spec** is written out in docs/BT-COMPANION.md
   (flag 0x10, ChaCha20-Poly1305, PBKDF2 salt/8192, AAD,
   nonce, test-vector reference) for Studio/Codex parity.

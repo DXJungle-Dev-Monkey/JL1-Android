@@ -25,7 +25,7 @@ sed 's/<manifest /<manifest package="nl.dxjungle.jl1" /' \
     --java "$OUT/gen" \
     --min-sdk-version 24 \
     --target-sdk-version 34 \
-    --version-code 28 \
+    --version-code 29 \
     --version-name 0.2.25
 
 echo "== Java =="

@@ -729,7 +729,8 @@ public final class FerriteLink {
         public String reason = "";
         /** True when the identity extension was present and whole. */
         public boolean identityKnown;
-        /** Radio identity (station callsign), "" when not set. */
+        /** Radio identity (station identity CALL[-SSID],
+         *  -7 = handheld, canonicalised), "" when not set. */
         public String identity = "";
         /** Radio grid (fixed position / GPS), "" when unknown. */
         public String grid = "";
@@ -865,7 +866,15 @@ public final class FerriteLink {
                     }
                     if (posOk) {
                         s.identityKnown = true;
-                        s.identity = identity;
+                        // Canonical station identity: the
+                        // radio reports e.g. PD1XYZ-7; -0 and
+                        // case fold to the bare call. An
+                        // unparseable identity stays raw so
+                        // Settings shows what the radio said.
+                        String canonical = Jl1Protocol
+                                .normalizeIdentity(identity);
+                        s.identity = canonical.isEmpty()
+                                ? identity : canonical;
                         s.grid = grid;
                         s.locMode = locMode;
                         s.hasPos = hasPos != 0;
@@ -1116,7 +1125,8 @@ public final class FerriteLink {
     public static Jl1Log parseJl1Log(LogRecord r) {
         if (r == null || !r.isJl1()) return null;
         Jl1Log j = new Jl1Log();
-        j.from = r.name == null ? "" : r.name.trim();
+        j.from = canonicalIdentity(
+                r.name == null ? "" : r.name.trim());
         String text = r.text == null ? "" : r.text;
         // "[Part i/n] " prefix on multi-fragment messages.
         if (text.startsWith("[Part ") && text.length() > 13
@@ -1131,7 +1141,7 @@ public final class FerriteLink {
             String[] route = splitRoute(text.substring(4));
             if (route != null) {
                 if (j.from.isEmpty()) j.from = route[0];
-                j.dst = route[1];
+                j.dst = canonicalIdentity(route[1]);
                 j.broadcast = false;
             }
             // Trailing "msg N": the id the ACK confirms, used to
@@ -1157,7 +1167,7 @@ public final class FerriteLink {
             int colon = text.indexOf(": ", route[2].length());
             if (colon >= 0) {
                 if (j.from.isEmpty()) j.from = route[0];
-                j.dst = route[1];
+                j.dst = canonicalIdentity(route[1]);
                 j.broadcast = false;
                 j.text = text.substring(colon + 2);
                 return j;
@@ -1173,11 +1183,24 @@ public final class FerriteLink {
      * {src, dst, prefixUpToDst}; null when the shape does not fit.
      * Identities are single tokens without spaces or colons.
      */
+    /**
+     * Canonical station identity (CALL[-SSID], -0 dropped)
+     * when the token parses as one; the raw token otherwise
+     * (display names, "?", broadcast "*").
+     */
+    private static String canonicalIdentity(String token) {
+        String normalized = Jl1Protocol.normalizeIdentity(token);
+        return normalized.isEmpty() ? token : normalized;
+    }
+
     private static String[] splitRoute(String text) {
         int arrow = text.indexOf(" > ");
         if (arrow <= 0) return null;
         String src = text.substring(0, arrow).trim();
-        if (!isIdentityToken(src)) return null;
+        if (!isIdentityToken(src)
+                || Jl1Protocol.normalizeIdentity(src).isEmpty()) {
+            return null;
+        }
         int dstStart = arrow + 3;
         int dstEnd = dstStart;
         while (dstEnd < text.length()) {
@@ -1187,7 +1210,10 @@ public final class FerriteLink {
         }
         if (dstEnd == dstStart) return null;
         String dst = text.substring(dstStart, dstEnd);
-        if (!isIdentityToken(dst)) return null;
+        if (!isIdentityToken(dst)
+                || Jl1Protocol.normalizeIdentity(dst).isEmpty()) {
+            return null;
+        }
         return new String[]{src, dst, text.substring(0, dstEnd)};
     }
 
@@ -1199,6 +1225,11 @@ public final class FerriteLink {
      */
     private static boolean senderMatches(String src, String name) {
         if (name.isEmpty()) return true;
+        // Same operator, any SSID: the record name may carry
+        // the bare call while the route text names CALL-7
+        // (or the other way round); truncation tolerance as
+        // before. The sender identity itself is kept exact.
+        if (ChatRouting.sameOperator(src, name)) return true;
         String a = ChatRouting.callsignOf(src);
         String b = ChatRouting.callsignOf(name);
         return a.equals(b) || a.startsWith(b) || b.startsWith(a);

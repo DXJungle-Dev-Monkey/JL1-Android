@@ -13,12 +13,22 @@ import java.util.regex.Pattern;
  * repeaters re-sent a heard message as plain chat text:
  *
  * <pre>
- *   RP -- PD1XYZ: QRV VOICE JO22NC
+ *   RP -- PD1XYZ-7: QRV VOICE JO22NC
  *   RP: PD1XYZ: QRV VOICE
- *   RP PD1XYZ: QRV VOICE
- *   [RP] PD1XYZ &gt; 19XX01: hello
+ *   RP PD1XYZ-7: QRV VOICE
+ *   [RP] PD1XYZ-7 &gt; 19XX01-7: hello
  *   RPT de PD1XYZ: hello
  * </pre>
+ *
+ * Originator rule: the origin (full CALL-SSID identity) is
+ * the station the repeat is plotted on — station list, chat
+ * peer, distance, PSK Reporter spot — never the repeater
+ * (frame sender), which appears only in the ↻ relay details.
+ * The repeater becomes a station in its own right only
+ * through its own HELLO beacon / CQ / chat. Origin matching
+ * against the original bubble is same-operator tolerant
+ * (origin PD1XYZ matches a bubble sent as PD1XYZ-7 and vice
+ * versa), while stations/chats stay separate per SSID.
  *
  * The frame sender is the repeater, the identity after RP is
  * the origin, and the rest is the original text. Showing that
@@ -54,9 +64,11 @@ public final class RpRepeat {
             "^(?:\\[\\s*)?(?:RP|RPT)(?:\\s*\\])?"
                     + "(?:\\s*--|\\s*-|\\s*:)?\\s+"
                     + "(?:de\\s+|from\\s+)?"
-                    + "([A-Za-z0-9/]{2,16}(?:@[A-Za-z0-9_.-]{1,20})?)"
+                    + "([A-Za-z0-9/]{2,16}(?:-[0-9]{1,2})?"
+                    + "(?:@[A-Za-z0-9_.-]{1,20})?)"
                     + "(?:\\s+[A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2})?)?"
                     + "(?:\\s*>\\s*([A-Za-z0-9/]{2,16}"
+                    + "(?:-[0-9]{1,2})?"
                     + "(?:@[A-Za-z0-9_.-]{1,20})?))?"
                     + "\\s*(?::|--)\\s*(.+)$",
             Pattern.DOTALL);
@@ -64,7 +76,8 @@ public final class RpRepeat {
     /** Same, colon directly after RP with no space: "RP:PD1XYZ: x". */
     private static final Pattern RP_TIGHT = Pattern.compile(
             "^RP:\\s*"
-                    + "([A-Za-z0-9/]{2,16}(?:@[A-Za-z0-9_.-]{1,20})?)"
+                    + "([A-Za-z0-9/]{2,16}(?:-[0-9]{1,2})?"
+                    + "(?:@[A-Za-z0-9_.-]{1,20})?)"
                     + "\\s*:\\s*(.+)$",
             Pattern.DOTALL);
 
@@ -158,19 +171,24 @@ public final class RpRepeat {
                         normalizedOrigin)) {
             return null;
         }
+        String normalizedDst = dst.isEmpty() ? ""
+                : Jl1Protocol.normalizeIdentity(dst);
+        if (!dst.isEmpty() && normalizedDst.isEmpty()) {
+            return null; // e.g. SSID above 15: not a repeat
+        }
         Parsed parsed = new Parsed();
         parsed.origin = normalizedOrigin;
-        parsed.dst = dst.isEmpty() ? ""
-                : Jl1Protocol.normalizeIdentity(dst);
+        parsed.dst = normalizedDst;
         parsed.text = inner.trim();
         parsed.via = sender == null ? ""
                 : Jl1Protocol.normalizeIdentity(sender);
         return parsed;
     }
 
-    /** Letters + a digit (PD1XYZ, 19XX01); plain words fail. */
+    /** Letters + a digit (PD1XYZ-7, 19XX01); plain words fail.
+     *  The SSID is not part of the shape check. */
     static boolean isCallsignLike(String identity) {
-        String call = ChatRouting.callsignOf(identity);
+        String call = ChatRouting.baseCallsignOf(identity);
         if (call.length() < 3 || call.length() > 16) return false;
         boolean letter = false;
         boolean digit = false;
@@ -209,9 +227,14 @@ public final class RpRepeat {
         return s.substring(start, end);
     }
 
-    /** Dedup key: origin + normalised text. */
+    /**
+     * Dedup key: origin operator + normalised text. Same
+     * operator, any SSID: a repeat naming PD1XYZ dedupes
+     * against the original sent as PD1XYZ-7 (stations/chats
+     * themselves stay separate per SSID).
+     */
     public static String dedupKey(String origin, String text) {
-        return ChatRouting.callsignOf(origin) + "|"
+        return ChatRouting.baseCallsignOf(origin) + "|"
                 + normalize(text, origin);
     }
 
@@ -228,7 +251,10 @@ public final class RpRepeat {
                                   String bubbleText,
                                   String bubbleRawText) {
         if (parsed == null) return false;
-        if (!ChatRouting.sameStation(parsed.origin, bubbleFrom)) {
+        // Same operator, any SSID: the repeater may name the
+        // bare call while the bubble was sent as CALL-7 (or
+        // the other way round) — still the same original.
+        if (!ChatRouting.sameOperator(parsed.origin, bubbleFrom)) {
             return false;
         }
         String wanted = normalize(parsed.text, parsed.origin);

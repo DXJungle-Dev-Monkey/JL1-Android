@@ -19,7 +19,10 @@ import java.util.List;
  *     message id it assigned at send time.
  *
  * Matching an incoming ACK: destination station (the ACK's
- * sender is the station we sent to) plus message id when both
+ * sender is the station we sent to, bare-call tolerant for
+ * APRS SSIDs: sent to PD1XYZ, ACK from PD1XYZ-7 counts, and
+ * a different non-zero SSID never does) plus message id when
+ * both
  * sides carry one; otherwise the oldest still-pending message
  * to that station inside the recency window (ACKs answer in
  * send order). An ACK that matches nothing recent — an old
@@ -158,7 +161,8 @@ public final class AckTracker {
         Entry oldestPending = null;
         Entry alreadyAcked = null;
         for (Entry e : entries) {
-            if (!ChatRouting.sameStation(e.dst, fromStation)) continue;
+            if (!Jl1Protocol.identityMatches(e.dst,
+                    fromStation)) continue;
             if (e.state == State.ACKED) {
                 if (ackMsgId >= 0 && e.msgId == ackMsgId) {
                     alreadyAcked = e;

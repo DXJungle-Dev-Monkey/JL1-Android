@@ -30,6 +30,23 @@ import java.util.regex.Pattern;
  *
  * Reporting is opt-in (default off) and needs the user's own callsign
  * (amateur or CB, e.g. 19XX01) and Maidenhead grid from Settings.
+ *
+ * SSID decision (v0.2.25, DX Jungle — dxjungle.nl): JL1 station
+ * identities may carry an APRS SSID (PD1XYZ-7 = the handheld),
+ * and heard-station parsing accepts that everywhere in the
+ * app. PSK Reporter, however, is always fed the BARE callsign,
+ * for the receiver and for every heard sender. Reasons: the
+ * PSK Reporter callsign fields identify the licensed operator
+ * (amateur/CB call), an SSID is only a local station
+ * distinguisher; reporting PD1XYZ-7 would create a separate
+ * pseudo-station next to PD1XYZ, split the operator's spots
+ * over two identities and risk the spot not matching the
+ * operator at all. Propagation reporting wants the operator,
+ * so home and handheld spots aggregate under the bare call.
+ * The app itself keeps PD1XYZ and PD1XYZ-7 as separate
+ * stations/chats; only the PSK spot strips the SSID. A spot
+ * for a relayed/RP message names the ORIGINATOR (bare call,
+ * originator grid), never the repeater.
  */
 public class PskReporter {
     public static final String HOST = "report.pskreporter.info";
@@ -85,11 +102,27 @@ public class PskReporter {
     private static final Pattern GRID =
             Pattern.compile("^[A-R]{2}[0-9]{2}([A-X]{2}([0-9]{2})?)?$", Pattern.CASE_INSENSITIVE);
 
+    /**
+     * The callsign as PSK Reporter gets it: bare call, APRS
+     * SSID and @username stripped ("PD1XYZ-7" -> "PD1XYZ"),
+     * or "" when the input is not a usable callsign (including
+     * an SSID above 15 or the NOCALL placeholder).
+     */
+    public static String pskCallsign(String call) {
+        if (call == null) return "";
+        String base = Jl1Protocol.baseCallsign(call);
+        if (base.isEmpty() || SendLocation.isNoCall(base)) {
+            return "";
+        }
+        return base.length() >= 3 && base.length() <= 12
+                && CALLSIGN.matcher(base).matches()
+                && base.chars().anyMatch(Character::isLetter)
+                ? base : "";
+    }
+
+    /** True for a bare call or a CALL-SSID station identity. */
     public static boolean isValidCallsign(String call) {
-        if (call == null || SendLocation.isNoCall(call)) return false;
-        String c = call.trim().toUpperCase(java.util.Locale.US);
-        return c.length() >= 3 && c.length() <= 12 && CALLSIGN.matcher(c).matches()
-                && c.chars().anyMatch(Character::isLetter);
+        return !pskCallsign(call).isEmpty();
     }
 
     public static boolean isValidGrid(String grid) {
@@ -220,7 +253,15 @@ public class PskReporter {
 
     public synchronized void configure(boolean enabled, String ownCall, String ownGrid, Band band) {
         this.enabled = enabled;
-        this.ownCall = ownCall == null ? "" : ownCall.trim().toUpperCase(java.util.Locale.US);
+        // Receiver identity is reported bare (SSID decision
+        // above): in Monkey Talkie mode this is the radio's
+        // PD1XYZ-7, reported as PD1XYZ. An unusable call keeps
+        // its raw form so describe() can say what is wrong.
+        String bare = pskCallsign(ownCall);
+        this.ownCall = !bare.isEmpty() ? bare
+                : ownCall == null ? ""
+                        : ownCall.trim().toUpperCase(
+                                java.util.Locale.US);
         this.ownGrid = normalizeGrid(ownGrid);
         this.band = band;
         if (!enabled) queue.clear();
@@ -240,11 +281,17 @@ public class PskReporter {
         return "On · " + band.label + " " + band.frequencyLabel + " · mode JL1";
     }
 
-    /** Queue a heard station. Returns true when it will be reported. */
+    /**
+     * Queue a heard station (the originator for relayed/RP
+     * traffic, never the repeater). The spot carries the bare
+     * callsign; hearing any SSID of my own call is hearing
+     * myself and is never reported. Returns true when it will
+     * be reported.
+     */
     public synchronized boolean heard(String callsign, String grid, Integer snrDb) {
         if (!enabled || callsign == null) return false;
-        String call = callsign.trim().toUpperCase(java.util.Locale.US);
-        if (!isValidCallsign(call) || call.equals(ownCall)) return false;
+        String call = pskCallsign(callsign);
+        if (call.isEmpty() || call.equals(pskCallsign(ownCall))) return false;
         if (!isValidCallsign(ownCall) || ownGrid.isEmpty()) return false;
         long now = System.currentTimeMillis();
         String key = call + "|" + band.name();

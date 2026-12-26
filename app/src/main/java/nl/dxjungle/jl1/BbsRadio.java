@@ -90,10 +90,13 @@ public final class BbsRadio {
 
     /**
      * Resolve what the user typed as gateway: {@code 19XX01},
-     * a DX Jungle username/ID, an identity
+     * a gateway station identity {@code 19XX01-10} (APRS
+     * SSID), a DX Jungle username/ID, an identity
      * {@code 19XX01@name}, or {@code login@19XX01} (the
-     * Studio input form). Returns the upper-case target the
-     * grant API resolves, or "" when it cannot be one.
+     * Studio input form). Returns the canonical target the
+     * grant API resolves, or "" when it cannot be one. The
+     * SSID is never stripped here: headers and grants carry
+     * the full station identity.
      */
     public static String parseGatewayInput(String raw) {
         String s = raw == null ? "" : raw.trim()
@@ -304,6 +307,14 @@ public final class BbsRadio {
         private final Map<String, Long> completed =
                 new HashMap<String, Long>();
 
+        /**
+         * @param identity full local station identity
+         *        (CALL[-SSID][@user]); in Monkey Talkie mode
+         *        this is the radio's CALL-7 and it goes into
+         *        the grant request and every frame header
+         *        unstripped — the server must accept/match it
+         *        (see docs/BBS-CLIENT.md, Codex feedback).
+         */
         public Transport(String identity, int maxFragment,
                          Sender sender, Events events) {
             String normalized =
@@ -533,8 +544,15 @@ public final class BbsRadio {
             // (gateway/session-binding/role TLVs ride along
             // untouched); fragments below are core bytes.
             lastInboundHeader = BbsLink.Header.of(frame);
-            if (frame.src.equals(identity)) return true; // echo
-            if (!frame.dst.equals(identity)) return true;
+            if (Jl1Protocol.sameStation(frame.src, identity)) {
+                return true; // own echo (exact station)
+            }
+            // Addressed to me: exact CALL-SSID, or the bare
+            // call as legacy alias for my handheld identity.
+            // Another SSID of my call is another station.
+            if (!Jl1Protocol.addressedTo(frame.dst, identity)) {
+                return true;
+            }
             if (Jl1Protocol.isBroadcastIdentity(frame.src)) {
                 return true;
             }
@@ -617,7 +635,10 @@ public final class BbsRadio {
         }
 
         private void handleAck(Jl1Protocol.Frame frame) {
-            if (!busy() || !frame.src.equals(outDst)) return;
+            // ACK source bare-call tolerant: sent to the bare
+            // gateway call, ACK from its SSID station counts.
+            if (!busy() || !Jl1Protocol.identityMatches(
+                    outDst, frame.src)) return;
             Jl1Protocol.AckPayload ack =
                     Jl1Protocol.decodeAckPayload(
                             frame.corePayload());
@@ -707,8 +728,7 @@ public final class BbsRadio {
         public boolean accepts(String from, Response r) {
             return r != null && pending()
                     && r.request.equals(pendingRequest)
-                    && gateway.equals(
-                            Jl1Protocol.normalizeIdentity(from));
+                    && Jl1Protocol.identityMatches(gateway, from);
         }
 
         /**

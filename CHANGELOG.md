@@ -6,9 +6,36 @@ by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 ## v0.2.25 — testbuild, not yet released (2026-12-26)
 
 Hardware-test build: BBS via Monkey Talkie Bluetooth, relay/RP
-↻ dedupe and multihop ext-trailer headers. The download page
-still serves v0.2.24 until this is hardware-verified.
+↻ dedupe, multihop ext-trailer headers and APRS-SSID station
+identity. The download page still serves v0.2.24 until this
+is hardware-verified. (Second testbuild of this version:
+versionCode 29, installs over the versionCode-28 testbuild.)
 
+- **APRS SSID station identity (`CALL-7`)** — identity is
+  `CALL[-SSID][@user]`, SSID 0..15, -7 handheld, SSID 0 =
+  bare call (canonicalised). Radio identity `CALL-7` shown
+  in Monkey Talkie mode; home/handheld are separate
+  stations/chats, directed-to-bare still reaches the
+  handheld, ACK matching bare↔SSID tolerant, other SSIDs
+  overheard only. Audio Settings accepts `CALL-SSID`.
+  Text-prefix parsing (`CQ PD1XYZ-7 JO22NC`), RP origin/dst
+  and ext-trailer ORIGIN/GATEWAY/LAST_RELAY carry the full
+  identity; dedupe/RP matching is same-operator tolerant.
+  PSK Reporter is fed the **bare callsign** (operator, not
+  pseudo-station) with the originator grid. BBS grants and
+  headers carry `CALL-7` unstripped — server must match it
+  to the registered call (Codex feedback in
+  docs/BBS-CLIENT.md). Convention + back-compat rules:
+  docs/BT-COMPANION.md.
+- **Originator plotting for repeats** — a relayed/RP
+  message plots its originator in stations/heard/chat/
+  distance/PSK, never the repeater (↻ via + hop/path +
+  repeat SNR in relay details only; no repeater chat,
+  heard entry or spot from a repeat; direct SNR/distance
+  never overwritten by the repeater path). Directed repeats
+  keep their dst (incl. bare-call alias), reply/ACK go to
+  the originator. A repeater with its own HELLO beacon/CQ/
+  chat is a station in its own right.
 - **BBS tab is Monkey Talkie mode only** — hidden in Audio
   mode (switching to Audio while on it returns to Chats).
   The internet login/grants section stays inside the tab.

@@ -91,9 +91,20 @@ audio scope receiving a CQ.
   Details (EN+NL): [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
 - **↻ Relay/RP repeats (v0.2.25)** — a message repeated by a
   repeater (multihop ext-trailer headers, or legacy
-  `RP -- PD1XYZ: text`) no longer duplicates in Chats: the
+  `RP -- PD1XYZ-7: text`) no longer duplicates in Chats: the
   existing/own bubble gains ↻ + count + via, hop/path detail
-  behind the tap, no extra unread or sound.
+  behind the tap, no extra unread or sound. Repeated traffic
+  is plotted on its **originator** (station list, chat,
+  distance, PSK spot), never on the repeater; a repeater
+  with its own HELLO beacon is a station in its own right.
+- **Station identity with APRS SSID (v0.2.25)** — `CALL-7`
+  is the handheld, the bare call is SSID 0 (SSID 0–15):
+  home and handheld are separate stations/chats, no
+  duplicate calls, while messages to the bare call still
+  reach the handheld and ACKs match across the bare/SSID
+  pair. Audio-mode Settings accepts `CALL-SSID`; PSK
+  Reporter always gets the bare callsign. Details:
+  [docs/BT-COMPANION.md](docs/BT-COMPANION.md).
 - **🔒 Encryption (new, hardware-verified)** — Settings →
   Encryption encrypts the words of chat/CQ/Quick Send with a
   passphrase both sides share (default OFF, with a prominent
@@ -558,7 +569,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.25 (versionCode 28, testbuild;
+target SDK 34, version 0.2.25 (versionCode 29, testbuild;
 the published download above is still v0.2.24).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):

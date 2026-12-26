@@ -39,13 +39,17 @@ import java.util.regex.Pattern;
  *       visible, like on the Monkey Talkie). Auto-ACK is sent only for
  *       directed messages addressed to this station, never for broadcast
  *       or for other stations' traffic.</li>
- *   <li>"Addressed to me" also matches when the destination is just the
- *       callsign part of my identity (e.g. my identity is
- *       {@code PD1XYZ@19XX01} and a frame is addressed to {@code PD1XYZ}),
- *       because the firmware addresses/ACKs by callsign only. The JS
- *       matches the exact identity only. The same relaxation applies to
- *       matching an incoming ACK's source against the destination we sent
- *       to.</li>
+ *   <li>"Addressed to me" also matches the bare callsign when my
+ *       station identity carries an APRS SSID (e.g. my identity is
+ *       {@code PD1XYZ-7}, the handheld, and a legacy frame is
+ *       addressed to {@code PD1XYZ}), and the {@code @username}
+ *       part never has to match. A frame addressed to a different
+ *       SSID of my callsign ({@code PD1XYZ-9}, or {@code PD1XYZ-7}
+ *       while I am the bare home station) is another station of
+ *       the same operator: overheard, never ACKed by me. The same
+ *       bare-call relaxation applies to matching an incoming ACK's
+ *       source against the destination we sent to (sent to
+ *       {@code PD1XYZ}, ACK from {@code PD1XYZ-7} counts).</li>
  *   <li>An incoming CONNECT addressed to me is answered with CONNECT_ACK
  *       (JS parity, so a web Studio station can connect to the app), but
  *       no session state is kept and chat works with or without it.
@@ -154,30 +158,138 @@ public final class Jl1Protocol {
     }
 
     // ------------------------------------------------------------- identities
-    // Identity wire form: "CALLSIGN" or "CALLSIGN@username". Broadcast is
-    // "*", group addresses start with "@" (for example "@JUNGLE").
-    private static final Pattern IDENTITY_PATTERN =
-            Pattern.compile("^[A-Z0-9/]{2,16}(@[A-Z0-9_.-]{1,20})?$");
+    // Identity wire form: "CALLSIGN[-SSID][@username]" (v0.2.25
+    // SSID round, APRS convention adopted by DX Jungle —
+    // dxjungle.nl): SSID 0..15 distinguishes stations of one
+    // operator, -7 is the handheld (Monkey Talkie), SSID 0 is
+    // the bare callsign and canonicalises away ("PD1XYZ-0" ->
+    // "PD1XYZ", "PD1XYZ-07" -> "PD1XYZ-7"). Broadcast is "*",
+    // group addresses start with "@" (for example "@JUNGLE").
+    // CALL and CALL-7 are separate stations/chats; they are the
+    // same operator only for echo/RP/text-dedupe matching and
+    // for the bare-call addressing relaxation (addressedTo).
+    private static final Pattern IDENTITY_PATTERN = Pattern.compile(
+            "^([A-Z0-9/]{2,16})(?:-([0-9]{1,2}))?"
+                    + "(@[A-Z0-9_.-]{1,20})?$");
     private static final Pattern GROUP_PATTERN =
             Pattern.compile("^@[A-Z0-9_.-]{1,20}$");
 
     /**
-     * Normalize an identity (trim + uppercase), or return "" when invalid.
-     * Same rules as the JS {@code normalizeIdentity}.
+     * Normalize an identity (trim + uppercase, SSID
+     * canonicalised: -0 dropped, leading zero dropped), or
+     * return "" when invalid — including an SSID above 15.
+     * Extends the JS {@code normalizeIdentity} with the
+     * optional APRS SSID; bare identities normalize exactly
+     * as before.
      */
     public static String normalizeIdentity(String value) {
-        String text = (value == null ? "" : value).trim().toUpperCase(Locale.ROOT);
+        String text = (value == null ? "" : value).trim()
+                .toUpperCase(Locale.ROOT);
         if (text.equals("*")) return "*";
-        if (!IDENTITY_PATTERN.matcher(text).matches()
-                && !GROUP_PATTERN.matcher(text).matches()) return "";
-        return text.length() <= MAX_IDENTITY ? text : "";
+        if (GROUP_PATTERN.matcher(text).matches()) {
+            return text.length() <= MAX_IDENTITY ? text : "";
+        }
+        java.util.regex.Matcher m =
+                IDENTITY_PATTERN.matcher(text);
+        if (!m.matches()) return "";
+        StringBuilder out = new StringBuilder(m.group(1));
+        if (m.group(2) != null) {
+            int ssid = Integer.parseInt(m.group(2));
+            if (ssid > 15) return "";
+            if (ssid > 0) out.append('-').append(ssid);
+        }
+        if (m.group(3) != null) out.append(m.group(3));
+        String normalized = out.toString();
+        return normalized.length() <= MAX_IDENTITY
+                ? normalized : "";
     }
 
+    /**
+     * Station identity without the @username part, SSID kept:
+     * "PD1XYZ-7@name" -> "PD1XYZ-7", "PD1XYZ-0" -> "PD1XYZ".
+     * "" for broadcast/group/invalid.
+     */
     public static String identityCallsign(String identity) {
         String text = normalizeIdentity(identity);
-        if (text.length() == 0 || text.equals("*") || text.startsWith("@")) return "";
+        if (text.length() == 0 || text.equals("*")
+                || text.startsWith("@")) return "";
         int at = text.indexOf('@');
         return at >= 0 ? text.substring(0, at) : text;
+    }
+
+    /**
+     * Bare callsign of an identity, SSID and @username
+     * stripped: "PD1XYZ-7@name" -> "PD1XYZ". This is the
+     * operator, not the station. "" for broadcast/group/
+     * invalid.
+     */
+    public static String baseCallsign(String identity) {
+        String station = identityCallsign(identity);
+        int dash = station.lastIndexOf('-');
+        return dash > 0 ? station.substring(0, dash) : station;
+    }
+
+    /**
+     * APRS SSID of an identity: 0 for the bare callsign (and
+     * for an explicit -0), 1..15 for CALL-SSID, -1 for
+     * broadcast/group/invalid.
+     */
+    public static int ssidOf(String identity) {
+        String station = identityCallsign(identity);
+        if (station.isEmpty()) return -1;
+        int dash = station.lastIndexOf('-');
+        if (dash <= 0) return 0;
+        try {
+            return Integer.parseInt(station.substring(dash + 1));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** True when both identities are the same station
+     *  (CALL-SSID equal, @username ignored): PD1XYZ and
+     *  PD1XYZ-7 are NOT the same station. */
+    public static boolean sameStation(String a, String b) {
+        String station = identityCallsign(a);
+        return !station.isEmpty()
+                && station.equals(identityCallsign(b));
+    }
+
+    /** True when both identities belong to the same operator
+     *  (bare callsign equal, any SSID): PD1XYZ and PD1XYZ-7
+     *  are the same operator. For echo/RP/text-dedupe
+     *  matching only — never for station/chat identity. */
+    public static boolean sameOperator(String a, String b) {
+        String base = baseCallsign(a);
+        return !base.isEmpty() && base.equals(baseCallsign(b));
+    }
+
+    /**
+     * True when a directed frame addressed to {@code dst} is
+     * for station {@code me}: exact station match, or dst is
+     * the bare callsign of my operator (legacy senders address
+     * PD1XYZ while the handheld is PD1XYZ-7). A dst with a
+     * different SSID than mine is another station of the same
+     * operator and is NOT for me — the home station must not
+     * ACK traffic for the handheld or vice versa.
+     * @username parts never have to match.
+     */
+    public static boolean addressedTo(String dst, String me) {
+        if (sameStation(dst, me)) return true;
+        return ssidOf(dst) == 0 && sameOperator(dst, me);
+    }
+
+    /**
+     * Symmetric bare-call-tolerant identity match, for ACK
+     * sources and gateway replies: exact station, or either
+     * side is the bare callsign of the same operator (sent to
+     * PD1XYZ, ACK from PD1XYZ-7; sent to PD1XYZ-7, legacy ACK
+     * from PD1XYZ). Two different non-zero SSIDs never match.
+     */
+    public static boolean identityMatches(String a, String b) {
+        if (sameStation(a, b)) return true;
+        if (!sameOperator(a, b)) return false;
+        return ssidOf(a) == 0 || ssidOf(b) == 0;
     }
 
     public static String identityUsername(String identity) {
@@ -1093,23 +1205,50 @@ public final class Jl1Protocol {
         }
 
         /**
-         * True when {@code dst} addresses this station: exact identity, or
-         * just the callsign part of my identity (firmware addresses by
-         * callsign only). See class documentation.
+         * True when {@code dst} addresses this station: exact
+         * station (CALL-SSID), or the bare callsign of my
+         * operator (legacy addressing). Another SSID of my
+         * callsign is another station. See addressedTo.
          */
         private boolean isForMe(String dst) {
-            if (dst.equals(identity)) return true;
-            String callsign = identityCallsign(identity);
-            return callsign.length() > 0 && dst.equals(callsign);
+            return addressedTo(dst, identity);
         }
 
+        /**
+         * Plot a heard frame on its ORIGINATOR, never on a
+         * repeater (v0.2.25 originator rule): a relayed copy
+         * (ext-trailer ORIGIN, else the preserved frame src)
+         * updates the originator's last-heard with no SNR —
+         * the RF path measured is the repeater's, not the
+         * originator's — and a legacy RP chat/CQ creates no
+         * heard entry for the repeating frame sender at all
+         * (the chat event plots the RP origin; the repeater
+         * becomes a station only through its own HELLO/CQ/
+         * chat). Direct frames plot their sender with SNR.
+         */
         private void noteHeard(Frame frame, Double snrDb) {
-            Heard entry = heard.get(frame.src);
+            String plotIdentity = frame.src;
+            Double plotSnr = snrDb;
+            Jl1Ext.Trailer ext = frame.ext();
+            if (frame.relayed()) {
+                if (ext != null && !ext.origin.isEmpty()) {
+                    plotIdentity = ext.origin;
+                }
+                plotSnr = null;
+            } else if ((frame.type == TYPE_CHAT
+                    || frame.type == TYPE_CQ)
+                    && (frame.flags & FLAG_ENCRYPTED) == 0
+                    && RpRepeat.parse(new String(
+                            frame.corePayload(), UTF8),
+                            frame.src) != null) {
+                return; // legacy RP: origin plotted via onChat
+            }
+            Heard entry = heard.get(plotIdentity);
             if (entry == null) {
                 entry = new Heard();
-                heard.put(frame.src, entry);
+                heard.put(plotIdentity, entry);
             }
-            if (snrDb != null) entry.snrDb = snrDb;
+            if (plotSnr != null) entry.snrDb = plotSnr;
             entry.lastAt = now();
             if (frame.type == TYPE_HELLO || frame.type == TYPE_CONNECT
                     || frame.type == TYPE_CONNECT_ACK) {
@@ -1120,8 +1259,14 @@ public final class Jl1Protocol {
                 }
             }
             if (events != null) {
-                events.onHeard(frame.src,
-                        snrDb != null ? snrDb : entry.snrDb, entry.grid);
+                // Relayed copy: SNR null (repeater RF path must
+                // not overwrite the originator's direct SNR);
+                // the host still refreshes last-heard + grid.
+                events.onHeard(plotIdentity,
+                        frame.relayed() ? null
+                                : snrDb != null ? snrDb
+                                        : entry.snrDb,
+                        entry.grid);
             }
         }
 
@@ -1133,10 +1278,13 @@ public final class Jl1Protocol {
         public Frame receive(byte[] bytes, Double snrDb) {
             Frame frame = decodeFrame(bytes);
             if (frame == null) return null;
-            if (frame.src.equals(identity)) {
+            if (sameStation(frame.src, identity)) {
                 // Own echo / loopback is ignored — unless a
                 // relay repeated our message back to us: that
                 // is the ↻ on our own bubble, not a new message.
+                // Exact station only: the bare home station
+                // (PD1XYZ) heard by the handheld (PD1XYZ-7) is
+                // another station, never own echo.
                 if (frame.relayed() && events != null
                         && (frame.type == TYPE_CHAT
                                 || frame.type == TYPE_CQ)) {
@@ -1248,14 +1396,15 @@ public final class Jl1Protocol {
         }
 
         /**
-         * An ACK counts when it comes from the station we sent to, exact
-         * identity or same callsign part (firmware ACKs as callsign only).
+         * An ACK counts when it comes from the station we sent
+         * to: exact station, or bare-call tolerant (sent to
+         * PD1XYZ, ACK from the handheld PD1XYZ-7; sent to
+         * PD1XYZ-7, legacy ACK from PD1XYZ). A different
+         * non-zero SSID never ACKs for another station.
          */
-        private static boolean ackSourceMatches(String dst, String src) {
-            if (dst.equals(src)) return true;
-            String dstCall = identityCallsign(dst);
-            String srcCall = identityCallsign(src);
-            return dstCall.length() > 0 && dstCall.equals(srcCall);
+        private static boolean ackSourceMatches(String dst,
+                                                String src) {
+            return identityMatches(dst, src);
         }
 
         /**
@@ -1282,8 +1431,34 @@ public final class Jl1Protocol {
                     frame.msgId, ext, snrDb);
         }
 
+        /**
+         * Legacy RP inside a chat frame: the originator and
+         * the inner destination, or null. The repeater is the
+         * frame sender; routing/ACK follow the originator and
+         * the inner dst, never the repeater (originator rule).
+         */
+        private RpRepeat.Parsed rpOf(Frame frame) {
+            if ((frame.flags & FLAG_ENCRYPTED) != 0) return null;
+            return RpRepeat.parse(new String(
+                    frame.corePayload(), UTF8), frame.src);
+        }
+
         private void handleChat(Frame frame, Double snrDb, boolean broadcast,
                                 boolean forMe) {
+            // A legacy repeat addressed inside the RP text to
+            // me (exact CALL-7 or the bare-call alias) is for
+            // me even when the repeater sent it broadcast, and
+            // its ACK goes to the originator, not the repeater.
+            RpRepeat.Parsed rp = rpOf(frame);
+            String ackTarget = frame.src;
+            if (rp != null) {
+                ackTarget = rp.origin;
+                if (!rp.dst.isEmpty()
+                        && addressedTo(rp.dst, identity)) {
+                    forMe = true;
+                    broadcast = false;
+                }
+            }
             // Relay copies preserve src/dst/kind/msg_id/frag
             // and the core, so this key (and the fragment
             // core hash in notifyRepeat) dedupes direct and
@@ -1292,7 +1467,8 @@ public final class Jl1Protocol {
                     + frame.type + "|" + frame.msgId;
             if (completed.containsKey(key)) {
                 if (forMe && !broadcast) {
-                    sendAck(frame, snrDb, (1 << frame.fragCount) - 1);
+                    sendAck(frame, snrDb,
+                            (1 << frame.fragCount) - 1, ackTarget);
                 }
                 notifyRepeat(frame, snrDb);
                 return;
@@ -1346,7 +1522,9 @@ public final class Jl1Protocol {
             for (Integer index : part.fragments.keySet()) {
                 bitmap |= 1 << index.intValue();
             }
-            if (forMe && !broadcast) sendAck(frame, snrDb, bitmap);
+            if (forMe && !broadcast) {
+                sendAck(frame, snrDb, bitmap, ackTarget);
+            }
             if (part.fragments.size() == part.fragCount) {
                 int total = 0;
                 for (byte[] fragment : part.fragments.values()) {
@@ -1393,8 +1571,9 @@ public final class Jl1Protocol {
             }
         }
 
-        private void sendAck(Frame frame, Double snrDb, int bitmap) {
-            Frame ack = new Frame(TYPE_ACK, identity, frame.src,
+        private void sendAck(Frame frame, Double snrDb, int bitmap,
+                             String target) {
+            Frame ack = new Frame(TYPE_ACK, identity, target,
                     encodeAckPayload(frame.msgId, bitmap, snrDb,
                             suggestSpeed(snrDb)));
             ack.sessionId = frame.sessionId;

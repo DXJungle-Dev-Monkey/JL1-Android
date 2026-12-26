@@ -300,6 +300,58 @@ an ACK for an unknown/old message or addressed to another
 station is a console note only, with no unread badge and no
 sound. Bubble tap-details show ACK status and time.
 
+## Station identity: APRS SSID (v0.2.25)
+
+DX Jungle adopts the APRS SSID convention so one operator
+never has duplicate calls: a station identity is
+`CALL[-SSID][@username]`, SSID **0..15**, fictional examples
+`PD1XYZ-7` / `19XX01-7`. The Monkey Talkie handheld is
+**-7** by default (firmware setting; SSID 0 = the bare
+callsign, canonicalised away: `PD1XYZ-0` → `PD1XYZ`,
+`PD1XYZ-07` → `PD1XYZ-7`; SSID above 15 is invalid).
+Proposed DX Jungle SSID use (convention, not a hard rule):
+**0** home station / bare call, **7** handheld, **9**
+mobile, **10** gateway / BBS / internet bridge, **11**
+repeater, 1–6/8/12–15 free for other stations of the same
+operator. In Monkey Talkie mode the radio identity from the
+extended STATUS answer is shown exactly as the station
+identity (`Radio identity: PD1XYZ-7 …`); in Audio mode the
+Settings callsign accepts a bare call or `CALL-SSID`
+(validated, never forced).
+
+Back-compatibility rules (app, firmware and site repeater
+share these):
+
+- `PD1XYZ` and `PD1XYZ-7` are **separate stations** with
+  separate station-list entries and chats. That is the
+  point: no duplicate calls.
+- A directed message to the **bare call** still reaches the
+  SSID station (`PD1XYZ` → the `PD1XYZ-7` handheld counts as
+  addressed-to-me, legacy senders), and an ACK from
+  `PD1XYZ-7` confirms a message sent to `PD1XYZ` (and a
+  legacy bare ACK confirms a send to `PD1XYZ-7`).
+- A message to a **different SSID** (`PD1XYZ-9` heard by
+  `PD1XYZ-7`, or `PD1XYZ-7` heard by the bare home station)
+  is another station of the same operator: visible as
+  overheard traffic, never claimed or ACKed by me. Own echo
+  is exact-station only; the home station heard by the
+  handheld is not echo.
+- Same-operator tolerance applies only where it cannot
+  merge stations: echo/RP/text-dedupe matching (a repeat
+  naming `PD1XYZ` matches the bubble sent as `PD1XYZ-7`).
+- Text prefixes carry the full station identity:
+  `CQ PD1XYZ-7 JO22NC`, `PD1XYZ-7 QRV VOICE JO22NC` parse
+  for heard stations, distance and the clean bubble.
+- Ext-trailer identities are always full `CALL-SSID`:
+  ORIGIN, LAST_RELAY, PATH and GATEWAY never strip the SSID.
+- **PSK Reporter gets the bare callsign**, receiver and
+  heard sender alike: the PSK callsign fields identify the
+  licensed operator, and reporting `PD1XYZ-7` would create a
+  separate pseudo-station next to `PD1XYZ`, splitting the
+  operator's spots. Heard `PD1XYZ-7` is accepted and
+  reported as `PD1XYZ` with the originator's grid; the app
+  itself keeps the stations separate.
+
 ## ACK retries + message history (v0.2.17)
 
 Directed messages send at most **3 attempts** by default
@@ -448,12 +500,32 @@ keep their header + raw trailer untouched through the app
 transport. Implementation: `Jl1Ext.java`, unit-tested
 (roundtrip/invalid/ENC-strip/dedup).
 
-Legacy text repeats still work: `RP -- PD1XYZ: text` (also
-`RP:`, `[RP]`, `RPT de` variants, fictional calls) from a
-repeater matches the original bubble on origin + normalised
-text and marks it ↻ instead of duplicating it; a repeat
-whose original was never heard shows once, attributed to
-the origin, marked ↻ (`RpRepeat.java`).
+Legacy text repeats still work: `RP -- PD1XYZ-7: text`
+(also `RP:`, `[RP]`, `RPT de` variants, fictional calls)
+from a repeater matches the original bubble on origin +
+normalised text and marks it ↻ instead of duplicating it; a
+repeat whose original was never heard shows once,
+attributed to the origin, marked ↻ (`RpRepeat.java`).
+
+**Originator rule (hard client rule):** a repeated/relayed
+message is plotted on its **originator** — ORIGIN header
+identity, or the origin inside legacy RP text — in the
+station list, heard list, chat peer, distance and PSK
+Reporter spot (originator grid), never on the repeater
+(frame sender for legacy RP, LAST_RELAY/PATH for headers).
+The repeater appears only in the bubble's ↻ relay details
+(`↻ via 19XX01`, hop/path, repeat SNR): no own chat/chip,
+no heard entry, no PSK spot from a repeat. A directed
+repeat keeps its destination: `RP -- PD1XYZ-7 > 19XX02-7:
+…` via repeater `19XX01` lands in the directed chat with
+`PD1XYZ-7`, counts as addressed-to-me (bare-call alias
+included), and reply/ACK go to the originator. A relayed
+copy may refresh the originator's last-heard with a
+`↻ via` marking, but never overwrites the originator's
+direct SNR/distance with the repeater's RF path. The one
+exception: a repeater with its **own** HELLO beacon, CQ or
+chat is a station in its own right, plotted on its own
+beacon/messages with its own grid, independent of repeats.
 
 Honest limit: over Bluetooth the event log carries rendered
 text, so ext-trailer hop detail for chat is only as rich as

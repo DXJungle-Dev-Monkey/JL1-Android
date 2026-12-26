@@ -162,8 +162,14 @@ public class MainActivity extends Activity {
 
     static class Station {
         String identity, grid = "";
+        /** Direct-path SNR only; a relayed copy never
+         *  overwrites it with the repeater's RF path. */
         Double snr;
         long lastAt;
+        /** Last heard through a repeater (originator rule):
+         *  plotted on the originator, marked ↻ via. */
+        boolean viaRelay;
+        String lastVia = "";
     }
 
     private SharedPreferences prefs;
@@ -556,7 +562,7 @@ public class MainActivity extends Activity {
                                          String text, int msgId, Double snr) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast, text,
-                            snr, null, false, msgId, false, false, "", null);
+                            snr, null, false, msgId, false, false, "", null, "");
                     if (!in.duplicate) playRxSound();
                 });
             }
@@ -584,7 +590,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast,
                             text, snr, null, false, msgId,
-                            encrypted, decrypted, prefix, relay);
+                            encrypted, decrypted, prefix, relay, "");
                     if (!in.duplicate) playRxSound();
                 });
             }
@@ -595,7 +601,7 @@ public class MainActivity extends Activity {
                     Incoming in = addIncoming(from, BROADCAST, true,
                             decrypted ? "CQ: " + text : text, snr,
                             null, false, -1, encrypted, decrypted,
-                            prefix, relay);
+                            prefix, relay, "");
                     if (!in.duplicate) playRxSound();
                 });
             }
@@ -606,7 +612,7 @@ public class MainActivity extends Activity {
                 // ↻ on the existing bubble, no new bubble, no
                 // unread, no sound.
                 ui.post(() -> noteRelayRepeat(from, dst, msgId,
-                        relay));
+                        relay, snr));
             }
             @Override public void onHello(String from, String grid, String info) {
                 ui.post(() -> {
@@ -861,6 +867,15 @@ public class MainActivity extends Activity {
         sb.append(radioStatus.identity.isEmpty()
                 ? "(no callsign set on the radio)"
                 : radioStatus.identity);
+        int radioSsid = Jl1Protocol.ssidOf(radioStatus.identity);
+        if (radioSsid > 0) {
+            sb.append(" (handheld station -").append(radioSsid)
+                    .append("; the bare call ")
+                    .append(Jl1Protocol.baseCallsign(
+                            radioStatus.identity))
+                    .append(" also reaches you, other SSIDs"
+                            + " are separate stations)");
+        }
         sb.append("\nGrid: ").append(radioStatus.grid.isEmpty()
                 ? "unknown (no GPS fix / fixed position)"
                 : radioStatus.grid);
@@ -1794,7 +1809,7 @@ public class MainActivity extends Activity {
                 ? "🔒 " + jl1.text : jl1.text;
         Incoming in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
                 btText, null, null, false, -1,
-                btEncrypted, btDecrypted, "", null);
+                btEncrypted, btDecrypted, "", null, "");
         if (record.isLongHead()) {
             if (in.duplicate) {
                 if (btDupLongHeads.size() > 64) btDupLongHeads.clear();
@@ -1871,6 +1886,10 @@ public class MainActivity extends Activity {
                             station = new Station();
                             station.identity = m.from;
                             stations.put(m.from, station);
+                        }
+                        if (m.relayCount > 0) {
+                            station.viaRelay = true;
+                            station.lastVia = m.relayVia;
                         }
                         if (m.at >= station.lastAt) {
                             station.lastAt = m.at;
@@ -2380,7 +2399,15 @@ public class MainActivity extends Activity {
      */
     private void noteRelayRepeat(String from, String dst,
                                  int msgId,
-                                 Jl1Ext.Trailer relay) {
+                                 Jl1Ext.Trailer relay,
+                                 Double snr) {
+        // Originator rule: last-heard updates on the
+        // originator (↻ via marking, no SNR overwrite); the
+        // repeater gets no station/chat entry from a repeat.
+        String originator = relay != null
+                && !relay.origin.isEmpty() ? relay.origin : from;
+        noteStationRelayed(originator,
+                relay == null ? "" : relay.lastRelay, "");
         Msg found = null;
         for (int i = allMessages.size() - 1; i >= 0; i--) {
             Msg m = allMessages.get(i);
@@ -2388,8 +2415,8 @@ public class MainActivity extends Activity {
                     && ChatRouting.sameStation(m.from, from)
                     && (dst == null || BROADCAST.equals(dst)
                             || BROADCAST.equals(m.dst)
-                            || ChatRouting.sameStation(m.dst,
-                                    dst))) {
+                            || Jl1Protocol.identityMatches(
+                                    m.dst, dst))) {
                 found = m;
                 break;
             }
@@ -2401,7 +2428,9 @@ public class MainActivity extends Activity {
         }
         noteRepeatOnBubble(found,
                 relay == null ? "" : relay.lastRelay,
-                relay == null ? "" : relay.detail());
+                relayDetailWithSnr(
+                        relay == null ? "" : relay.detail(),
+                        snr));
         setStatus("↻ " + from + " repeated"
                 + (relay != null && !relay.lastRelay.isEmpty()
                         ? " via " + relay.lastRelay : ""));
@@ -2411,7 +2440,27 @@ public class MainActivity extends Activity {
     private Incoming addIncoming(String from, String dst, boolean broadcast,
                                  String text, Double snr) {
         return addIncoming(from, dst, broadcast, text, snr, null,
-                false, -1, false, false, "", null);
+                false, -1, false, false, "", null, "");
+    }
+
+    /** Relay detail + the repeat copy's own RF SNR. */
+    private static String relayDetailWithSnr(String detail,
+                                             Double snr) {
+        String d = detail == null ? "" : detail.trim();
+        if (snr == null) return d;
+        String snrText = "Repeat SNR " + String.format(
+                Locale.US, "%.0f", snr) + " dB (repeater path)";
+        return d.isEmpty() ? snrText : d + "\n" + snrText;
+    }
+
+    /** Originator grid from message/prefix text, or "". */
+    private static String heardGrid(String text, String prefix) {
+        Distance.Parsed heard = Distance.parse(text);
+        if (heard == null && prefix != null
+                && !prefix.isEmpty()) {
+            heard = Distance.parse(prefix.trim());
+        }
+        return heard == null ? "" : heard.grid;
     }
 
     /**
@@ -2433,7 +2482,8 @@ public class MainActivity extends Activity {
                                  String statusOverride, boolean ack,
                                  int msgId, boolean encrypted,
                                  boolean decrypted, String prefix,
-                                 Jl1Ext.Trailer relay) {
+                                 Jl1Ext.Trailer relay,
+                                 String relayVia) {
         long now = System.currentTimeMillis();
         // Legacy RP repeat (v0.2.25): "RP -- ORIGIN: text" from
         // a repeater. Match the original bubble (own sent or
@@ -2447,10 +2497,18 @@ public class MainActivity extends Activity {
             Msg original = findRepeatOriginal(rp);
             if (original != null) {
                 noteRepeatOnBubble(original, rp.via,
-                        "Repeated by " + rp.via
-                                + " (legacy RP, origin "
-                                + rp.origin + ")");
-                noteStation(rp.via, snr, "");
+                        relayDetailWithSnr(
+                                "Repeated by " + rp.via
+                                        + " (legacy RP, origin "
+                                        + rp.origin + ")",
+                                snr));
+                // Originator rule: last-heard/PSK plot the
+                // originator with its own grid; the repeater
+                // (rp.via) gets no station entry from a repeat
+                // and the repeat SNR does not overwrite the
+                // originator's direct SNR.
+                noteStationRelayed(rp.origin, rp.via,
+                        heardGrid(rp.text, prefix));
                 Incoming in = new Incoming();
                 in.msg = original;
                 in.duplicate = true;
@@ -2470,15 +2528,31 @@ public class MainActivity extends Activity {
             msgId = -1;
             Incoming in = addIncoming(from, dst, broadcast, text,
                     snr, statusOverride, ack, msgId, encrypted,
-                    decrypted, prefix, relay);
+                    decrypted, prefix, relay, rp.via);
             if (!in.duplicate && in.msg != null) {
                 noteRepeatOnBubble(in.msg, rp.via,
-                        "Repeated by " + rp.via
-                                + " (legacy RP, origin "
-                                + rp.origin
-                                + "; original not heard here)");
+                        relayDetailWithSnr(
+                                "Repeated by " + rp.via
+                                        + " (legacy RP, origin "
+                                        + rp.origin
+                                        + "; original not heard"
+                                        + " here)",
+                                snr));
             }
             return in;
+        }
+        // Ext-trailer relay copy (originator rule): chat
+        // peer, station and PSK spot are the ORIGIN header
+        // identity (the frame src a repeater preserves);
+        // LAST_RELAY is relay detail only, never a station.
+        boolean relayedCopy = relayVia != null
+                && !relayVia.isEmpty();
+        if (relay != null && relay.relayed()) {
+            relayedCopy = true;
+            if (relayVia == null || relayVia.isEmpty()) {
+                relayVia = relay.lastRelay;
+            }
+            if (!relay.origin.isEmpty()) from = relay.origin;
         }
         MessageDedupe.Result deduped =
                 dedupe.note(from, dst, text, ack, msgId, now);
@@ -2489,26 +2563,31 @@ public class MainActivity extends Activity {
             if (existing != null) {
                 existing.repeatCount = deduped.count;
                 existing.at = now;
-                if (snr != null) existing.snr = snr;
+                if (snr != null && !relayedCopy) {
+                    existing.snr = snr;
+                }
                 if (relay != null && relay.relayed()) {
                     // Relay copy collapsed by text dedupe (CQ /
                     // Bluetooth log): ↻ on the same bubble.
                     noteRepeatOnBubble(existing, relay.lastRelay,
-                            relay.detail());
+                            relayDetailWithSnr(relay.detail(),
+                                    snr));
                 } else {
                     syncMessage(existing);
                 }
                 in.msg = existing;
                 in.duplicate = true;
-                // Still heard: keep the station fresh, but no new
-                // bubble/unread/sound for a retransmission.
-                Distance.Parsed heardAgain = Distance.parse(text);
-                if (heardAgain == null && prefix != null
-                        && !prefix.isEmpty()) {
-                    heardAgain = Distance.parse(prefix.trim());
+                // Still heard: keep the originator station
+                // fresh, but no new bubble/unread/sound for a
+                // retransmission. A relayed copy marks ↻ via
+                // and never overwrites the direct SNR.
+                if (relayedCopy) {
+                    noteStationRelayed(existing.from, relayVia,
+                            heardGrid(text, prefix));
+                } else {
+                    noteStation(existing.from, snr,
+                            heardGrid(text, prefix));
                 }
-                noteStation(existing.from, snr,
-                        heardAgain == null ? "" : heardAgain.grid);
                 if (currentTab == 0) refreshChat();
                 return in;
             }
@@ -2518,16 +2597,24 @@ public class MainActivity extends Activity {
         ChatRouting.Route route = ChatRouting.route(from, dst,
                 broadcast, effectiveIdentity());
         Msg m = new Msg();
-        m.from = from == null || from.trim().isEmpty() ? "?" : from;
-        m.dst = dst; m.text = text;
-        m.at = now; m.snr = snr; m.mine = false; m.ack = ack;
+        m.from = from == null || from.trim().isEmpty() ? "?"
+                : ChatRouting.stationKey(from);
+        m.dst = dst == null ? dst : ChatRouting.stationKey(dst);
+        m.text = text;
+        m.at = now;
+        // A relayed first copy: the measured SNR is the
+        // repeater's RF path, kept in the relay detail, not
+        // shown as the originator's SNR.
+        m.snr = relayedCopy ? null : snr;
+        m.mine = false; m.ack = ack;
         m.encrypted = encrypted;
         if (relay != null && relay.relayed()) {
             // First copy heard arrived via a relay: show ↻ +
             // hop/relay detail on this bubble from the start.
             m.relayCount = 1;
             m.relayVia = relay.lastRelay;
-            m.relayDetail = relay.detail();
+            m.relayDetail = relayDetailWithSnr(
+                    relay.detail(), snr);
         }
         m.status = (statusOverride != null ? statusOverride
                 : route.status + (route.forMe
@@ -2561,12 +2648,15 @@ public class MainActivity extends Activity {
         // A grid sent with the message also places the station (and
         // feeds PSK Reporter), not just the distance label. The
         // station is auto-created: no manual adding needed.
-        Distance.Parsed heard = Distance.parse(text);
-        if (heard == null && prefix != null && !prefix.isEmpty()) {
-            // Encrypted: grid/GPS sit in the readable prefix.
-            heard = Distance.parse(prefix.trim());
+        // Encrypted: grid/GPS sit in the readable prefix.
+        // Relayed: plot the originator (m.from) with its own
+        // grid; no repeater station, no SNR overwrite.
+        if (relayedCopy) {
+            noteStationRelayed(m.from, relayVia,
+                    heardGrid(text, prefix));
+        } else {
+            noteStation(m.from, snr, heardGrid(text, prefix));
         }
-        noteStation(m.from, snr, heard == null ? "" : heard.grid);
         if (currentTab == 0) refreshChat();
         setStatus("Heard " + m.from + (snr != null
                 ? " · SNR " + String.format(Locale.US, "%.0f", snr) + " dB" : ""));
@@ -2648,7 +2738,9 @@ public class MainActivity extends Activity {
     }
 
     private boolean isForMe(String dst) {
-        return ChatRouting.sameStation(dst, effectiveIdentity());
+        // Exact CALL-SSID, or the bare call as legacy alias
+        // for my handheld identity; another SSID is not mine.
+        return ChatRouting.addressedTo(dst, effectiveIdentity());
     }
 
     /**
@@ -2665,7 +2757,7 @@ public class MainActivity extends Activity {
                         && !radioStatus.identity.isEmpty());
         if (identityKnown && ackDst != null
                 && !"*".equals(ackDst)
-                && !ChatRouting.sameStation(ackDst, me)) {
+                && !ChatRouting.addressedTo(ackDst, me)) {
             btConsole("ACK " + from + " > " + ackDst
                     + " overheard (not for " + me + ") — no bubble");
             return;
@@ -2775,15 +2867,51 @@ public class MainActivity extends Activity {
         if (currentTab == 0) refreshChat();
     }
 
+    /**
+     * Direct hearing of a station (its own frame/beacon):
+     * station entry per full CALL-SSID identity, direct SNR
+     * and grid update, PSK spot (bare call) for this station.
+     * A repeater heard this way — its own HELLO beacon, CQ or
+     * chat — is a station in its own right.
+     */
     private void noteStation(String identity, Double snr, String grid) {
-        Station s = stations.get(identity);
-        if (s == null) { s = new Station(); s.identity = identity; stations.put(identity, s); }
+        String key = ChatRouting.stationKey(identity);
+        Station s = stations.get(key);
+        if (s == null) { s = new Station(); s.identity = key; stations.put(key, s); }
         if (snr != null) s.snr = snr;
         if (grid != null && !grid.isEmpty()) s.grid = grid;
+        s.viaRelay = false;
+        s.lastVia = "";
         s.lastAt = System.currentTimeMillis();
         if (psk != null) {
-            psk.heard(identity, s.grid,
+            psk.heard(key, s.grid,
                     snr == null ? null : (int) Math.round(snr));
+        }
+        if (currentTab == 1) showTab(1);
+    }
+
+    /**
+     * Relayed/RP hearing (originator rule): last-heard, grid
+     * and the PSK spot plot the ORIGINATOR; the repeater
+     * ({@code via}) gets no station entry, chat or spot from
+     * a repeat, and the repeat copy's SNR (the repeater's RF
+     * path) never overwrites the originator's direct SNR or
+     * distance — it lives in the bubble's relay detail.
+     */
+    private void noteStationRelayed(String originator, String via,
+                                    String grid) {
+        String key = ChatRouting.stationKey(originator);
+        if (key.isEmpty() || "?".equals(key)) return;
+        Station s = stations.get(key);
+        if (s == null) { s = new Station(); s.identity = key; stations.put(key, s); }
+        if (grid != null && !grid.isEmpty()) s.grid = grid;
+        s.viaRelay = true;
+        s.lastVia = via == null ? "" : ChatRouting.stationKey(via);
+        s.lastAt = System.currentTimeMillis();
+        if (psk != null) {
+            // Spot = originator (bare call) with the
+            // originator's grid; no SNR from the repeater path.
+            psk.heard(key, s.grid, null);
         }
         if (currentTab == 1) showTab(1);
     }
@@ -3166,7 +3294,7 @@ public class MainActivity extends Activity {
 
     private void promptNewChat() {
         EditText input = new EditText(this);
-        input.setHint("Callsign, e.g. PD1ABC");
+        input.setHint("Callsign, e.g. PD1XYZ or PD1XYZ-7");
         input.setInputType(InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         new AlertDialog.Builder(this)
                 .setTitle("Directed chat")
@@ -3174,8 +3302,17 @@ public class MainActivity extends Activity {
                 .setView(input)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Open", (d, w) -> {
-                    String call = input.getText().toString().trim().toUpperCase(Locale.US);
-                    if (call.isEmpty()) return;
+                    String call = Jl1Protocol.normalizeIdentity(
+                            input.getText().toString());
+                    if (call.isEmpty()
+                            || Jl1Protocol.isBroadcastIdentity(
+                                    call)) {
+                        toast("Not a station identity — use a"
+                                + " callsign, optionally with an"
+                                + " APRS SSID -0 to -15"
+                                + " (e.g. PD1XYZ-7)");
+                        return;
+                    }
                     openStationChat(call);
                 })
                 .show();
@@ -3551,7 +3688,14 @@ public class MainActivity extends Activity {
         SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
         StringBuilder sb = new StringBuilder();
         sb.append("Last heard: ")
-                .append(fmt.format(new Date(station.lastAt))).append('\n');
+                .append(fmt.format(new Date(station.lastAt)))
+                .append(station.viaRelay
+                        ? " (↻ via " + (station.lastVia.isEmpty()
+                                ? "repeater" : station.lastVia)
+                                + " — originator plotted, SNR/"
+                                + "distance are direct-path only)"
+                        : "")
+                .append('\n');
         if (!station.grid.isEmpty()) {
             sb.append("Grid: ").append(station.grid).append('\n');
         }
@@ -3593,6 +3737,10 @@ public class MainActivity extends Activity {
             name.setTypeface(Typeface.DEFAULT_BOLD);
             String distance = distanceLabel(Distance.parseGrid(s.grid));
             String detail = "Last " + fmt.format(new Date(s.lastAt))
+                    + (s.viaRelay ? " · ↻ via "
+                            + (s.lastVia.isEmpty()
+                                    ? "repeater" : s.lastVia)
+                            : "")
                     + (s.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", s.snr) + " dB" : "")
                     + (s.grid.isEmpty() ? "" : " · " + s.grid)
                     + (distance.isEmpty() ? "" : " · 📍 " + distance);
@@ -5569,9 +5717,19 @@ public class MainActivity extends Activity {
         page.addView(callInput);
         Button saveCall = actionButton("Save callsign");
         saveCall.setOnClickListener(v -> {
-            String call = callInput.getText().toString().trim().toUpperCase(Locale.US);
-            if (call.isEmpty()) return;
+            // Bare call or CALL-SSID (APRS SSID 0..15, -7 =
+            // handheld); -0 canonicalises to the bare call.
+            String call = Jl1Protocol.normalizeIdentity(
+                    callInput.getText().toString());
+            if (call.isEmpty()
+                    || Jl1Protocol.isBroadcastIdentity(call)) {
+                toast("Not a station identity — use a callsign,"
+                        + " optionally with an APRS SSID -0 to"
+                        + " -15 (e.g. PD1XYZ-7)");
+                return;
+            }
             callsign = call;
+            callInput.setText(callsign);
             prefs.edit().putString("callsign", callsign).apply();
             buildSession();
             configurePsk();
@@ -5607,9 +5765,13 @@ public class MainActivity extends Activity {
         });
         page.addView(saveGrid);
         page.addView(text("Amateur and CB callsigns both work (PD1XYZ, 19XX01…). "
+                + "An APRS SSID is optional: PD1XYZ-7 is the handheld "
+                + "station, the bare call is SSID 0 — separate stations, "
+                + "no duplicate calls. Messages to the bare call still "
+                + "reach your SSID station. "
                 + "A fresh install starts as NOCALL until you set your own. "
-                + "Your callsign and grid are only sent to PSK Reporter when "
-                + "reporting is on, below.", 13, MUTED));
+                + "Your callsign (bare, without SSID) and grid are only "
+                + "sent to PSK Reporter when reporting is on, below.", 13, MUTED));
         } else if (SendRouter.radioIdentityVisible(connectionMode == 1)) {
             page.addView(sectionTitle("Station (on the radio)"));
             radioIdentityView = text(radioIdentityText(), 15, TEXT);

@@ -14,9 +14,14 @@ import java.util.Map;
  * selective-repeat ARQ, so hearing the identical message again
  * within a short window is a retransmission, not a new message.
  *
- * Rule: same sender + destination + text (or same sender +
- * destination + message id when the path carries one, e.g. the
- * acoustic decoder) within {@link #WINDOW_MS} of the first copy
+ * Rule: same sender operator + destination operator + text
+ * (or same operators + message id when the path carries one,
+ * e.g. the acoustic decoder) within {@link #WINDOW_MS} of the
+ * first copy. Operator, not station (v0.2.25 SSID): the same
+ * text heard from PD1XYZ and repeated as PD1XYZ-7 (or
+ * addressed to the bare call and to CALL-7) is one
+ * transmission echoing, not two messages — while the station
+ * list and chats keep PD1XYZ and PD1XYZ-7 separate.
  * is shown once, with a repeat count; the caller updates the
  * existing bubble's time and "xN" instead of adding a bubble,
  * an unread count or a sound. ACKs dedupe the same way (their
@@ -101,8 +106,8 @@ public final class MessageDedupe {
     static String key(String from, String dst, String text,
                       boolean ack, int msgId) {
         StringBuilder k = new StringBuilder();
-        k.append(ChatRouting.callsignOf(from)).append('|')
-                .append(ChatRouting.callsignOf(
+        k.append(ChatRouting.baseCallsignOf(from)).append('|')
+                .append(ChatRouting.baseCallsignOf(
                         dst == null || dst.trim().isEmpty() ? "*" : dst))
                 .append('|').append(ack ? "ack" : "msg").append('|');
         if (msgId > 0) {

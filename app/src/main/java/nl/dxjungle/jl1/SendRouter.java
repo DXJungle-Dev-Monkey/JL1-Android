@@ -126,19 +126,24 @@ public final class SendRouter {
 
     /**
      * Whose identity counts as "me": in Monkey Talkie mode the
-     * radio's (from the extended STATUS answer) for routing,
-     * is-for-me and own-echo decisions; the app callsign in
-     * Audio mode, and as the graceful fallback while the radio
-     * identity is still unknown (older firmware).
+     * radio's (from the extended STATUS answer, full
+     * CALL-SSID station identity, e.g. PD1XYZ-7 for the
+     * handheld) for routing, is-for-me and own-echo decisions;
+     * the app callsign (bare or CALL-SSID, as set in Settings)
+     * in Audio mode, and as the graceful fallback while the
+     * radio identity is still unknown (older firmware).
+     * Canonicalised (-0 dropped) when it parses as an
+     * identity.
      */
     public static String effectiveIdentity(boolean bluetoothMode,
                                            String appCallsign,
                                            String radioIdentity) {
-        if (bluetoothMode && radioIdentity != null
-                && !radioIdentity.trim().isEmpty()) {
-            return radioIdentity.trim();
-        }
-        return appCallsign == null ? "" : appCallsign;
+        String chosen = bluetoothMode && radioIdentity != null
+                && !radioIdentity.trim().isEmpty()
+                ? radioIdentity.trim()
+                : appCallsign == null ? "" : appCallsign;
+        String canonical = Jl1Protocol.normalizeIdentity(chosen);
+        return canonical.isEmpty() ? chosen : canonical;
     }
 
     /**
