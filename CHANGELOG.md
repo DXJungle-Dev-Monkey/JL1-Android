@@ -3,6 +3,51 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.35 — 2026-12-26
+
+Bluetooth link-fragmentation release — **update both** JL1 Chat
+and the Monkey Talkie to the matching JL1 Chat Edition firmware
+(HELLO caps bit 32); with older firmware the app keeps sending
+whole frames exactly as before. Everything from the
+v0.2.32–v0.2.35 testbuilds ships in this release (they were
+never published as releases). (versionCode 39.)
+
+- **JL1 link fragmentation** — any JL1 request over 40 B on the
+  wire (directed/CQ/quick/ENC-set/BBS frame, through the common
+  send path) is split into ack-gated sub-op 6 link fragments
+  (28 B slices, 38 B wire frames), because the Bluetooth module
+  path probabilistically corrupts multi-chunk frames over 40 B.
+  Each fragment retries alone on bad-frame/ack timeout
+  (bounded, slow profile, 20 B chunks and pace unchanged); the
+  final fragment returns the real JL1 answer, and a duplicate
+  final returns the radio's cached answer. Fragment-ack error
+  aborts with a clear message; a busy answer restarts under a
+  fresh frag_id. Console:
+  `debug: JL1 fragmented into N link frames (<=40 B each)`.
+- **Bluetooth pace & retry** — multi-chunk pace 250 → 70 ms,
+  slow retry 350 → 120 ms, callback gap 150 → 30 ms (slow
+  50 ms), so a 3-chunk frame spans ~140 ms instead of 500 ms;
+  and the retry-interleaving fix: the retry delay always covers
+  the frame-write window plus grace, extra bad-frames during
+  one frame count once, and a lone resync delimiter goes out
+  between attempts. 20-byte chunks, frame-atomic retry +
+  resync, one write outstanding, ack-gated — unchanged.
+- **Composer length counter** — live byte counter above the
+  composer mirroring the radio compose path (identity/grid/
+  loc-mode from STATUS in Monkey Talkie mode, app compose in
+  Audio mode): `composed/limit`, red over the limit, amber
+  "location dropped (no room)", and a clear refusal before
+  sending instead of a radio refusal. UTF-8 bytes: an emoji
+  counts 4, an accented letter 2. Plain cap 64, ENC payload
+  cap 120.
+- **GPS on beacons only** — in Grid+GPS mode GPS coordinates
+  ride on beacons only; normal chat/directed/CQ count and
+  carry identity+words+grid, saving bytes in the 64-byte
+  fragment.
+- **Fictional example callsigns** — examples in app and docs
+  use clearly fictional calls (`PD1XYZ`, `19XX01`,
+  `login@19XX01-1`).
+
 ## v0.2.31 — 2026-12-26
 
 Bluetooth long-message reliability release, field-tested with
