@@ -3,6 +3,22 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.27 — testbuild, not yet released (2026-12-26)
+
+- **↻ Relay repeat lands on the original bubble** — field
+  bug: an own `CALL-7` message repeated by the home station
+  arrived over Bluetooth as `text GRID [via CALL-1 h1]`
+  (the firmware event log strips the ext trailer into that
+  suffix) and showed as a separate left bubble. The app now
+  parses the `[via … hN]` annotation, trailer relay copies
+  and own-station echo, and merges them into the original
+  bubble — own sent included — as ↻ + count + via/hop, with
+  no new bubble, unread or sound. Matching strips callsign
+  prefix, grid/GPS suffix and the annotation; exact msg_id
+  wins, otherwise newest origin+text match inside
+  30 minutes, so a genuinely re-sent identical text keeps
+  its own new bubble. (versionCode 31.)
+
 ## v0.2.26 — testbuild, not yet released (2026-12-26)
 
 Public offgrid BBS room: Connect via Monkey Talkie now goes

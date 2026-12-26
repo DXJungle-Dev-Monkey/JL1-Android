@@ -81,6 +81,20 @@ public final class RpRepeat {
                     + "\\s*:\\s*(.+)$",
             Pattern.DOTALL);
 
+    /**
+     * Firmware event-log relay annotation (v0.2.27): the radio
+     * strips the ext trailer and appends "[via CALL-1 h1]" to
+     * the logged text, so the Bluetooth path sees no trailer
+     * object — only this suffix. Groups: 1 inner text,
+     * 2 relay identity, 3 optional hop count.
+     */
+    private static final Pattern VIA_ANNOTATION = Pattern.compile(
+            "^(.+?)\\s*\\[\\s*via\\s+"
+                    + "([A-Za-z0-9/]{2,16}(?:-[0-9]{1,2})?"
+                    + "(?:@[A-Za-z0-9_.-]{1,20})?)"
+                    + "(?:\\s+h([0-9]{1,3}))?\\s*\\]\\s*$",
+            Pattern.DOTALL | Pattern.CASE_INSENSITIVE);
+
     private RpRepeat() {
     }
 
@@ -96,10 +110,18 @@ public final class RpRepeat {
         public String via = "";
         /** RP layers unwrapped (1 = single repeat). */
         public int layers = 1;
+        /** Relay hop count from "[via X h1]", 0 = unknown. */
+        public int hop;
 
         /** Bubble sub-line for this repeat. */
         public String label() {
-            return "↻" + (via.isEmpty() ? "" : " via " + via);
+            return "↻" + (via.isEmpty() ? "" : " via " + via)
+                    + (hop > 0 ? " h" + hop : "");
+        }
+
+        /** Via text for the bubble label, hop included. */
+        public String viaLabel() {
+            return via + (hop > 0 ? " h" + hop : "");
         }
     }
 
@@ -136,6 +158,45 @@ public final class RpRepeat {
         }
         parsed.layers = layers;
         return parsed;
+    }
+
+    /**
+     * Parse the firmware's "[via CALL-1 h1]" event-log suffix
+     * (Bluetooth path): {@code sender} is the preserved origin
+     * identity, the annotation names the relay. Null when the
+     * text carries no such suffix or the relay is not a valid
+     * callsign-shaped identity. Field bug 2026-12-26: without
+     * this, an own message repeated by the home station landed
+     * as a separate left bubble "text GRID [via CALL-1 h1]"
+     * instead of a ↻ on the original own bubble.
+     */
+    public static Parsed parseVia(String text, String sender) {
+        if (text == null || sender == null) return null;
+        Matcher m = VIA_ANNOTATION.matcher(text.trim());
+        if (!m.matches()) return null;
+        String inner = m.group(1).trim();
+        String via = Jl1Protocol.normalizeIdentity(m.group(2));
+        String origin = Jl1Protocol.normalizeIdentity(sender);
+        if (inner.isEmpty() || via.isEmpty() || origin.isEmpty()
+                || !isCallsignLike(via)
+                || Jl1Protocol.isBroadcastIdentity(via)) {
+            return null;
+        }
+        Parsed parsed = new Parsed();
+        parsed.origin = origin;
+        parsed.text = inner;
+        parsed.via = via;
+        parsed.hop = m.group(3) == null ? 0
+                : Integer.parseInt(m.group(3));
+        parsed.layers = Math.max(1, parsed.hop);
+        return parsed;
+    }
+
+    /** Text with a trailing "[via X hN]" annotation removed. */
+    public static String stripVia(String text) {
+        if (text == null) return "";
+        Matcher m = VIA_ANNOTATION.matcher(text.trim());
+        return m.matches() ? m.group(1).trim() : text;
     }
 
     private static boolean looksLikeRp(String text) {
@@ -209,7 +270,7 @@ public final class RpRepeat {
      */
     public static String normalize(String text, String origin) {
         String clean = MessageDisplay.cleanText(
-                text == null ? "" : text, origin, false);
+                stripVia(text == null ? "" : text), origin, false);
         String s = clean.trim().toLowerCase(Locale.ROOT)
                 .replaceAll("\\s+", " ");
         // "CQ: ..." acoustic wrapper vs plain "CQ ..." inner.

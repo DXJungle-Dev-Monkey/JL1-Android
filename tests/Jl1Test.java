@@ -6732,6 +6732,66 @@ public class Jl1Test {
                 RpRepeat.dedupKey("PD1XYZ", "QRV  VOICE JO22NC")
                         .equals(RpRepeat.dedupKey("pd1xyz",
                                 "qrv voice")));
+
+        // Firmware "[via CALL-1 h1]" annotation (v0.2.27,
+        // field screenshot 2026-12-26): own CALL-7 messages
+        // repeated by the home station CALL-1 arrived over
+        // Bluetooth as "text GRID [via CALL-1 h1]" and landed
+        // as separate left bubbles. They must parse as repeats
+        // of the own original bubble (raw typed text, no grid).
+        String[] ownTexts = {"nog een test", "en nog een",
+                "en nog een bericht"};
+        boolean viaOk = true;
+        for (String own : ownTexts) {
+            RpRepeat.Parsed ann = RpRepeat.parseVia(
+                    own + " JO22NC [via PD1XYZ-1 h1]",
+                    "PD1XYZ-7");
+            viaOk &= ann != null
+                    && ann.origin.equals("PD1XYZ-7")
+                    && ann.via.equals("PD1XYZ-1")
+                    && ann.hop == 1
+                    && ann.text.equals(own + " JO22NC")
+                    && ann.label().equals("↻ via PD1XYZ-1 h1")
+                    && RpRepeat.matches(ann, "PD1XYZ-7",
+                            "PD1XYZ-7 " + own + " JO22NC", own);
+        }
+        check("via annotation merges into own original", viaOk);
+        // Callsign prefix + GPS suffix in the repeated core.
+        RpRepeat.Parsed gps = RpRepeat.parseVia(
+                "PD1XYZ-7 nog een test JO22NC 52.0907N 5.1214E"
+                        + " [via PD1XYZ-1 h2]", "PD1XYZ-7");
+        check("via annotation prefix/grid/gps normalised",
+                gps != null && gps.hop == 2
+                        && RpRepeat.matches(gps, "PD1XYZ-7",
+                                "nog een test", "nog een test"));
+        // Someone else's relayed message: origin is the
+        // sender, relay only in the ↻ label.
+        RpRepeat.Parsed other = RpRepeat.parseVia(
+                "hello JO22NC [via 19XX01]", "19XX02-7");
+        check("via annotation other station",
+                other != null && other.origin.equals("19XX02-7")
+                        && other.via.equals("19XX01")
+                        && other.hop == 0
+                        && RpRepeat.matches(other, "19XX02-7",
+                                "19XX02-7 hello JO22NC", null)
+                        && !RpRepeat.matches(other, "19XX03",
+                                "hello", null));
+        check("via annotation plain/invalid text untouched",
+                RpRepeat.parseVia("nog een test JO22NC",
+                        "PD1XYZ-7") == null
+                        && RpRepeat.parseVia(
+                                "hello [via home]", "PD1XYZ-7")
+                                == null
+                        && RpRepeat.parseVia("hello [via * h1]",
+                                "PD1XYZ-7") == null
+                        && RpRepeat.stripVia(
+                                "hello JO22NC [via PD1XYZ-1 h1]")
+                                .equals("hello JO22NC")
+                        && RpRepeat.normalize(
+                                "hello JO22NC [via PD1XYZ-1 h1]",
+                                "PD1XYZ-7")
+                                .equals(RpRepeat.normalize(
+                                        "hello", "PD1XYZ-7")));
     }
 
     // BBS link abstraction (v0.2.25): states, header/trailer

@@ -2397,6 +2397,32 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * Repeat/echo original within a sane window (v0.2.27):
+     * exact msg_id match wins regardless of age, otherwise
+     * origin + normalised text (callsign prefix, grid/GPS
+     * suffix and "[via …]" annotation stripped) on the newest
+     * bubble inside 30 minutes. Newest-first is what makes a
+     * genuinely re-sent identical text keep its own new bubble:
+     * its relay copy merges there, not into the older one.
+     */
+    private Msg findRepeatOriginalWindow(RpRepeat.Parsed rp,
+                                         long now, int msgId) {
+        for (int i = allMessages.size() - 1; i >= 0; i--) {
+            Msg m = allMessages.get(i);
+            if (msgId > 0 && m.msgId == msgId
+                    && ChatRouting.sameOperator(rp.origin, m.from)) {
+                return m;
+            }
+            if (now - m.at <= 30 * 60 * 1000L
+                    && RpRepeat.matches(rp, m.from, m.text,
+                            m.rawText)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Ext-trailer relay copy heard (Jl1Protocol onRepeat):
      * find the shown/own bubble by origin + destination +
      * message id and mark it ↻. No match (original missed,
@@ -2548,6 +2574,58 @@ public class MainActivity extends Activity {
             }
             return in;
         }
+        // Firmware "[via CALL-1 h1]" annotation (v0.2.27): the
+        // Bluetooth event log strips the ext trailer into this
+        // text suffix, so no relay object arrives here. It is
+        // still a repeat of the original bubble — own sent
+        // included — and merges as ↻ via/hop on that bubble,
+        // never as a separate left bubble (field bug
+        // 2026-12-26). Only a repeat whose original was never
+        // heard becomes a bubble, text annotation stripped.
+        RpRepeat.Parsed viaAnn = ack ? null
+                : RpRepeat.parseVia(text, from);
+        if (viaAnn != null) {
+            Msg original = findRepeatOriginalWindow(viaAnn, now,
+                    msgId);
+            if (original != null) {
+                noteRepeatOnBubble(original, viaAnn.viaLabel(),
+                        relayDetailWithSnr(
+                                "Repeated by " + viaAnn.via
+                                        + (viaAnn.hop > 0
+                                                ? " (hop "
+                                                        + viaAnn.hop
+                                                        + ")"
+                                                : "")
+                                        + ", origin "
+                                        + viaAnn.origin,
+                                snr));
+                noteStationRelayed(viaAnn.origin, viaAnn.via,
+                        heardGrid(viaAnn.text, prefix));
+                Incoming in = new Incoming();
+                in.msg = original;
+                in.duplicate = true;
+                if (currentTab == 0) refreshChat();
+                return in;
+            }
+            Incoming in = addIncoming(from, dst, broadcast,
+                    viaAnn.text, snr, statusOverride, ack, -1,
+                    encrypted, decrypted, prefix, relay,
+                    viaAnn.via);
+            if (!in.duplicate && in.msg != null) {
+                noteRepeatOnBubble(in.msg, viaAnn.viaLabel(),
+                        relayDetailWithSnr(
+                                "Repeated by " + viaAnn.via
+                                        + (viaAnn.hop > 0
+                                                ? " (hop "
+                                                        + viaAnn.hop
+                                                        + ")"
+                                                : "")
+                                        + ", origin " + viaAnn.origin
+                                        + "; original not heard here",
+                                snr));
+            }
+            return in;
+        }
         // Ext-trailer relay copy (originator rule): chat
         // peer, station and PSK spot are the ORIGIN header
         // identity (the frame src a repeater preserves);
@@ -2560,6 +2638,52 @@ public class MainActivity extends Activity {
                 relayVia = relay.lastRelay;
             }
             if (!relay.origin.isEmpty()) from = relay.origin;
+        }
+        // Relay copy / own echo merging (v0.2.27): a trailer
+        // relay copy, or hearing our own station back, belongs
+        // to the original bubble (own sent included — it was
+        // never in the retransmission dedupe, and its text
+        // differs by callsign/grid, which is why the repeat
+        // used to land as a separate bubble). Merge as ↻ on
+        // the original; a plain own echo just collapses.
+        boolean ownEcho = ChatRouting.sameStation(from,
+                effectiveIdentity());
+        if (!ack && (relayedCopy || ownEcho)) {
+            RpRepeat.Parsed probe = new RpRepeat.Parsed();
+            probe.origin = ChatRouting.stationKey(from);
+            probe.text = text;
+            probe.via = relayVia == null ? "" : relayVia;
+            Msg original = findRepeatOriginalWindow(probe, now,
+                    msgId);
+            if (original != null
+                    && (original.mine || relayedCopy)) {
+                if (relayedCopy) {
+                    String via = relay != null
+                            && !relay.lastRelay.isEmpty()
+                            ? relay.lastRelay
+                                    + (relay.hopCount > 0
+                                            ? " h" + relay.hopCount
+                                            : "")
+                            : relayVia;
+                    noteRepeatOnBubble(original, via,
+                            relayDetailWithSnr(
+                                    relay != null
+                                            ? relay.detail()
+                                            : "Repeated by "
+                                                    + relayVia,
+                                    snr));
+                    noteStationRelayed(original.from,
+                            relay != null
+                                    && !relay.lastRelay.isEmpty()
+                                    ? relay.lastRelay : relayVia,
+                            heardGrid(text, prefix));
+                }
+                Incoming in = new Incoming();
+                in.msg = original;
+                in.duplicate = true;
+                if (currentTab == 0) refreshChat();
+                return in;
+            }
         }
         MessageDedupe.Result deduped =
                 dedupe.note(from, dst, text, ack, msgId, now);
@@ -2613,7 +2737,10 @@ public class MainActivity extends Activity {
         // repeater's RF path, kept in the relay detail, not
         // shown as the originator's SNR.
         m.snr = relayedCopy ? null : snr;
-        m.mine = false; m.ack = ack;
+        // Own station heard with no original bubble here
+        // (sent from the radio itself): still our message,
+        // right-hand bubble, never a stranger on the left.
+        m.mine = ownEcho; m.ack = ack;
         m.encrypted = encrypted;
         if (relay != null && relay.relayed()) {
             // First copy heard arrived via a relay: show ↻ +
@@ -2648,7 +2775,7 @@ public class MainActivity extends Activity {
                                 && BROADCAST.equals(currentChat)));
         // Unread is a flag on the stored record (v0.2.17), so
         // the badge survives a restart and deletes stay exact.
-        m.unread = !visible;
+        m.unread = !visible && !ownEcho;
         registerHistory(m);
         ensureChatChip(route.chatKey);
         syncUnread();
