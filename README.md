@@ -704,7 +704,7 @@ JL1 Chat is a working test build, not a finished product:
   — the JL1 protocol, documented for other developers.
 - **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
   — handheld firmware (Ferrite-based) with the JL1 background decoder,
-  P2000 FLEX and more; JL1 Chat Edition v1.0.14 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+  P2000 FLEX and more; JL1 Chat Edition v1.0.15 is live in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 - **JL1 Chat** (this repo) — the Android client.
 
 ## Contributing
