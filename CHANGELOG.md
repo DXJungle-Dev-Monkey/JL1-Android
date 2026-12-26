@@ -3,7 +3,17 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
-## v0.2.28 — testbuild, not yet released (2026-12-26)
+## v0.2.28 — 2026-12-26
+
+Public offgrid BBS room client, BBS tab in Monkey Talkie
+(Bluetooth) mode only, ↻ relay/RP repeats on the original
+bubble and own JL1-SSID (`CALL-7`, independent of APRS).
+Everything from the v0.2.25–v0.2.27 testbuilds below ships
+in this release (they were never published as releases).
+Honest status: the app side is ready and field-tested up
+to gateway acknowledgement of the CONNECT fragments, but
+gateway support for the public room is still rolling out —
+a gateway may not answer yet.
 
 Field fix: BBS CONNECT never keyed the radio. Log showed
 MTU 23 negotiated and repeated bad-frame (0x80) answers —
@@ -54,7 +64,7 @@ delivery unconfirmed". (versionCode 32.)
   bad-frame retries with no duplicate frames, status
   texts, tx-status byte parsing. 781 passed.
 
-## v0.2.27 — testbuild, not yet released (2026-12-26)
+## v0.2.27 — testbuild only, shipped in v0.2.28 (2026-12-26)
 
 - **↻ Relay repeat lands on the original bubble** — field
   bug: an own `CALL-7` message repeated by the home station
@@ -70,13 +80,11 @@ delivery unconfirmed". (versionCode 32.)
   30 minutes, so a genuinely re-sent identical text keeps
   its own new bubble. (versionCode 31.)
 
-## v0.2.26 — testbuild, not yet released (2026-12-26)
+## v0.2.26 — testbuild only, shipped in v0.2.28 (2026-12-26)
 
 Public offgrid BBS room: Connect via Monkey Talkie now goes
 straight over the air — **no internet login, no grant, no
-pairing**. The download page still serves v0.2.24 until this
-is hardware-verified against a gateway that speaks the
-public room. (versionCode 30.)
+pairing**. (versionCode 30.)
 
 - **📻 Public room (`public1`) is the default radio BBS** —
   CONNECT `{"v":2,"op":"connect","id":"CALL-7","gw":"…",
@@ -117,15 +125,16 @@ public room. (versionCode 30.)
   block reason); CI javac list updated. No firmware change
   needed (caps16/sub-op5/EVENT9 already carry the frames).
 
-## v0.2.25 — testbuild, not yet released (2026-12-26)
+## v0.2.25 — testbuild only, shipped in v0.2.28 (2026-12-26)
 
 Hardware-test build: BBS via Monkey Talkie Bluetooth, relay/RP
 ↻ dedupe, multihop ext-trailer headers and APRS-style-SSID station
-identity. The download page still serves v0.2.24 until this
-is hardware-verified. (Second testbuild of this version:
+identity. (Second testbuild of this version:
 versionCode 29, installs over the versionCode-28 testbuild.)
 
-- **APRS-style SSID station identity (`CALL-7`)** — identity is
+- **Own JL1-SSID station identity (`CALL-7`)** — SSID
+  numbering borrowed from APRS, but the JL1-SSID is its
+  own setting, fully independent of APRS. Identity is
   `CALL[-SSID][@user]`, SSID 0..15, -7 handheld, SSID 0 =
   bare call (canonicalised). Radio identity `CALL-7` shown
   in Monkey Talkie mode; home/handheld are separate

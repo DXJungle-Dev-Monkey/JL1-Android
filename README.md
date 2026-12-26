@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk"><strong>⬇ Download JL1 Chat v0.2.24 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.28.apk"><strong>⬇ Download JL1 Chat v0.2.28 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 738 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 762 KB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.24.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk)
+- **Direct APK:** [JL1Chat-v0.2.28.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.28.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.24 release APK:
+SHA-256 of the v0.2.28 release APK:
 
 ```
-618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec
+62266ba3c590ca60d7a945f9f50b2df0e31a07e9c657d17b0654d032da5866c1
 ```
 
 ## Screenshots
@@ -72,7 +72,7 @@ SHA-256 of the v0.2.24 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.26 testbuild; download still v0.2.24)
+## Features (v0.2.28)
 
 - **📻 BBS via Monkey Talkie + 🌐 BBS via internet** — the BBS
   tab exists only in Monkey Talkie (Bluetooth) mode and has
@@ -88,12 +88,13 @@ audio scope receiving a CQ.
   room sees your `CALL-7` station (claim-only identity) and
   you can leave a message with `POST <text>`. The old
   one-use HTTPS grant route remains as an explicit legacy
-  checkbox, off by default.
+  checkbox, off by default. Gateway support for the public
+  room is still rolling out — a gateway may not answer yet.
   Via internet is the full JungleBBS client: log in with your
   DX Jungle account and use the terminal (bulletins, mail,
   who is on, files, games) plus the Signal Reporter view.
   Details (EN+NL): [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
-- **↻ Relay/RP repeats (v0.2.25)** — a message repeated by a
+- **↻ Relay/RP repeats (new)** — a message repeated by a
   repeater (multihop ext-trailer headers, or legacy
   `RP -- PD1XYZ-7: text`) no longer duplicates in Chats: the
   existing/own bubble gains ↻ + count + via, hop/path detail
@@ -101,8 +102,10 @@ audio scope receiving a CQ.
   is plotted on its **originator** (station list, chat,
   distance, PSK spot), never on the repeater; a repeater
   with its own HELLO beacon is a station in its own right.
-- **Station identity with APRS-style SSID (v0.2.25)** — `CALL-7`
-  is the handheld, the bare call is SSID 0 (SSID 0–15):
+- **Station identity with own JL1-SSID (new)** — `CALL-7`
+  is the handheld, the bare call is SSID 0 (SSID 0–15,
+  numbering borrowed from APRS but fully independent of
+  the APRS setting):
   home and handheld are separate stations/chats, no
   duplicate calls, while messages to the bare call still
   reach the handheld and ACKs match across the bare/SSID
@@ -422,7 +425,9 @@ public room, `public1`; identity is the claimed `CALL-7`,
 auth/pairing `auth1` reserved for later). LIST/READ/
 `POST <text>`/MORE/BYE, public only, ENC must be off. The
 pre-v0.2.26 one-use HTTPS grant route is still there as an
-explicit legacy checkbox, off by default. Normative spec:
+explicit legacy checkbox, off by default. Gateway
+support is still rolling out, so a gateway may not answer
+yet. Normative spec:
 [JungleLink-JL1 PROTOCOL.md](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1/blob/main/PROTOCOL.md#jl5-public-room-protocol-public1). **🌐 BBS via internet** is the full
 **JungleBBS** internet client on [dxjungle.nl](https://dxjungle.nl):
 log in with your DX Jungle website account and use the BBS terminal
@@ -435,7 +440,7 @@ in which case it is stored encrypted under an Android Keystore
 key; logout clears it. Details (EN+NL):
 [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
 
-## Encryption 🔒 (new in v0.2.24, hardware-verified)
+## Encryption 🔒 (hardware-verified)
 
 Settings → **Encryption** can encrypt the *words* of chat, CQ and
 Quick Send messages (ChaCha20-Poly1305, key from a passphrase both
@@ -476,7 +481,7 @@ mode.
 > passphrase on **both** sides (app key and/or radio key) before
 > using encryption.
 
-### Versleuteling 🔒 (nieuw in v0.2.24, op hardware geverifieerd)
+### Versleuteling 🔒 (op hardware geverifieerd)
 
 Settings → **Encryption** kan de *woorden* van chat-, CQ- en
 Quick Send-berichten versleutelen (ChaCha20-Poly1305, sleutel uit
@@ -580,8 +585,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.25 (versionCode 29, testbuild;
-the published download above is still v0.2.24).
+target SDK 34, version 0.2.28 (versionCode 32).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

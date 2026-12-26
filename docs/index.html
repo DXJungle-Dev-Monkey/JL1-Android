@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.24 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.28 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk">
-      ⬇ Download JL1 Chat v0.2.24
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.28.apk">
+      ⬇ Download JL1 Chat v0.2.28
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.24</strong></li>
+      <li>Version <strong>0.2.28</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>738 KB</strong></li>
+      <li>Size <strong>762 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>62266ba3c590ca60d7a945f9f50b2df0e31a07e9c657d17b0654d032da5866c1</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -257,22 +257,35 @@
         (auto-created) — also when addressed to the radio's callsign —
         and a short sound plays when a message comes in (Settings
         toggle, silent mode respected).</li>
-      <li><strong>📻 BBS via JL1 radio (JL5 audio mode) +
-        🌐 BBS via internet (new in v0.2.24)</strong>
-        The BBS tab has two clearly separate clients. Via radio
-        you visit the public JungleBBS room through a gateway
-        station (a member's JungleLink Studio + radio at the
-        home station): gateway field <code>login@19XX01</code>
-        (fictional example), Connect via radio,
-        LIST/HELP/POST/MORE/BYE — public only, ENC must be off,
-        no private mail, and no password ever goes on air
-        (one-use grants from your login, receipt-verified
-        replies). Via internet is the full JungleBBS terminal
-        with your DX Jungle account (bulletins, mail, who is
-        on, files, games) plus the Signal Reporter view.
-        BBS will be expanded further in later versions.</li>
-      <li><strong>🔒 Encryption (new in v0.2.24,
-        hardware-verified)</strong>
+      <li><strong>📻 Public offgrid BBS room (new) +
+        🌐 BBS via internet</strong>
+        The BBS tab shows only in Monkey Talkie (Bluetooth)
+        mode and has two clearly separate clients. The radio
+        client is prepared for the public JungleBBS room:
+        connect straight over the air through a gateway
+        station (e.g. <code>login@19XX01-1</code>, fictional
+        example) — <strong>no internet login, no grant, no
+        pairing</strong>, everyone sees your station and can
+        leave a message with POST. Public only, ENC must be
+        off, no private mail, and no password ever goes on
+        air. Gateway support is still rolling out, so a
+        gateway may not answer yet; it also needs Monkey
+        Talkie firmware with BBS-frame support. Via internet
+        is the full JungleBBS terminal with your DX Jungle
+        account (bulletins, mail, who is on, files, games)
+        plus the Signal Reporter view.</li>
+      <li><strong>↻ Relay / RP repeats + own JL1-SSID -7
+        (new)</strong>
+        A message repeated by a repeater no longer shows as a
+        duplicate: the original bubble — your own sent
+        message included — gains a ↻ with count and via/hop,
+        and the originator is plotted as the station, never
+        the repeater. Your handheld gets its own JL1-SSID
+        (<code>CALL-7</code>, SSID numbering borrowed from
+        APRS but fully independent of the APRS setting), so
+        handheld and home station are separate stations
+        without duplicate calls.</li>
+      <li><strong>🔒 Encryption (hardware-verified)</strong>
         Settings → Encryption can encrypt chat/CQ/Quick Send words
         with a passphrase both sides share (default off).
         Callsign/grid stay readable; without the matching key you
@@ -372,8 +385,9 @@
       <li><strong>🔒 No account needed, no tracking</strong>
         Chat needs no account and there is no analytics.
         Messages stay on your phone; internet is only used by
-        opt-in PSK Reporter and by the BBS tab when you log in
-        there with your DX Jungle account.</li>
+        opt-in PSK Reporter and by the internet BBS when you
+        log in there with your DX Jungle account — the radio
+        BBS room works fully offgrid.</li>
     </ul>
   </section>
 
@@ -384,13 +398,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.24.apk</code> (738 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.28.apk</code> (762 KB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.24.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.28.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -513,8 +527,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.24.apk</code>
-        and downloaded completely (738 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.28.apk</code>
+        and downloaded completely (762 KB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -601,18 +615,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk">
-      ⬇ Download JL1 Chat v0.2.24
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.28.apk">
+      ⬇ Download JL1 Chat v0.2.28
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.24</strong></li>
+      <li>Versie <strong>0.2.28</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>738 KB</strong></li>
+      <li>Grootte <strong>762 KB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>62266ba3c590ca60d7a945f9f50b2df0e31a07e9c657d17b0654d032da5866c1</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -653,23 +667,37 @@
         als het aan de callsign van de porto gericht is — en er klinkt
         een kort geluid bij een nieuw bericht (schakelaar in Settings,
         stille modus wordt gerespecteerd).</li>
-      <li><strong>📻 BBS via JL1-radio (JL5 audio-modus) +
-        🌐 BBS via internet (nieuw in v0.2.24)</strong>
-        Het BBS-tabblad heeft twee duidelijk gescheiden
-        clients. Via radio bezoek je de publieke JungleBBS-room
-        via een gatewaystation (JungleLink Studio + radio van
-        een lid op het thuisstation): gatewayveld
-        <code>login@19XX01</code> (fictief voorbeeld), Connect
-        via radio, LIST/HELP/POST/MORE/BYE — alleen publiek,
-        ENC moet uit staan, geen privémail, en er gaat nooit
-        een wachtwoord de ether in (eenmalige grants uit je
-        login, antwoorden receipt-geverifieerd). Via internet
-        is de volledige JungleBBS-terminal met je DX
+      <li><strong>📻 Publieke offgrid BBS-room (nieuw) +
+        🌐 BBS via internet</strong>
+        Het BBS-tabblad verschijnt alleen in Monkey
+        Talkie-modus (Bluetooth) en heeft twee duidelijk
+        gescheiden clients. De radioclient is voorbereid op
+        de publieke JungleBBS-room: direct via de ether
+        verbinden via een gatewaystation (bijv.
+        <code>login@19XX01-1</code>, fictief voorbeeld) —
+        <strong>geen internetlogin, geen grant, geen
+        pairing</strong>, iedereen ziet je station en kan met
+        POST een bericht achterlaten. Alleen publiek, ENC
+        moet uit staan, geen privémail, en er gaat nooit een
+        wachtwoord de ether in. Gateway-ondersteuning wordt
+        nog uitgerold, dus een gateway kan nog niet
+        antwoorden; er is ook Monkey Talkie-firmware met
+        BBS-frame-ondersteuning voor nodig. Via internet is
+        de volledige JungleBBS-terminal met je DX
         Jungle-account (bulletins, mail, wie is online,
-        bestanden, games) plus de Signal Reporter-weergave.
-        BBS wordt in latere versies verder uitgebreid.</li>
-      <li><strong>🔒 Versleuteling (nieuw in v0.2.24, op
-        hardware geverifieerd)</strong>
+        bestanden, games) plus de Signal Reporter-weergave.</li>
+      <li><strong>↻ Relay / RP-herhalingen + eigen
+        JL1-SSID -7 (nieuw)</strong>
+        Een bericht dat door een repeater wordt herhaald
+        verschijnt niet meer dubbel: de originele bubbel —
+        ook je eigen verzonden bericht — krijgt een ↻ met
+        teller en via/hop, en de originator wordt als station
+        geplot, nooit de repeater. Je porto krijgt een eigen
+        JL1-SSID (<code>CALL-7</code>, SSID-nummering
+        overgenomen van APRS maar volledig los van de
+        APRS-instelling), zodat porto en thuisstation aparte
+        stations zijn zonder dubbele calls.</li>
+      <li><strong>🔒 Versleuteling (op hardware geverifieerd)</strong>
         Settings → Encryption kan de woorden van chat/CQ/Quick Send
         versleutelen met een passphrase die beide kanten delen
         (standaard uit). Callsign/grid blijven leesbaar; zonder de
@@ -777,8 +805,9 @@
         Chatten heeft geen account nodig en er is geen
         analytics. Berichten blijven op je telefoon; internet
         wordt alleen gebruikt door opt-in PSK Reporter en door
-        het BBS-tabblad als je daar inlogt met je DX
-        Jungle-account.</li>
+        de internet-BBS als je daar inlogt met je DX
+        Jungle-account — de radio-BBS-room werkt volledig
+        offgrid.</li>
     </ul>
   </section>
 
@@ -789,13 +818,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.24.apk</code> (738 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.28.apk</code> (762 KB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.24.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.28.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -923,8 +952,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.24.apk</code> heet en
-        volledig is gedownload (738 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.28.apk</code> heet en
+        volledig is gedownload (762 KB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>
