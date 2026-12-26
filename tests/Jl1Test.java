@@ -33,6 +33,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Ext.java \
 //     app/src/main/java/nl/dxjungle/jl1/RpRepeat.java \
 //     app/src/main/java/nl/dxjungle/jl1/BbsLink.java \
+//     app/src/main/java/nl/dxjungle/jl1/BbsPublic.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -72,6 +73,7 @@ import nl.dxjungle.jl1.BbsRadio;
 import nl.dxjungle.jl1.Jl1Ext;
 import nl.dxjungle.jl1.RpRepeat;
 import nl.dxjungle.jl1.BbsLink;
+import nl.dxjungle.jl1.BbsPublic;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -7272,6 +7274,256 @@ public class Jl1Test {
                         && ev.cqs.size() == 1);
     }
 
+
+    // Public offgrid room (v0.2.26): CONNECT/WELCOME/CMD/
+    // RESP/ERROR, no login/grant/pairing anywhere.
+    private static void bbsPublicTests() {
+        // Block reason has no login parameter at all: with
+        // BT + caps + ENC off + identity it is empty.
+        check("bbs public needs no login",
+                "".equals(BbsPublic.blockReason(true, true,
+                        true, false, "PD1XYZ-7"))
+                        && !BbsPublic.blockReason(false, true,
+                                true, false, "PD1XYZ-7")
+                                .isEmpty()
+                        && !BbsPublic.blockReason(true, false,
+                                true, false, "PD1XYZ-7")
+                                .isEmpty()
+                        && !BbsPublic.blockReason(true, true,
+                                false, false, "PD1XYZ-7")
+                                .isEmpty()
+                        && !BbsPublic.blockReason(true, true,
+                                true, true, "PD1XYZ-7")
+                                .isEmpty()
+                        && !BbsPublic.blockReason(true, true,
+                                true, false, "").isEmpty());
+        check("bbs public connect JSON exact",
+                ("{\"v\":2,\"op\":\"connect\","
+                        + "\"id\":\"PD1XYZ-7\","
+                        + "\"gw\":\"PD1XYZ-1\","
+                        + "\"caps\":[\"public1\"]}")
+                        .equals(BbsPublic.buildConnectJson(
+                                "PD1XYZ-7", "PD1XYZ-1")));
+
+        BbsPublic.Session pub = new BbsPublic.Session();
+        String connect = pub.beginConnect("PD1XYZ-7",
+                "PD1XYZ-1", 1000);
+        check("bbs public beginConnect",
+                connect != null && pub.pending()
+                        && !pub.connected()
+                        && pub.beginConnect("PD1XYZ-7",
+                                "PD1XYZ-7", 1000) == null);
+        // Wrong gateway / malformed welcome ignored.
+        check("bbs public welcome from stranger ignored",
+                pub.onMessage("PD1ABC-1",
+                        "{\"v\":2,\"op\":\"welcome\","
+                                + "\"sid\":\"0123456789abcdef\","
+                                + "\"gw\":\"PD1ABC-1\","
+                                + "\"station\":\"X\","
+                                + "\"text\":\"hi\",\"more\":false}",
+                        2000).kind == BbsPublic.Kind.IGNORED
+                        && !pub.connected());
+        BbsPublic.Result welcome = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"gw\":\"PD1XYZ-1\","
+                        + "\"station\":\"PD1XYZ home\","
+                        + "\"text\":\"JUNGLE PUBLIC ROOM\","
+                        + "\"more\":true}", 3000);
+        check("bbs public welcome connects",
+                welcome.kind == BbsPublic.Kind.WELCOME
+                        && pub.connected() && pub.more()
+                        && "PD1XYZ home".equals(pub.station())
+                        && "0123456789abcdef".equals(pub.sid())
+                        && pub.nextCtr() == 1);
+        // Welcome replay ignored once connected.
+        check("bbs public welcome replay ignored",
+                pub.onMessage("PD1XYZ-1",
+                        "{\"v\":2,\"op\":\"welcome\","
+                                + "\"sid\":\"aaaaaaaaaaaaaaaa\","
+                                + "\"gw\":\"PD1XYZ-1\","
+                                + "\"text\":\"again\"}",
+                        3500).kind == BbsPublic.Kind.IGNORED
+                        && "0123456789abcdef".equals(pub.sid()));
+
+        // LIST ctr=1, retransmission identical, second
+        // command blocked while pending.
+        String list = pub.buildCommand("LIST", 4000);
+        check("bbs public cmd ctr starts at 1",
+                ("{\"v\":2,\"op\":\"cmd\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"ctr\":1,\"cmd\":\"LIST\"}")
+                        .equals(list)
+                        && list.equals(pub.retransmitJson())
+                        && pub.buildCommand("HELP", 4001) == null);
+        // Wrong ctr / wrong sid resp ignored, never shown,
+        // pending command survives.
+        check("bbs public resp wrong ctr/sid ignored",
+                pub.onMessage("PD1XYZ-1",
+                        "{\"v\":2,\"op\":\"resp\","
+                                + "\"sid\":\"0123456789abcdef\","
+                                + "\"ctr\":2,\"more\":false,"
+                                + "\"text\":\"spoof\"}",
+                        5000).kind == BbsPublic.Kind.IGNORED
+                        && pub.onMessage("PD1XYZ-1",
+                                "{\"v\":2,\"op\":\"resp\","
+                                        + "\"sid\":\"aaaaaaaaaaaaaaaa\","
+                                        + "\"ctr\":1,\"more\":false,"
+                                        + "\"text\":\"spoof\"}",
+                                5000).kind
+                                == BbsPublic.Kind.IGNORED
+                        && pub.pendingCtr() == 1);
+        BbsPublic.Result resp = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"resp\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"ctr\":1,\"more\":true,"
+                        + "\"text\":\"bulletins page one\"}",
+                6000);
+        check("bbs public resp accepted, ctr advances",
+                resp.kind == BbsPublic.Kind.RESP
+                        && resp.more && pub.more()
+                        && pub.nextCtr() == 2
+                        && pub.pendingCtr() == 0);
+        // Duplicate resp (replay of ctr 1) ignored.
+        check("bbs public resp replay ignored",
+                pub.onMessage("PD1XYZ-1",
+                        "{\"v\":2,\"op\":\"resp\","
+                                + "\"sid\":\"0123456789abcdef\","
+                                + "\"ctr\":1,\"more\":true,"
+                                + "\"text\":\"bulletins page one\"}",
+                        6500).kind == BbsPublic.Kind.IGNORED);
+
+        // POST is allowed in the public room (leave a
+        // message), MORE/BYE are plain commands.
+        String post = pub.buildCommand("POST", 7000);
+        check("bbs public POST allowed",
+                post != null && post.contains("\"ctr\":2")
+                        && post.contains("\"cmd\":\"POST\""));
+        BbsPublic.Result postResp = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"resp\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"ctr\":2,\"more\":false,"
+                        + "\"text\":\"subject?\"}", 8000);
+        check("bbs public POST resp", postResp.kind
+                == BbsPublic.Kind.RESP && pub.connected());
+        String more = pub.buildCommand("MORE", 9000);
+        check("bbs public MORE is a cmd",
+                more != null && more.contains("\"ctr\":3")
+                        && more.contains("\"cmd\":\"MORE\""));
+        // rate_limited keeps the session, consumes ctr.
+        BbsPublic.Result limited = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"error\","
+                        + "\"code\":\"rate_limited\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"ctr\":3,"
+                        + "\"text\":\"slow down\"}", 10000);
+        check("bbs public rate_limited keeps session",
+                limited.kind == BbsPublic.Kind.ERROR
+                        && limited.sessionAlive
+                        && pub.connected()
+                        && pub.nextCtr() == 4);
+        // Unknown error code ignored; too_long/busy known.
+        String read = pub.buildCommand("READ 1", 11000);
+        check("bbs public READ cmd ctr 4",
+                read != null && read.contains("\"ctr\":4"));
+        // Unknown codes are shown generically (spec:
+        // bad_command/not_found etc.), session stays up,
+        // ctr consumed; next command is ctr 5.
+        BbsPublic.Result generic = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"error\","
+                        + "\"code\":\"not_found\","
+                        + "\"text\":\"no such message\"}",
+                11500);
+        check("bbs public unknown error code generic",
+                generic.kind == BbsPublic.Kind.ERROR
+                        && generic.sessionAlive
+                        && pub.connected()
+                        && pub.nextCtr() == 5);
+        String read2 = pub.buildCommand("READ 2", 11800);
+        BbsPublic.Result tooLong = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"error\","
+                        + "\"code\":\"too_long\","
+                        + "\"text\":\"too long\"}", 12000);
+        check("bbs public too_long keeps session",
+                read2 != null && read2.contains("\"ctr\":5")
+                        && tooLong.kind == BbsPublic.Kind.ERROR
+                        && tooLong.sessionAlive
+                        && pub.connected());
+        // BYE ends the session on its resp.
+        String bye = pub.buildCommand("BYE", 13000);
+        BbsPublic.Result byeResp = pub.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"resp\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"ctr\":6,\"more\":false,"
+                        + "\"text\":\"bye\"}", 14000);
+        check("bbs public BYE disconnects",
+                bye != null && bye.contains("\"ctr\":6")
+                        && byeResp.kind == BbsPublic.Kind.RESP
+                        && byeResp.bye && !byeResp.sessionAlive
+                        && !pub.active());
+
+        // busy during connect + unknown_session mid-visit.
+        BbsPublic.Session pub2 = new BbsPublic.Session();
+        pub2.beginConnect("PD1XYZ-7", "PD1XYZ-1", 0);
+        BbsPublic.Result busy = pub2.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"error\",\"code\":\"busy\","
+                        + "\"text\":\"one visitor at a time\"}",
+                1000);
+        check("bbs public busy on connect ends attempt",
+                busy.kind == BbsPublic.Kind.ERROR
+                        && !busy.sessionAlive && !pub2.active());
+        pub2.beginConnect("PD1XYZ-7", "PD1XYZ-1", 2000);
+        pub2.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"gw\":\"PD1XYZ-1\","
+                        + "\"text\":\"room\",\"more\":false}",
+                3000);
+        pub2.buildCommand("LIST", 4000);
+        BbsPublic.Result unknown = pub2.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"error\","
+                        + "\"code\":\"unknown_session\","
+                        + "\"text\":\"reconnect\"}", 5000);
+        check("bbs public unknown_session ends session",
+                unknown.kind == BbsPublic.Kind.ERROR
+                        && !unknown.sessionAlive
+                        && !pub2.active());
+
+        // Timeouts: connect and command, exactly once,
+        // session over (reconnect = fresh sid/ctr).
+        BbsPublic.Session pub3 = new BbsPublic.Session();
+        pub3.beginConnect("PD1XYZ-7", "PD1XYZ-1", 0);
+        check("bbs public connect timeout",
+                !pub3.tickTimedOut(
+                        BbsPublic.CONNECT_TIMEOUT_MS)
+                        && pub3.tickTimedOut(
+                                BbsPublic.CONNECT_TIMEOUT_MS + 1)
+                        && !pub3.active()
+                        && !pub3.tickTimedOut(
+                                BbsPublic.CONNECT_TIMEOUT_MS + 2));
+        pub3.beginConnect("PD1XYZ-7", "PD1XYZ-1", 0);
+        pub3.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"gw\":\"PD1XYZ-1\","
+                        + "\"text\":\"room\",\"more\":false}",
+                1000);
+        pub3.buildCommand("LIST", 2000);
+        check("bbs public command timeout ends session",
+                pub3.tickTimedOut(2000
+                        + BbsPublic.COMMAND_TIMEOUT_MS + 1)
+                        && !pub3.active()
+                        && pub3.nextCtr() == 1);
+        // Legacy v1 grant JSON is not a public message.
+        BbsPublic.Session pub4 = new BbsPublic.Session();
+        pub4.beginConnect("PD1XYZ-7", "PD1XYZ-1", 0);
+        check("bbs public ignores legacy v1 wire",
+                pub4.onMessage("PD1XYZ-1",
+                        "{\"v\":1,\"request\":\"x\"}",
+                        1000).kind == BbsPublic.Kind.IGNORED
+                        && pub4.pending());
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -7317,6 +7569,7 @@ public class Jl1Test {
         relayExtTests();
         rpRepeatTests();
         bbsLinkTests();
+        bbsPublicTests();
         ssidTests();
         originatorTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "

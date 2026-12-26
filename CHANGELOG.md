@@ -3,6 +3,53 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.26 — testbuild, not yet released (2026-12-26)
+
+Public offgrid BBS room: Connect via Monkey Talkie now goes
+straight over the air — **no internet login, no grant, no
+pairing**. The download page still serves v0.2.24 until this
+is hardware-verified against a gateway that speaks the
+public room. (versionCode 30.)
+
+- **📻 Public room (`public1`) is the default radio BBS** —
+  CONNECT `{"v":2,"op":"connect","id":"CALL-7","gw":"…",
+  "caps":["public1"]}` over JL1 BBS frames (0xB/0xC/0xD,
+  Bluetooth sub-op 5) to a gateway such as
+  `login@19XX01-1`; WELCOME (station + banner), then
+  LIST / READ <id> / `POST <text>` (leave a message in the
+  room) / MORE / BYE as `cmd` with ctr from 1 rising per
+  command, retransmission = same ctr+cmd, wrong sid/ctr
+  replies ignored, error codes
+  rate_limited/too_long/unknown_session/busy shown plainly,
+  timeout ends the session with "tap Connect again".
+  Status line: *Public room · gateway … · no login
+  needed*. Block reasons are only: Monkey Talkie mode, BT
+  connected, BBS-frame firmware (caps bit 16), ENC off, TX
+  identity known. Identity is the claimed `CALL-7` only —
+  no account, no private mail; anti-spam is gateway-side.
+  Authenticated sessions / pairing (`auth1`) are reserved
+  for later, not built. Spec:
+  JungleLink-JL1 PROTOCOL.md "JL5 public room protocol
+  (public1)" + CODEX-HANDOFF-ENC-RELAY.md.
+- **Legacy grant route demoted** — the pre-v0.2.26 one-use
+  HTTPS grant + receipt verify flow remains only behind
+  the explicit "Legacy online grant instead" checkbox
+  (off by default); it is the only radio path that needs
+  the internet login. Internet logout no longer ends a
+  public radio session. "Active gateways" is labelled an
+  optional online lookup.
+- **Docs made consistent** — docs/BBS-CLIENT.md (EN+NL) and
+  README: public offgrid room primary, exact
+  CONNECT/LIST/READ/POST/MORE/BYE flow, CALL-7 claim-only,
+  auth later, links to the JungleLink-JL1 spec/handoff for
+  Codex. No grant/internet/login is described as required
+  for radio BBS anywhere (legacy/optional only).
+- New pure-Java `BbsPublic.java` state machine with host
+  tests (connect/welcome, ctr/retransmit, sid/ctr
+  mismatch, error codes, timeout, POST allowed, no-login
+  block reason); CI javac list updated. No firmware change
+  needed (caps16/sub-op5/EVENT9 already carry the frames).
+
 ## v0.2.25 — testbuild, not yet released (2026-12-26)
 
 Hardware-test build: BBS via Monkey Talkie Bluetooth, relay/RP

@@ -72,7 +72,7 @@ SHA-256 of the v0.2.24 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.25 testbuild; download still v0.2.24)
+## Features (v0.2.26 testbuild; download still v0.2.24)
 
 - **📻 BBS via Monkey Talkie + 🌐 BBS via internet** — the BBS
   tab exists only in Monkey Talkie (Bluetooth) mode and has
@@ -82,9 +82,13 @@ audio scope receiving a CQ.
   `login@19XX01` gateway field (fictional example), Connect
   via Monkey Talkie, terminal with state line
   (disconnected/connecting/connected/waiting/timeout),
-  LIST/HELP/POST/MORE/BYE, public only (ENC must be off, no
-  private mail), one-use HTTPS grants from your login — no
-  password ever goes on air — and receipt-verified replies.
+  LIST/READ/POST/MORE/BYE, public only (ENC must be off, no
+  private mail) and **offgrid: no internet login, grant or
+  pairing needed** — Connect goes straight over the air, the
+  room sees your `CALL-7` station (claim-only identity) and
+  you can leave a message with `POST <text>`. The old
+  one-use HTTPS grant route remains as an explicit legacy
+  checkbox, off by default.
   Via internet is the full JungleBBS client: log in with your
   DX Jungle account and use the terminal (bulletins, mail,
   who is on, files, games) plus the Signal Reporter view.
@@ -391,14 +395,16 @@ dxjungle.nl.
 | Location (coarse/fine) | Send location Grid / Grid+GPS, distance to heard stations | Only if you switch Send location on; default Off |
 | Bluetooth scan/connect | Monkey Talkie mode (Ferrite link over BLE) | Only when you choose Monkey Talkie in Settings → Connection |
 | Notifications / foreground service / wake lock | Keep the Monkey Talkie link open with the screen off | Only while connected in Monkey Talkie mode; quiet notification, no sound |
-| Internet / network state | PSK Reporter reporting; JungleBBS client (BBS tab) | PSK Reporter only when switched on (default off); BBS only when you log in there |
+| Internet / network state | PSK Reporter reporting; JungleBBS client (BBS tab) | PSK Reporter only when switched on (default off); internet BBS only when you log in there; the radio public room needs no internet/login |
 
 No analytics, no tracking. Messages and settings are stored on the
 phone only (app-private storage). Network traffic only happens when
 you switch it on: the opt-in PSK Reporter report (your callsign,
 grid, and the stations you heard — that is what PSK Reporter is
 for) and the JungleBBS client when you log in there (your DX Jungle
-account on dxjungle.nl, or your own home server). Your location is only transmitted over the radio if you explicitly
+account on dxjungle.nl, or your own home server). The BBS
+public room via radio is offgrid and uses no network at all.
+Your location is only transmitted over the radio if you explicitly
 choose Grid or Grid+GPS, and then it is part of the message text, visible
 to everyone who hears it — like on the Monkey Talkie.
 
@@ -408,11 +414,16 @@ The **BBS tab** shows only in Monkey Talkie (Bluetooth) mode
 and has two separate clients. **📻 BBS via Monkey Talkie
 (gateway)** visits the public JungleBBS room over JL1 radio
 through a gateway station (a member's updated JungleLink
-Studio + radio at the home station): `login@19XX01` gateway
-field (fictional example), Connect via Monkey Talkie,
-LIST/HELP/POST/MORE/BYE, public only, ENC must be off,
-one-use HTTPS grants from your login (no password on air),
-receipt-verified replies. **🌐 BBS via internet** is the full
+Studio + radio at the home station): `login@19XX01-1`
+gateway field (fictional example), Connect via Monkey
+Talkie sends CONNECT straight over the radio —
+**no internet login, grant or pairing needed** (offgrid
+public room, `public1`; identity is the claimed `CALL-7`,
+auth/pairing `auth1` reserved for later). LIST/READ/
+`POST <text>`/MORE/BYE, public only, ENC must be off. The
+pre-v0.2.26 one-use HTTPS grant route is still there as an
+explicit legacy checkbox, off by default. Normative spec:
+[JungleLink-JL1 PROTOCOL.md](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1/blob/main/PROTOCOL.md#jl5-public-room-protocol-public1). **🌐 BBS via internet** is the full
 **JungleBBS** internet client on [dxjungle.nl](https://dxjungle.nl):
 log in with your DX Jungle website account and use the BBS terminal
 (bulletins, mail, who is on, files, games) from the phone, plus a

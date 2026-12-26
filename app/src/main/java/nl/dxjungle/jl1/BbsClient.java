@@ -75,7 +75,7 @@ public final class BbsClient {
     static final int READ_TIMEOUT_MS = 15000;
     static final int MAX_BODY_BYTES = 512 * 1024;
     static final String USER_AGENT =
-            "JL1Chat/0.2.25 (Android; DXJungle.nl)";
+            "JL1Chat/0.2.26 (Android; DXJungle.nl)";
 
     /** What went wrong, in terms the UI can act on. */
     public enum Kind {

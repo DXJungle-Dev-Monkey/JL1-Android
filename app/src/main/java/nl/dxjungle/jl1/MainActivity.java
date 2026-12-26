@@ -325,6 +325,13 @@ public class MainActivity extends Activity {
     private EditText bbsRadioGatewayInput;
     private EditText bbsRadioCommandInput;
     private Button bbsRadioConnectButton;
+    // Public offgrid room (v0.2.26, BbsPublic): default
+    // radio route, no internet login/grant/pairing. The
+    // legacy grant flow below only runs when the operator
+    // explicitly ticks the legacy checkbox.
+    private final BbsPublic.Session bbsPublicSession =
+            new BbsPublic.Session();
+    private CheckBox bbsLegacyGrantBox;
 
     /** Persistent message history (v0.2.17), see MessageHistory. */
     private MessageHistory history = new MessageHistory();
@@ -4360,9 +4367,10 @@ public class MainActivity extends Activity {
                 "🌐 BBS via internet (separate)"));
         page.addView(text("The full JungleBBS over the "
                 + "internet — bulletins, mail, who is on. "
-                + "This login is also what BBS via radio "
-                + "uses for its one-use grants, so log in "
-                + "here first.", 13, MUTED));
+                + "Separate from the radio room above: the "
+                + "public room needs no login at all. This "
+                + "login is only for the internet BBS (and "
+                + "the optional legacy grant route).", 13, MUTED));
         page.addView(sectionTitle("Server"));
         EditText serverInput = bbsField(
                 prefs.getString("bbsServer",
@@ -4548,19 +4556,19 @@ public class MainActivity extends Activity {
     private void buildRadioBbsSection(LinearLayout page) {
         page.addView(sectionTitle(
                 "📻 BBS via Monkey Talkie (gateway)"));
-        page.addView(text("Visit the public JungleBBS room "
-                + "over JL1 radio through a gateway station "
-                + "(a member's JungleLink Studio + radio at "
-                + "the home station, gateway switched on). "
-                + "Your Monkey Talkie is the radio: it keys "
-                + "itself on its JL1 frequency (usually "
-                + "434.750 FM, same as the gateway). Messages "
-                + "travel over the radio and are public — "
-                + "anyone listening can read them; no private "
-                + "mail. Log in below (internet section) "
-                + "first: each radio command gets a one-use "
-                + "grant from your DX Jungle account, no "
-                + "password goes on air. ENC must be off.",
+        page.addView(text("Public room via the ether — "
+                + "offgrid, no login needed. Connect goes "
+                + "straight over JL1 radio to a gateway "
+                + "station (a member's JungleLink Studio + "
+                + "radio at the home station, gateway "
+                + "switched on): the room sees your station "
+                + "and you can read and leave messages "
+                + "(POST). Your Monkey Talkie keys itself "
+                + "on its JL1 frequency (usually 434.750 FM, "
+                + "same as the gateway). Everything is "
+                + "public — anyone listening can read it; "
+                + "no private mail, and your callsign is a "
+                + "claim, not a login. ENC must be off.",
                 13, MUTED));
         bbsRadioIdentityView = text("", 14, GREEN2);
         page.addView(bbsRadioIdentityView);
@@ -4580,6 +4588,17 @@ public class MainActivity extends Activity {
                 "login@19XX01");
         bbsRadioGatewayInput.setSingleLine(true);
         page.addView(bbsRadioGatewayInput);
+        bbsLegacyGrantBox = new CheckBox(this);
+        bbsLegacyGrantBox.setText("Legacy online grant "
+                + "instead (optional, needs internet "
+                + "login below)");
+        bbsLegacyGrantBox.setTextColor(TEXT);
+        bbsLegacyGrantBox.setChecked(prefs.getBoolean(
+                "bbsLegacyGrant", false));
+        bbsLegacyGrantBox.setOnCheckedChangeListener(
+                (v, checked) -> prefs.edit().putBoolean(
+                        "bbsLegacyGrant", checked).apply());
+        page.addView(bbsLegacyGrantBox);
         LinearLayout connectRow = new LinearLayout(this);
         connectRow.setOrientation(LinearLayout.HORIZONTAL);
         bbsRadioConnectButton = actionButton(
@@ -4587,10 +4606,14 @@ public class MainActivity extends Activity {
                         ? "Disconnect (BYE)"
                         : "Connect via Monkey Talkie");
         bbsRadioConnectButton.setOnClickListener(v -> {
-            if (bbsRadioSession.connected) {
+            if (bbsPublicSession.connected()) {
+                bbsPublicCommand("BYE");
+            } else if (bbsRadioSession.connected) {
                 bbsRadioRequest("close", "");
-            } else {
+            } else if (bbsLegacyGrant()) {
                 bbsRadioRequest("connect", "");
+            } else {
+                bbsPublicConnect();
             }
         });
         LinearLayout.LayoutParams connectLp =
@@ -4618,7 +4641,22 @@ public class MainActivity extends Activity {
         bbsRadioQuickButtons.clear();
         for (String cmd : quick) {
             Button b = chip(cmd, false);
-            b.setOnClickListener(v -> bbsRadioCommand(cmd));
+            b.setOnClickListener(v -> {
+                // Public room: POST <text> is one command,
+                // so prefill instead of sending bare POST.
+                if ("POST".equals(cmd)
+                        && bbsPublicSession.connected()
+                        && bbsRadioCommandInput != null) {
+                    bbsRadioCommandInput.setText("POST ");
+                    bbsRadioCommandInput.setSelection(5);
+                    bbsRadioCommandInput.requestFocus();
+                    setBbsRadioStatus("Type your message "
+                            + "after POST, then Send — it "
+                            + "stays in the public room");
+                } else {
+                    bbsRadioCommand(cmd);
+                }
+            });
             bbsRadioQuickButtons.put(cmd, b);
             quickRow.addView(b);
         }
@@ -4635,13 +4673,14 @@ public class MainActivity extends Activity {
         bbsRadioTerminalView = text(
                 bbsRadioTerminal.length() == 0
                         ? "JUNGLE PUBLIC ROOM — not connected "
-                                + "yet.\n1. Log in below "
-                                + "(internet section).\n"
-                                + "2. Gateway station on, same "
+                                + "yet, no login needed.\n"
+                                + "1. Gateway station on, same "
                                 + "frequency, ENC off.\n"
-                                + "3. Enter the gateway ID "
-                                + "(login@19XX01) and tap "
-                                + "Connect via Monkey Talkie."
+                                + "2. Enter the gateway ID "
+                                + "(login@19XX01-1) and tap "
+                                + "Connect via Monkey Talkie.\n"
+                                + "3. LIST / READ / POST — leave "
+                                + "a message for the station."
                         : bbsRadioTerminal.toString(),
                 13, TEXT);
         bbsRadioTerminalView.setTypeface(Typeface.MONOSPACE);
@@ -4737,51 +4776,40 @@ public class MainActivity extends Activity {
      * Why BBS via radio cannot start now, or "" when it
      * can. Every refusal is shown where the user tapped.
      */
+    /** Legacy online-grant route explicitly ticked? */
+    private boolean bbsLegacyGrant() {
+        return bbsLegacyGrantBox != null
+                ? bbsLegacyGrantBox.isChecked()
+                : prefs.getBoolean("bbsLegacyGrant", false);
+    }
+
+    /**
+     * Why BBS via radio cannot start now, or "" when it
+     * can. The public offgrid room (default) never needs
+     * an internet login/grant/pairing — only Monkey
+     * Talkie mode, connected radio, BBS caps, ENC off and
+     * a known TX identity (BbsPublic.blockReason). The
+     * login check exists only on the explicit legacy
+     * grant route.
+     */
     private String bbsRadioBlockReason() {
-        if (connectionMode != 1) {
-            return "BBS works in Monkey Talkie (Bluetooth) "
-                    + "mode only: Settings → Connection → "
-                    + "Monkey Talkie, then open the BBS tab.";
-        }
-        if (connectionMode == 0 && encEnabled) {
-            return "⚠ ENC is ON. BBS via radio is the public "
-                    + "room and needs ENC off: Settings → "
-                    + "Encryption → off, then connect.";
-        }
-        if (connectionMode == 1) {
-            if (!bt.isReady()) {
-                return "Monkey Talkie not connected — "
-                        + "connect it in Settings first, then "
-                        + "come back to the BBS tab.";
-            }
-            if (!ferrite.hasJl1Bbs()) {
-                return "This Monkey Talkie firmware is too "
-                        + "old for BBS via radio: update it "
-                        + "to a JL1 Chat Edition with JL1 BBS "
-                        + "frames (caps bit 16), then "
-                        + "reconnect. Nothing was sent.";
-            }
-            if (radioStatus != null && radioStatus.encKnown
-                    && radioStatus.encOn) {
-                return "⚠ ENC is ON in the radio. BBS via "
-                        + "radio needs ENC off (radio MENU "
-                        + "0 4 7 8, or Settings → "
-                        + "Encryption).";
-            }
-        }
-        if (bbsRadioIdentity().isEmpty()) {
-            return connectionMode == 1
-                    ? "Radio identity unknown yet — wait for "
-                            + "the Monkey Talkie status, or "
-                            + "update its firmware."
-                    : "Set your callsign first (Settings). "
-                            + "It must be your registered "
-                            + "callsign or DX Jungle ID.";
-        }
-        if (bbsClient == null || !bbsClient.isLoggedIn()) {
-            return "Log in first (BBS tab, internet section "
-                    + "below) — grants come from your DX "
-                    + "Jungle account.";
+        boolean encOn = connectionMode == 1
+                ? radioStatus != null && radioStatus.encKnown
+                        && radioStatus.encOn
+                : encEnabled;
+        String block = BbsPublic.blockReason(
+                connectionMode == 1,
+                connectionMode == 1 && bt.isReady(),
+                connectionMode == 1 && ferrite.hasJl1Bbs(),
+                encOn, bbsRadioIdentity());
+        if (!block.isEmpty()) return block;
+        if (bbsLegacyGrant()
+                && (bbsClient == null
+                        || !bbsClient.isLoggedIn())) {
+            return "Legacy grant route: log in first "
+                    + "(BBS tab, internet section below) — "
+                    + "or untick it and use the public "
+                    + "room, which needs no login.";
         }
         return "";
     }
@@ -4791,6 +4819,13 @@ public class MainActivity extends Activity {
         BbsLink.State state =
                 bbsRadioSession.state(bbsRadioTimedOut);
         StringBuilder sb = new StringBuilder(state.label());
+        if (bbsPublicSession.active()) {
+            sb.append(" · Public room · no login needed");
+            if (!bbsPublicSession.station().isEmpty()) {
+                sb.append(" · station ")
+                        .append(bbsPublicSession.station());
+            }
+        }
         if (!bbsRadioSession.gateway.isEmpty()
                 && (bbsRadioSession.connected
                         || bbsRadioSession.pending())) {
@@ -4798,6 +4833,7 @@ public class MainActivity extends Activity {
                     .append(bbsRadioSession.gateway);
         }
         if (bbsRadioSession.connected
+                && !bbsPublicSession.active()
                 && !bbsRadioSession.link.isEmpty()) {
             sb.append(" · session ")
                     .append(bbsRadioSession.link.length() > 8
@@ -4862,7 +4898,8 @@ public class MainActivity extends Activity {
             boolean enabled = bbsRadioSession.connected
                     && !pending
                     && (!"MORE".equals(e.getKey())
-                            || bbsRadioSession.more);
+                            || bbsRadioSession.more
+                            || bbsPublicSession.active());
             e.getValue().setEnabled(enabled);
             e.getValue().setAlpha(enabled ? 1f : 0.45f);
         }
@@ -4897,8 +4934,10 @@ public class MainActivity extends Activity {
             bbsRadioTransport = null;
             bbsRadioTransportKey = "";
             boolean wasActive = bbsRadioSession.connected
-                    || bbsRadioSession.pending();
+                    || bbsRadioSession.pending()
+                    || bbsPublicSession.active();
             bbsRadioSession.reset();
+            bbsPublicSession.reset();
             if (wasActive && why != null && !why.isEmpty()) {
                 ui.post(() -> {
                     setBbsRadioStatus(why);
@@ -5072,23 +5111,210 @@ public class MainActivity extends Activity {
         bbsRadioCommand(command);
     }
 
-    /** Typed/quick command -> operation (MORE/BYE mapped). */
+    /** Typed/quick command -> public room or legacy. */
     private void bbsRadioCommand(String raw) {
         String command = BbsRadio.cleanCommand(raw);
         if (command.isEmpty()) return;
+        if (bbsPublicSession.active()) {
+            bbsPublicCommand(command);
+            return;
+        }
         String operation =
                 BbsRadio.operationForCommand(command);
         bbsRadioRequest(operation,
                 "command".equals(operation) ? command : "");
     }
 
-    private void bbsRadioListGateways() {
+    // -------------------------------- public offgrid room
+    /**
+     * Connect straight over the air (v0.2.26): CONNECT
+     * JSON via BbsRadio.Transport to the gateway, no
+     * internet login, grant or pairing anywhere in this
+     * path. Identity is the claimed CALL-7 from the radio.
+     */
+    private void bbsPublicConnect() {
+        if (bbsRadioBusy || bbsRadioSession.pending()
+                || bbsPublicSession.active()) {
+            setBbsRadioStatus("BBS via radio is busy — "
+                    + "waiting for the radio reply");
+            return;
+        }
         String block = bbsRadioBlockReason();
-        // Listing only needs the login; ENC/mode do not
-        // block looking, so only the login part counts.
-        if (bbsClient == null || !bbsClient.isLoggedIn()) {
+        if (!block.isEmpty()) {
             setBbsRadioStatus(block);
-            toast("Log in to the BBS first");
+            bbsRadioAppend("⚠ " + block);
+            toast("BBS via radio: see status");
+            return;
+        }
+        String typed = bbsRadioGatewayInput == null
+                ? prefs.getString("bbsRadioGateway", "")
+                : bbsRadioGatewayInput.getText().toString();
+        String gateway = BbsRadio.parseGatewayInput(typed);
+        if (gateway.isEmpty()) {
+            setBbsRadioStatus("Enter the gateway ID, "
+                    + "e.g. login@19XX01-1");
+            return;
+        }
+        if (Jl1Protocol.sameStation(gateway,
+                bbsRadioIdentity())) {
+            setBbsRadioStatus("Gateway and your TX "
+                    + "identity must differ — use a "
+                    + "different radio ID at each station");
+            return;
+        }
+        prefs.edit().putString("bbsRadioGateway",
+                typed.trim()).apply();
+        String json = bbsPublicSession.beginConnect(
+                bbsRadioIdentity(), gateway,
+                System.currentTimeMillis());
+        if (json == null) {
+            setBbsRadioStatus("Gateway ID not usable: "
+                    + gateway);
+            return;
+        }
+        bbsRadioSession.gateway = gateway;
+        bbsRadioSession.beginPending("public-connect",
+                "connect", System.currentTimeMillis());
+        bbsRadioTimedOut = false;
+        bbsRadioAppend("> CONNECT " + gateway
+                + " (public room, no login)");
+        if (!bbsPublicSend(json)) return;
+        setBbsRadioStatus("CONNECT sent via radio to "
+                + gateway + " — waiting for welcome… ("
+                + txHintBbs() + ")");
+        refreshBbsRadioUi();
+    }
+
+    /** One public-room command (LIST/READ/POST/MORE/BYE). */
+    private void bbsPublicCommand(String command) {
+        if (!bbsPublicSession.connected()) {
+            setBbsRadioStatus("Not connected yet — "
+                    + "waiting for the gateway welcome");
+            return;
+        }
+        if (bbsPublicSession.pending()) {
+            setBbsRadioStatus("Waiting for the radio "
+                    + "reply to "
+                    + bbsPublicSession.pendingCommand()
+                    + "…");
+            return;
+        }
+        // MORE always goes out: with nothing pending the
+        // gateway answers "(no more)" itself.
+        String json = bbsPublicSession.buildCommand(
+                command, System.currentTimeMillis());
+        if (json == null) {
+            setBbsRadioStatus("Command not sent (empty, "
+                    + "too long, or session busy)");
+            return;
+        }
+        bbsRadioSession.beginPending("public-cmd",
+                BbsPublic.Session.isBye(command)
+                        ? "close" : "command",
+                System.currentTimeMillis());
+        bbsRadioAppend("> " + command);
+        if (!bbsPublicSend(json)) return;
+        setBbsRadioStatus("Sent via radio — waiting for "
+                + "reply from "
+                + bbsPublicSession.gateway() + "…");
+        refreshBbsRadioUi();
+    }
+
+    /** Send one public-room JSON; false + status on error. */
+    private boolean bbsPublicSend(String json) {
+        try {
+            synchronized (bbsRadioLock) {
+                bbsRadioTransport().send(
+                        bbsPublicSession.gateway(), json,
+                        BbsRadio.TYPE_REQUEST);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            resetBbsRadio("");
+            setBbsRadioStatus("Could not send via radio: "
+                    + e.getMessage());
+            bbsRadioAppend("⚠ " + e.getMessage());
+            refreshBbsRadioUi();
+            return false;
+        }
+    }
+
+    /** Mirror public state into the shared radio UI state. */
+    private void bbsPublicMirror() {
+        bbsRadioSession.gateway =
+                bbsPublicSession.gateway();
+        bbsRadioSession.connected =
+                bbsPublicSession.connected();
+        bbsRadioSession.more = bbsPublicSession.more();
+        bbsRadioSession.prompt = "PUBLIC >";
+        if (!bbsPublicSession.pending()) {
+            bbsRadioSession.clearPending();
+        }
+        if (!bbsPublicSession.active()) {
+            bbsRadioSession.connected = false;
+            bbsRadioSession.more = false;
+            bbsRadioSession.clearPending();
+        }
+    }
+
+    /** Complete 0xC for the public room: welcome/resp/error. */
+    private void bbsPublicReceived(String from,
+                                   String wire) {
+        BbsPublic.Result r = bbsPublicSession.onMessage(
+                from, wire, System.currentTimeMillis());
+        if (r.kind == BbsPublic.Kind.IGNORED) {
+            return; // wrong sid/ctr/gateway: never show
+        }
+        bbsPublicMirror();
+        bbsRadioTimedOut = false;
+        if (r.kind == BbsPublic.Kind.WELCOME) {
+            if (!r.text.isEmpty()) bbsRadioAppend(r.text);
+            setBbsRadioStatus("Public room · gateway "
+                    + bbsPublicSession.gateway()
+                    + (r.station.isEmpty() ? ""
+                            : " · station " + r.station)
+                    + " · no login needed — LIST, READ, "
+                    + "POST to leave a message");
+        } else if (r.kind == BbsPublic.Kind.RESP) {
+            if (!r.text.isEmpty()) bbsRadioAppend(r.text);
+            setBbsRadioStatus(r.bye
+                    ? "Disconnected from the public room"
+                    : "Public room · gateway "
+                            + bbsPublicSession.gateway()
+                            + " · no login needed"
+                            + (r.more
+                                    ? " · MORE for next part"
+                                    : ""));
+        } else { // ERROR
+            String msg = r.text.isEmpty()
+                    ? "Gateway error: " + r.code
+                    : r.text;
+            bbsRadioAppend("⚠ " + msg);
+            setBbsRadioStatus("unknown_session".equals(r.code)
+                    ? "Gateway forgot this session — "
+                            + "tap Connect again"
+                    : "busy".equals(r.code)
+                            && !r.sessionAlive
+                            ? "Gateway busy — try Connect "
+                                    + "again in a moment"
+                            : msg + (r.sessionAlive
+                                    ? " (still connected)"
+                                    : ""));
+        }
+        refreshBbsRadioUi();
+    }
+
+    private void bbsRadioListGateways() {
+        // Optional online lookup; never required to
+        // connect to the public room.
+        if (bbsClient == null || !bbsClient.isLoggedIn()) {
+            // Optional online lookup only; connecting to
+            // the public room never needs this login.
+            setBbsRadioStatus("Active-gateway lookup is "
+                    + "optional and online (login below). "
+                    + "To connect offgrid, just type the "
+                    + "gateway ID, e.g. login@19XX01-1, "
+                    + "and tap Connect — no login needed.");
             return;
         }
         if (bbsRadioBusy) return;
@@ -5281,6 +5507,10 @@ public class MainActivity extends Activity {
     private void bbsRadioReceived(String from, int type,
                                   String wire) {
         if (type != BbsRadio.TYPE_RESPONSE) return;
+        if (bbsPublicSession.active()) {
+            bbsPublicReceived(from, wire);
+            return;
+        }
         BbsRadio.Response response =
                 BbsRadio.parseResponse(wire);
         if (response == null
@@ -5363,8 +5593,22 @@ public class MainActivity extends Activity {
                 bbsRadioTransport.tick();
             }
         }
-        if (bbsRadioSession.pendingTimedOut(
+        if (bbsPublicSession.tickTimedOut(
                 System.currentTimeMillis())) {
+            resetBbsRadio("");
+            bbsRadioTimedOut = true;
+            setBbsRadioStatus("No radio reply from the "
+                    + "gateway — session ended. Check "
+                    + "frequency/gateway, then tap Connect "
+                    + "again (no login needed).");
+            bbsRadioAppend("⚠ timeout — reconnect to "
+                    + "the public room");
+            refreshBbsRadioUi();
+            return;
+        }
+        if (!bbsPublicSession.active()
+                && bbsRadioSession.pendingTimedOut(
+                        System.currentTimeMillis())) {
             String op = bbsRadioSession.pendingOperation();
             resetBbsRadio("");
             bbsRadioTimedOut = true;
@@ -5536,8 +5780,13 @@ public class MainActivity extends Activity {
     private void bbsLogout(EditText passInput,
                            CheckBox rememberBox) {
         stopBbsHeartbeat();
-        resetBbsRadio("Logged out — BBS via radio "
-                + "disconnected");
+        // Internet logout ends only the legacy grant
+        // route; a public offgrid room session has no
+        // login and keeps running.
+        if (!bbsPublicSession.active()) {
+            resetBbsRadio("Logged out — BBS via radio "
+                    + "disconnected");
+        }
         BbsClient client = bbsClient;
         bbsClient = null;
         bbsPrompt = "";
@@ -6085,7 +6334,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.25 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.26 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -6502,7 +6751,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.25\n"
+                + "App: v0.2.26\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
