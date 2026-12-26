@@ -57,17 +57,25 @@ noise, CFO, noise-only rejection, frame roundtrip/CRC, fragmentation +
 ACK between two in-memory sessions, broadcast vs directed semantics.
 Acoustic and on-air behaviour still needs hardware testing.
 
-## 4. BBS + encryption (v0.2.24)
+## 4. BBS + encryption (v0.2.24, BBS-via-BT v0.2.25)
 
 - `BbsClient.java` (pure Java) — JungleBBS internet client:
   website login, CSRF, terminal API, Signal Reporter, and the
   one-use grants + receipt verification for the radio client.
   `BbsSecretStore.java` keeps a remembered password encrypted
   under an Android Keystore key.
-- `BbsRadio.java` (pure Java) — BBS via JL1 radio (JL5 audio
-  mode): visitor transport over JL1 types 0xB/0xC/0xD, directed,
-  fragmented, window-1 stop-and-wait ARQ with dedupe; public
-  room only, ENC blocks connecting. See docs/BBS-CLIENT.md.
+- `BbsRadio.java` (pure Java) — BBS via JL1 radio: visitor
+  transport over JL1 types 0xB/0xC/0xD, directed, fragmented,
+  window-1 stop-and-wait ARQ with dedupe; public room only,
+  ENC blocks connecting. Since v0.2.25 the BBS tab is Monkey
+  Talkie (Bluetooth) mode only and frames travel via sub-op 5
+  / EVENT kind 9. `BbsLink.java` holds the role/transport
+  abstraction (client today, gateway reserved) and the shared
+  terminal state vocabulary. See docs/BBS-CLIENT.md.
+- `Jl1Ext.java` / `RpRepeat.java` (pure Java, v0.2.25) —
+  relay ext-trailer headers (flags 0x20/0x40, TLVs) with
+  relay-copy dedup, and legacy `RP -- ORIGIN: text` parsing;
+  both mark the existing bubble ↻ instead of duplicating it.
 - `Jl1Crypto.java` (pure Java) — JL1 payload encryption:
   ChaCha20-Poly1305, PBKDF2-HMAC-SHA256 (8192 rounds) passphrase
   key, readable callsign/grid prefix. In Monkey Talkie mode the

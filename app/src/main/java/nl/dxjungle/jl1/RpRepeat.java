@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package nl.dxjungle.jl1;
+
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Legacy text repeat ("RP") parsing + dedup matching
+ * (v0.2.25). By DX Jungle — dxjungle.nl (Dev-Monkey).
+ *
+ * <p>Before the ext-trailer relay headers (Jl1Ext) existed,
+ * repeaters re-sent a heard message as plain chat text:
+ *
+ * <pre>
+ *   RP -- PD1XYZ: QRV VOICE JO22NC
+ *   RP: PD1XYZ: QRV VOICE
+ *   RP PD1XYZ: QRV VOICE
+ *   [RP] PD1XYZ &gt; 19XX01: hello
+ *   RPT de PD1XYZ: hello
+ * </pre>
+ *
+ * The frame sender is the repeater, the identity after RP is
+ * the origin, and the rest is the original text. Showing that
+ * as a fresh bubble from the repeater duplicates the original
+ * (or the operator's own sent message) and rings the unread
+ * bell for old news. Instead the app matches it against the
+ * existing bubble on origin + normalised text and marks that
+ * bubble with ↻ + who repeated it and how often. Only when
+ * the original was never heard does the repeat become a
+ * bubble of its own — attributed to the origin, marked ↻.
+ *
+ * <p>Parsing is deliberately strict so ordinary chat that
+ * merely starts with the letters RP is never mangled: the RP
+ * marker must stand alone, the origin must be callsign-shaped
+ * (letters + a digit, e.g. PD1XYZ or 19XX01, optionally
+ * identity@name), and a colon (or " -- " / " - ") must
+ * separate origin from text. Nested repeats
+ * ("RP -- 19XX01: RP -- PD1XYZ: text") unwrap to the innermost
+ * origin, counting the layers.
+ *
+ * <p>Pure Java 8, no Android imports, unit-tested.
+ */
+public final class RpRepeat {
+
+    /**
+     * RP marker + origin + separator. Groups: 1 origin,
+     * 2 optional directed destination, 3 inner text.
+     * The marker alternatives cover the shapes repeaters in
+     * the field actually send; the separator after the origin
+     * is required (colon, or dash form without destination).
+     */
+    private static final Pattern RP = Pattern.compile(
+            "^(?:\\[\\s*)?(?:RP|RPT)(?:\\s*\\])?"
+                    + "(?:\\s*--|\\s*-|\\s*:)?\\s+"
+                    + "(?:de\\s+|from\\s+)?"
+                    + "([A-Za-z0-9/]{2,16}(?:@[A-Za-z0-9_.-]{1,20})?)"
+                    + "(?:\\s+[A-Ra-r]{2}[0-9]{2}(?:[A-Xa-x]{2})?)?"
+                    + "(?:\\s*>\\s*([A-Za-z0-9/]{2,16}"
+                    + "(?:@[A-Za-z0-9_.-]{1,20})?))?"
+                    + "\\s*(?::|--)\\s*(.+)$",
+            Pattern.DOTALL);
+
+    /** Same, colon directly after RP with no space: "RP:PD1XYZ: x". */
+    private static final Pattern RP_TIGHT = Pattern.compile(
+            "^RP:\\s*"
+                    + "([A-Za-z0-9/]{2,16}(?:@[A-Za-z0-9_.-]{1,20})?)"
+                    + "\\s*:\\s*(.+)$",
+            Pattern.DOTALL);
+
+    private RpRepeat() {
+    }
+
+    /** One parsed legacy repeat. */
+    public static final class Parsed {
+        /** Original sender identity (upper case). */
+        public String origin = "";
+        /** Directed destination inside the repeat, or "". */
+        public String dst = "";
+        /** Original message text (RP wrapper stripped). */
+        public String text = "";
+        /** Repeater identity (the frame sender), or "". */
+        public String via = "";
+        /** RP layers unwrapped (1 = single repeat). */
+        public int layers = 1;
+
+        /** Bubble sub-line for this repeat. */
+        public String label() {
+            return "↻" + (via.isEmpty() ? "" : " via " + via);
+        }
+    }
+
+    /**
+     * Parse {@code text} as a legacy RP repeat sent by
+     * {@code sender} (the repeater), or null when it is not
+     * one. The origin must be callsign-shaped and differ from
+     * a plain word; a repeat of one's own text by oneself
+     * still parses (via == origin) so the caller can mark the
+     * own bubble instead of duplicating it.
+     */
+    public static Parsed parse(String text, String sender) {
+        if (text == null) return null;
+        String body = text.trim();
+        // The acoustic CQ path prefixes "CQ: "; a repeated CQ
+        // keeps that shape in the inner text, handled below by
+        // normalisation, but an outer "CQ: RP -- ..." wrapper
+        // is stripped here so the RP marker is found.
+        if (body.regionMatches(true, 0, "CQ:", 0, 3)) {
+            String rest = body.substring(3).trim();
+            if (looksLikeRp(rest)) body = rest;
+        }
+        Parsed parsed = parseOnce(body, sender);
+        if (parsed == null) return null;
+        // Unwrap nested repeats to the innermost origin.
+        int layers = 1;
+        Parsed inner = parseOnce(parsed.text, parsed.origin);
+        while (inner != null && layers < 4) {
+            layers++;
+            parsed.origin = inner.origin;
+            if (parsed.dst.isEmpty()) parsed.dst = inner.dst;
+            parsed.text = inner.text;
+            inner = parseOnce(parsed.text, parsed.origin);
+        }
+        parsed.layers = layers;
+        return parsed;
+    }
+
+    private static boolean looksLikeRp(String text) {
+        String t = text.trim().toUpperCase(Locale.US);
+        return t.startsWith("RP ") || t.startsWith("RP:")
+                || t.startsWith("RP-") || t.startsWith("[RP]")
+                || t.startsWith("RPT ");
+    }
+
+    private static Parsed parseOnce(String body, String sender) {
+        Matcher m = RP.matcher(body);
+        String origin;
+        String dst = "";
+        String inner;
+        if (m.matches()) {
+            origin = m.group(1);
+            dst = m.group(2) == null ? "" : m.group(2);
+            inner = m.group(3);
+        } else {
+            Matcher tight = RP_TIGHT.matcher(body);
+            if (!tight.matches()) return null;
+            origin = tight.group(1);
+            inner = tight.group(2);
+        }
+        if (!isCallsignLike(origin) || inner == null
+                || inner.trim().isEmpty()) {
+            return null;
+        }
+        String normalizedOrigin =
+                Jl1Protocol.normalizeIdentity(origin);
+        if (normalizedOrigin.isEmpty()
+                || Jl1Protocol.isBroadcastIdentity(
+                        normalizedOrigin)) {
+            return null;
+        }
+        Parsed parsed = new Parsed();
+        parsed.origin = normalizedOrigin;
+        parsed.dst = dst.isEmpty() ? ""
+                : Jl1Protocol.normalizeIdentity(dst);
+        parsed.text = inner.trim();
+        parsed.via = sender == null ? ""
+                : Jl1Protocol.normalizeIdentity(sender);
+        return parsed;
+    }
+
+    /** Letters + a digit (PD1XYZ, 19XX01); plain words fail. */
+    static boolean isCallsignLike(String identity) {
+        String call = ChatRouting.callsignOf(identity);
+        if (call.length() < 3 || call.length() > 16) return false;
+        boolean letter = false;
+        boolean digit = false;
+        for (int i = 0; i < call.length(); i++) {
+            char c = call.charAt(i);
+            if (c >= 'A' && c <= 'Z') letter = true;
+            else if (c >= '0' && c <= '9') digit = true;
+            else if (c != '/') return false;
+        }
+        return letter && digit;
+    }
+
+    /**
+     * Normalised text for origin+text matching: system info
+     * (callsign/grid/GPS, CQ wrapper) stripped the same way
+     * bubbles are cleaned, case folded, whitespace collapsed,
+     * edge punctuation dropped. Emoji and accents survive.
+     */
+    public static String normalize(String text, String origin) {
+        String clean = MessageDisplay.cleanText(
+                text == null ? "" : text, origin, false);
+        String s = clean.trim().toLowerCase(Locale.ROOT)
+                .replaceAll("\\s+", " ");
+        // "CQ: ..." acoustic wrapper vs plain "CQ ..." inner.
+        if (s.startsWith("cq: ")) s = "cq " + s.substring(4);
+        int start = 0;
+        int end = s.length();
+        while (start < end
+                && ".,;:!?-–— ".indexOf(s.charAt(start)) >= 0) {
+            start++;
+        }
+        while (end > start
+                && ".,;:!?-–— ".indexOf(s.charAt(end - 1)) >= 0) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    /** Dedup key: origin + normalised text. */
+    public static String dedupKey(String origin, String text) {
+        return ChatRouting.callsignOf(origin) + "|"
+                + normalize(text, origin);
+    }
+
+    /**
+     * True when a bubble (sender {@code bubbleFrom}, wire
+     * {@code bubbleText}, typed {@code bubbleRawText} or null)
+     * is the original of this repeat: same origin station and
+     * same normalised text. The raw typed text matters for
+     * own messages, whose bubble carries callsign/grid the
+     * repeater may not have repeated verbatim.
+     */
+    public static boolean matches(Parsed parsed,
+                                  String bubbleFrom,
+                                  String bubbleText,
+                                  String bubbleRawText) {
+        if (parsed == null) return false;
+        if (!ChatRouting.sameStation(parsed.origin, bubbleFrom)) {
+            return false;
+        }
+        String wanted = normalize(parsed.text, parsed.origin);
+        if (wanted.isEmpty()) return false;
+        if (wanted.equals(normalize(bubbleText, parsed.origin))) {
+            return true;
+        }
+        return bubbleRawText != null && !bubbleRawText.isEmpty()
+                && wanted.equals(normalize(bubbleRawText,
+                        parsed.origin));
+    }
+}

@@ -146,6 +146,12 @@ public class MainActivity extends Activity {
          *  History keeps the decrypted text / placeholder plus
          *  the 🔒 status, never the key. */
         boolean encrypted;
+        /** Relay/RP repeats heard for this bubble (v0.2.25):
+         *  ↻ count, who repeated it, hop/path detail. The
+         *  repeat itself never becomes a second bubble. */
+        int relayCount;
+        String relayVia = "";
+        String relayDetail = "";
     }
 
     /** Result of addIncoming: the bubble + whether it was a repeat. */
@@ -300,6 +306,11 @@ public class MainActivity extends Activity {
     private String bbsRadioStatusText =
             "Not connected via radio";
     private boolean bbsRadioBusy; // grant/verify HTTP
+    /** Last radio operation timed out (state line, v0.2.25). */
+    private boolean bbsRadioTimedOut;
+    /** Quick-command chips, enabled by session state. */
+    private final java.util.Map<String, Button>
+            bbsRadioQuickButtons = new java.util.HashMap<>();
     private TextView bbsRadioStatusView;
     private TextView bbsRadioTerminalView;
     private ScrollView bbsRadioTerminalScroll;
@@ -545,7 +556,7 @@ public class MainActivity extends Activity {
                                          String text, int msgId, Double snr) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast, text,
-                            snr, null, false, msgId, false, false, "");
+                            snr, null, false, msgId, false, false, "", null);
                     if (!in.duplicate) playRxSound();
                 });
             }
@@ -566,27 +577,36 @@ public class MainActivity extends Activity {
                     if (!in.duplicate) playRxSound();
                 });
             }
-            @Override public void onChatEx(String from, String dst,
+            @Override public void onChatRelay(String from, String dst,
                     boolean broadcast, String text, int msgId,
                     Double snr, boolean encrypted, boolean decrypted,
-                    String prefix) {
+                    String prefix, Jl1Ext.Trailer relay) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast,
                             text, snr, null, false, msgId,
-                            encrypted, decrypted, prefix);
+                            encrypted, decrypted, prefix, relay);
                     if (!in.duplicate) playRxSound();
                 });
             }
-            @Override public void onCqEx(String from, String text,
+            @Override public void onCqRelay(String from, String text,
                     Double snr, boolean encrypted, boolean decrypted,
-                    String prefix) {
+                    String prefix, Jl1Ext.Trailer relay) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, BROADCAST, true,
                             decrypted ? "CQ: " + text : text, snr,
                             null, false, -1, encrypted, decrypted,
-                            prefix);
+                            prefix, relay);
                     if (!in.duplicate) playRxSound();
                 });
+            }
+            @Override public void onRepeat(String from, String dst,
+                    int kind, int msgId, Jl1Ext.Trailer relay,
+                    Double snr) {
+                // Relay copy of a shown (or own sent) message:
+                // ↻ on the existing bubble, no new bubble, no
+                // unread, no sound.
+                ui.post(() -> noteRelayRepeat(from, dst, msgId,
+                        relay));
             }
             @Override public void onHello(String from, String grid, String info) {
                 ui.post(() -> {
@@ -1642,6 +1662,7 @@ public class MainActivity extends Activity {
                 BtForegroundService.updateStatus(
                         MainActivity.this, btStatusText);
                 if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
+                if (currentTab == TAB_BBS) showTab(TAB_BBS);
             });
         }
         @Override public void onAuthNeeded() {
@@ -1773,7 +1794,7 @@ public class MainActivity extends Activity {
                 ? "🔒 " + jl1.text : jl1.text;
         Incoming in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
                 btText, null, null, false, -1,
-                btEncrypted, btDecrypted, "");
+                btEncrypted, btDecrypted, "", null);
         if (record.isLongHead()) {
             if (in.duplicate) {
                 if (btDupLongHeads.size() > 64) btDupLongHeads.clear();
@@ -1907,6 +1928,9 @@ public class MainActivity extends Activity {
         m.at = r.at;
         m.msgId = r.msgId;
         m.repeatCount = r.repeatCount;
+        m.relayCount = r.relayCount;
+        m.relayVia = r.relayVia;
+        m.relayDetail = r.relayDetail;
         m.snr = r.hasSnr ? r.snr : null;
         if (m.mine
                 && r.ackState != MessageHistory.AckState.NONE) {
@@ -1941,6 +1965,9 @@ public class MainActivity extends Activity {
         r.at = m.at;
         r.msgId = m.msgId;
         r.repeatCount = Math.max(1, m.repeatCount);
+        r.relayCount = Math.max(0, m.relayCount);
+        r.relayVia = m.relayVia == null ? "" : m.relayVia;
+        r.relayDetail = m.relayDetail == null ? "" : m.relayDetail;
         r.hasSnr = m.snr != null;
         r.snr = m.snr == null ? 0 : m.snr;
         if (m.ackEntry == null) {
@@ -2286,10 +2313,105 @@ public class MainActivity extends Activity {
         showTab(0);
     }
 
+
+    // ------------------------------------------------- relay / RP ↻
+    // A repeated message (ext-trailer relay copy, or legacy
+    // "RP -- ORIGIN: text") never becomes a second bubble and
+    // never rings unread/sound again: the existing bubble —
+    // own sent or received original — gains ↻ + count + who
+    // repeated it, with hop/path detail behind the tap.
+
+    /** Mark one bubble as repeated once more (v0.2.25). */
+    private void noteRepeatOnBubble(Msg m, String via,
+                                    String detail) {
+        if (m == null) return;
+        m.relayCount++;
+        if (via != null && !via.trim().isEmpty()) {
+            String id = via.trim().toUpperCase(Locale.US);
+            boolean known = false;
+            for (String part : m.relayVia.split(",")) {
+                if (part.trim().equals(id)) known = true;
+            }
+            if (!known) {
+                m.relayVia = m.relayVia.isEmpty()
+                        ? id : m.relayVia + ", " + id;
+            }
+        }
+        if (detail != null && !detail.trim().isEmpty()) {
+            m.relayDetail = detail.trim();
+        }
+        syncMessage(m);
+    }
+
+    /** "↻ ×2 via 19XX01" bubble sub-line, or "" when none. */
+    private static String relayLabel(Msg m) {
+        if (m == null || m.relayCount <= 0) return "";
+        StringBuilder sb = new StringBuilder("↻");
+        if (m.relayCount > 1) sb.append(" ×").append(m.relayCount);
+        if (m.relayVia != null && !m.relayVia.isEmpty()) {
+            sb.append(" via ").append(m.relayVia);
+        }
+        return sb.toString();
+    }
+
+    /**
+     * The bubble a legacy RP repeat belongs to: newest match
+     * on origin + normalised text, own sent messages included
+     * (their raw typed text counts too). Null when the
+     * original was never heard here.
+     */
+    private Msg findRepeatOriginal(RpRepeat.Parsed rp) {
+        for (int i = allMessages.size() - 1; i >= 0; i--) {
+            Msg m = allMessages.get(i);
+            if (RpRepeat.matches(rp, m.from, m.text, m.rawText)) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Ext-trailer relay copy heard (Jl1Protocol onRepeat):
+     * find the shown/own bubble by origin + destination +
+     * message id and mark it ↻. No match (original missed,
+     * history pruned) is a status note only — the relay copy
+     * itself still arrives as a normal message through
+     * onChatRelay when it is the first copy.
+     */
+    private void noteRelayRepeat(String from, String dst,
+                                 int msgId,
+                                 Jl1Ext.Trailer relay) {
+        Msg found = null;
+        for (int i = allMessages.size() - 1; i >= 0; i--) {
+            Msg m = allMessages.get(i);
+            if (m.msgId == msgId && msgId > 0
+                    && ChatRouting.sameStation(m.from, from)
+                    && (dst == null || BROADCAST.equals(dst)
+                            || BROADCAST.equals(m.dst)
+                            || ChatRouting.sameStation(m.dst,
+                                    dst))) {
+                found = m;
+                break;
+            }
+        }
+        if (found == null) {
+            btConsole("↻ relay copy of " + from + " msg "
+                    + msgId + " heard (original not in chats)");
+            return;
+        }
+        noteRepeatOnBubble(found,
+                relay == null ? "" : relay.lastRelay,
+                relay == null ? "" : relay.detail());
+        setStatus("↻ " + from + " repeated"
+                + (relay != null && !relay.lastRelay.isEmpty()
+                        ? " via " + relay.lastRelay : ""));
+        if (currentTab == 0) refreshChat();
+    }
+
     private Incoming addIncoming(String from, String dst, boolean broadcast,
                                  String text, Double snr) {
         return addIncoming(from, dst, broadcast, text, snr, null,
-                false, -1, false, false, "");
+                false, -1, false, false, "", null);
     }
 
     /**
@@ -2310,8 +2432,54 @@ public class MainActivity extends Activity {
                                  String text, Double snr,
                                  String statusOverride, boolean ack,
                                  int msgId, boolean encrypted,
-                                 boolean decrypted, String prefix) {
+                                 boolean decrypted, String prefix,
+                                 Jl1Ext.Trailer relay) {
         long now = System.currentTimeMillis();
+        // Legacy RP repeat (v0.2.25): "RP -- ORIGIN: text" from
+        // a repeater. Match the original bubble (own sent or
+        // received) on origin + normalised text and mark it ↻
+        // instead of a duplicate bubble/unread/sound. Only a
+        // repeat whose original was never heard becomes a
+        // bubble, attributed to the origin and marked ↻.
+        RpRepeat.Parsed rp = ack ? null
+                : RpRepeat.parse(text, from);
+        if (rp != null) {
+            Msg original = findRepeatOriginal(rp);
+            if (original != null) {
+                noteRepeatOnBubble(original, rp.via,
+                        "Repeated by " + rp.via
+                                + " (legacy RP, origin "
+                                + rp.origin + ")");
+                noteStation(rp.via, snr, "");
+                Incoming in = new Incoming();
+                in.msg = original;
+                in.duplicate = true;
+                if (currentTab == 0) refreshChat();
+                return in;
+            }
+            // Original missed: show the repeat as the origin's
+            // message (directed dst inside the RP wins), ↻ via
+            // the repeater. Dedupe below then keys on the
+            // origin + inner text, so further repeats collapse.
+            from = rp.origin;
+            if (!rp.dst.isEmpty()) {
+                dst = rp.dst;
+                broadcast = Jl1Protocol.isBroadcastIdentity(dst);
+            }
+            text = rp.text;
+            msgId = -1;
+            Incoming in = addIncoming(from, dst, broadcast, text,
+                    snr, statusOverride, ack, msgId, encrypted,
+                    decrypted, prefix, relay);
+            if (!in.duplicate && in.msg != null) {
+                noteRepeatOnBubble(in.msg, rp.via,
+                        "Repeated by " + rp.via
+                                + " (legacy RP, origin "
+                                + rp.origin
+                                + "; original not heard here)");
+            }
+            return in;
+        }
         MessageDedupe.Result deduped =
                 dedupe.note(from, dst, text, ack, msgId, now);
         String dedupeKey = MessageDedupe.key(from, dst, text, ack, msgId);
@@ -2322,7 +2490,14 @@ public class MainActivity extends Activity {
                 existing.repeatCount = deduped.count;
                 existing.at = now;
                 if (snr != null) existing.snr = snr;
-                syncMessage(existing);
+                if (relay != null && relay.relayed()) {
+                    // Relay copy collapsed by text dedupe (CQ /
+                    // Bluetooth log): ↻ on the same bubble.
+                    noteRepeatOnBubble(existing, relay.lastRelay,
+                            relay.detail());
+                } else {
+                    syncMessage(existing);
+                }
                 in.msg = existing;
                 in.duplicate = true;
                 // Still heard: keep the station fresh, but no new
@@ -2347,6 +2522,13 @@ public class MainActivity extends Activity {
         m.dst = dst; m.text = text;
         m.at = now; m.snr = snr; m.mine = false; m.ack = ack;
         m.encrypted = encrypted;
+        if (relay != null && relay.relayed()) {
+            // First copy heard arrived via a relay: show ↻ +
+            // hop/relay detail on this bubble from the start.
+            m.relayCount = 1;
+            m.relayVia = relay.lastRelay;
+            m.relayDetail = relay.detail();
+        }
         m.status = (statusOverride != null ? statusOverride
                 : route.status + (route.forMe
                         ? connectionMode == 0
@@ -2673,6 +2855,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         root.addView(tabs);
+        applyBbsTabVisibility();
         audio.setScopeListener(new AudioEngine.ScopeListener() {
             @Override public void onRxSamples(float[] samples) {
                 if (scope != null && connectionMode == 0)
@@ -2778,7 +2961,29 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * BBS tab exists only in Monkey Talkie (Bluetooth) mode
+     * (v0.2.25): BBS via radio goes through the radio, and
+     * the internet login/grants flow lives inside that same
+     * tab. In Audio mode the tab is hidden entirely; sitting
+     * on it while switching to Audio lands back on Chats.
+     */
+    private void applyBbsTabVisibility() {
+        if (tabButtons != null
+                && tabButtons.length > TAB_BBS) {
+            tabButtons[TAB_BBS].setVisibility(
+                    connectionMode == 1
+                            ? View.VISIBLE : View.GONE);
+        }
+        if (connectionMode != 1 && currentTab == TAB_BBS) {
+            showTab(TAB_CHATS);
+        }
+    }
+
     private void showTab(int tab) {
+        if (tab == TAB_BBS && connectionMode != 1) {
+            tab = TAB_CHATS; // BBS is Bluetooth-mode only
+        }
         currentTab = tab;
         if (tab == 0) markChatRead(currentChat);
         for (int i = 0; i < tabButtons.length; i++) {
@@ -3101,6 +3306,14 @@ public class MainActivity extends Activity {
                 if (m.mine) lock.setGravity(Gravity.END);
                 bubble.addView(lock);
             }
+            // Repeated via relay/RP (v0.2.25): ↻ + count + via
+            // on the one bubble; hop/path detail behind the tap.
+            String relay = relayLabel(m);
+            if (!relay.isEmpty()) {
+                TextView relayView = text(relay, 11, GREEN2);
+                if (m.mine) relayView.setGravity(Gravity.END);
+                bubble.addView(relayView);
+            }
             // ACK state on the sent bubble itself (v0.2.15):
             // pending …, green check, or the failure reason.
             // Same in the directed chat and All messages; an
@@ -3249,6 +3462,18 @@ public class MainActivity extends Activity {
         if (m.repeatCount > 1) {
             sb.append("Heard ").append(m.repeatCount)
                     .append("x (retransmitted)\n");
+        }
+        if (m.relayCount > 0) {
+            sb.append("↻ Repeated ").append(m.relayCount)
+                    .append("x");
+            if (m.relayVia != null && !m.relayVia.isEmpty()) {
+                sb.append(" via ").append(m.relayVia);
+            }
+            sb.append('\n');
+            if (m.relayDetail != null
+                    && !m.relayDetail.isEmpty()) {
+                sb.append(m.relayDetail).append('\n');
+            }
         }
         if (m.text != null && !m.text.equals(display.text)) {
             sb.append("\n\nOn air: ").append(m.text);
@@ -4174,28 +4399,31 @@ public class MainActivity extends Activity {
      */
     private void buildRadioBbsSection(LinearLayout page) {
         page.addView(sectionTitle(
-                "📻 BBS via JL1 radio (gateway)"));
+                "📻 BBS via Monkey Talkie (gateway)"));
         page.addView(text("Visit the public JungleBBS room "
                 + "over JL1 radio through a gateway station "
                 + "(a member's JungleLink Studio + radio at "
                 + "the home station, gateway switched on). "
-                + "Tune to the same frequency as the gateway "
-                + "(usually 434.750 FM). Messages travel over "
-                + "the radio and are public — anyone listening "
-                + "can read them; no private mail. Log in "
-                + "below (internet section) first: each radio "
-                + "command gets a one-use grant from your DX "
-                + "Jungle account, no password goes on air.",
+                + "Your Monkey Talkie is the radio: it keys "
+                + "itself on its JL1 frequency (usually "
+                + "434.750 FM, same as the gateway). Messages "
+                + "travel over the radio and are public — "
+                + "anyone listening can read them; no private "
+                + "mail. Log in below (internet section) "
+                + "first: each radio command gets a one-use "
+                + "grant from your DX Jungle account, no "
+                + "password goes on air. ENC must be off.",
                 13, MUTED));
         bbsRadioIdentityView = text("", 14, GREEN2);
         page.addView(bbsRadioIdentityView);
         refreshBbsRadioIdentity();
         if (connectionMode == 1 && bt.isReady()
                 && !ferrite.hasJl1Bbs()) {
-            page.addView(text("⚠ BBS via radio needs a "
-                    + "Monkey Talkie firmware update (JL1 "
-                    + "BBS frames), or use Audio mode "
-                    + "(Settings → Connection).", 14, AMBER));
+            page.addView(text("⚠ This Monkey Talkie firmware "
+                    + "is too old for BBS via radio: update "
+                    + "it to a JL1 Chat Edition with JL1 BBS "
+                    + "frames (caps bit 16), then reconnect. "
+                    + "Nothing is sent meanwhile.", 14, AMBER));
         }
         page.addView(text("Gateway radio ID / DX Jungle ID "
                 + "(e.g. login@19XX01)", 13, MUTED));
@@ -4209,7 +4437,7 @@ public class MainActivity extends Activity {
         bbsRadioConnectButton = actionButton(
                 bbsRadioSession.connected
                         ? "Disconnect (BYE)"
-                        : "Connect via radio");
+                        : "Connect via Monkey Talkie");
         bbsRadioConnectButton.setOnClickListener(v -> {
             if (bbsRadioSession.connected) {
                 bbsRadioRequest("close", "");
@@ -4239,9 +4467,11 @@ public class MainActivity extends Activity {
         quickRow.setOrientation(LinearLayout.HORIZONTAL);
         String[] quick = {"LIST", "HELP", "POST", "MORE",
                 "BYE"};
+        bbsRadioQuickButtons.clear();
         for (String cmd : quick) {
             Button b = chip(cmd, false);
             b.setOnClickListener(v -> bbsRadioCommand(cmd));
+            bbsRadioQuickButtons.put(cmd, b);
             quickRow.addView(b);
         }
         page.addView(quickRow);
@@ -4263,7 +4493,7 @@ public class MainActivity extends Activity {
                                 + "frequency, ENC off.\n"
                                 + "3. Enter the gateway ID "
                                 + "(login@19XX01) and tap "
-                                + "Connect via radio."
+                                + "Connect via Monkey Talkie."
                         : bbsRadioTerminal.toString(),
                 13, TEXT);
         bbsRadioTerminalView.setTypeface(Typeface.MONOSPACE);
@@ -4309,6 +4539,7 @@ public class MainActivity extends Activity {
                 v -> bbsRadioCommandFromInput());
         cmdRow.addView(send);
         page.addView(cmdRow);
+        refreshBbsRadioUi();
     }
 
     /** Own TX identity for BBS via radio ("" = unknown). */
@@ -4329,6 +4560,20 @@ public class MainActivity extends Activity {
         String mode = connectionMode == 1
                 ? "Monkey Talkie (Bluetooth)"
                 : "Audio (phone mic/speaker)";
+        String enc = "";
+        if (connectionMode == 1) {
+            enc = radioStatus != null && radioStatus.encKnown
+                    ? (radioStatus.encOn
+                            ? "\n⚠ ENC is ON in the radio — "
+                                    + "BBS needs ENC off "
+                                    + "(public room)"
+                            : " · ENC off ✓")
+                    : " · ENC state unknown (radio refuses "
+                            + "BBS while ENC is on)";
+        } else if (encEnabled) {
+            enc = "\n⚠ ENC is ON — BBS via radio needs "
+                    + "ENC off (public room)";
+        }
         bbsRadioIdentityView.setText("Your TX identity: "
                 + (identity.isEmpty()
                         ? (connectionMode == 1
@@ -4337,12 +4582,7 @@ public class MainActivity extends Activity {
                                 : "not set — Settings → "
                                         + "Callsign")
                         : identity)
-                + " · " + mode
-                + (connectionMode == 0 && encEnabled
-                        ? "\n⚠ ENC is ON — BBS via radio "
-                                + "needs ENC off (public "
-                                + "room)"
-                        : ""));
+                + " · " + mode + enc);
     }
 
     /**
@@ -4350,6 +4590,11 @@ public class MainActivity extends Activity {
      * can. Every refusal is shown where the user tapped.
      */
     private String bbsRadioBlockReason() {
+        if (connectionMode != 1) {
+            return "BBS works in Monkey Talkie (Bluetooth) "
+                    + "mode only: Settings → Connection → "
+                    + "Monkey Talkie, then open the BBS tab.";
+        }
         if (connectionMode == 0 && encEnabled) {
             return "⚠ ENC is ON. BBS via radio is the public "
                     + "room and needs ENC off: Settings → "
@@ -4358,14 +4603,15 @@ public class MainActivity extends Activity {
         if (connectionMode == 1) {
             if (!bt.isReady()) {
                 return "Monkey Talkie not connected — "
-                        + "connect it (Settings) or switch to "
-                        + "Audio mode.";
+                        + "connect it in Settings first, then "
+                        + "come back to the BBS tab.";
             }
             if (!ferrite.hasJl1Bbs()) {
-                return "BBS via radio needs a Monkey Talkie "
-                        + "firmware update (JL1 BBS frames), "
-                        + "or use Audio mode (Settings → "
-                        + "Connection).";
+                return "This Monkey Talkie firmware is too "
+                        + "old for BBS via radio: update it "
+                        + "to a JL1 Chat Edition with JL1 BBS "
+                        + "frames (caps bit 16), then "
+                        + "reconnect. Nothing was sent.";
             }
             if (radioStatus != null && radioStatus.encKnown
                     && radioStatus.encOn) {
@@ -4392,10 +4638,34 @@ public class MainActivity extends Activity {
         return "";
     }
 
+    /** "● Connected · gateway 19XX01 · session …" state line. */
+    private String bbsRadioStateLine() {
+        BbsLink.State state =
+                bbsRadioSession.state(bbsRadioTimedOut);
+        StringBuilder sb = new StringBuilder(state.label());
+        if (!bbsRadioSession.gateway.isEmpty()
+                && (bbsRadioSession.connected
+                        || bbsRadioSession.pending())) {
+            sb.append(" · gateway ")
+                    .append(bbsRadioSession.gateway);
+        }
+        if (bbsRadioSession.connected
+                && !bbsRadioSession.link.isEmpty()) {
+            sb.append(" · session ")
+                    .append(bbsRadioSession.link.length() > 8
+                            ? bbsRadioSession.link.substring(0, 8)
+                                    + "…"
+                            : bbsRadioSession.link);
+        }
+        if (bbsRadioSession.more) sb.append(" · MORE ready");
+        return sb.toString();
+    }
+
     private void setBbsRadioStatus(String status) {
         bbsRadioStatusText = status;
         if (bbsRadioStatusView != null) {
-            bbsRadioStatusView.setText(status);
+            bbsRadioStatusView.setText(bbsRadioStateLine()
+                    + "\n" + status);
         }
     }
 
@@ -4424,16 +4694,48 @@ public class MainActivity extends Activity {
     }
 
     private void refreshBbsRadioUi() {
+        boolean pending = bbsRadioSession.pending()
+                || bbsRadioBusy;
         if (bbsRadioConnectButton != null) {
             bbsRadioConnectButton.setText(
                     bbsRadioSession.connected
                             ? "Disconnect (BYE)"
-                            : "Connect via radio");
+                            : pending
+                                    ? "Connecting…"
+                                    : "Connect via Monkey Talkie");
+            bbsRadioConnectButton.setEnabled(!pending
+                    || bbsRadioSession.connected);
+        }
+        // Quick commands follow the session: LIST/HELP/POST/
+        // BYE need a live link, MORE only when the gateway
+        // said there is a next part, nothing while waiting.
+        for (java.util.Map.Entry<String, Button> e
+                : bbsRadioQuickButtons.entrySet()) {
+            boolean enabled = bbsRadioSession.connected
+                    && !pending
+                    && (!"MORE".equals(e.getKey())
+                            || bbsRadioSession.more);
+            e.getValue().setEnabled(enabled);
+            e.getValue().setAlpha(enabled ? 1f : 0.45f);
+        }
+        if (bbsRadioCommandInput != null) {
+            bbsRadioCommandInput.setEnabled(
+                    bbsRadioSession.connected && !pending);
+            bbsRadioCommandInput.setHint(
+                    bbsRadioSession.connected
+                            ? "BBS command, e.g. LIST"
+                            : "Connect via Monkey Talkie first");
         }
         if (bbsRadioPromptView != null) {
-            bbsRadioPromptView.setText(bbsRadioSession.prompt
-                    + (bbsRadioSession.more
-                            ? "  (MORE = next part)" : ""));
+            bbsRadioPromptView.setText(bbsRadioSession.connected
+                    ? bbsRadioSession.prompt
+                            + (bbsRadioSession.more
+                                    ? "  (MORE = next part)" : "")
+                    : "");
+        }
+        if (bbsRadioStatusView != null) {
+            bbsRadioStatusView.setText(bbsRadioStateLine()
+                    + "\n" + bbsRadioStatusText);
         }
         refreshBbsRadioIdentity();
     }
@@ -4673,7 +4975,7 @@ public class MainActivity extends Activity {
                         bbsRadioAppend(sb.toString());
                         setBbsRadioStatus(gateways.size()
                                 + " active gateway(s) — tap "
-                                + "Connect via radio");
+                                + "Connect via Monkey Talkie");
                     }
                 });
             } catch (BbsClient.BbsException e) {
@@ -4730,8 +5032,8 @@ public class MainActivity extends Activity {
         } else {
             if (!bbsRadioSession.connected) {
                 setBbsRadioStatus("Not connected via radio "
-                        + "— tap Connect via radio first");
-                toast("Connect via radio first");
+                        + "— tap Connect via Monkey Talkie first");
+                toast("Connect via Monkey Talkie first");
                 return;
             }
             if ("more".equals(operation)
@@ -4754,12 +5056,15 @@ public class MainActivity extends Activity {
         } catch (java.io.UnsupportedEncodingException e) {
             return;
         }
-        if (connectionMode == 0) startRx();
+        // BBS tab is Monkey Talkie mode only (block reason
+        // above); the radio keys itself, no audio RX to start.
         final String identity = bbsRadioIdentity();
         final String link = "connect".equals(operation)
                 ? "" : bbsRadioSession.link;
         bbsRadioBusy = true;
+        bbsRadioTimedOut = false;
         setBbsRadioStatus("Fetching one-use grant…");
+        refreshBbsRadioUi();
         BbsClient client = bbsClient;
         new Thread(() -> {
             try {
@@ -4778,6 +5083,7 @@ public class MainActivity extends Activity {
                     bbsRadioBusy = false;
                     setBbsRadioStatus(e.getMessage());
                     bbsRadioAppend("⚠ " + e.getMessage());
+                    refreshBbsRadioUi();
                     if (e.kind
                             == BbsClient.Kind.SESSION_EXPIRED) {
                         bbsHandleError(e);
@@ -4815,6 +5121,7 @@ public class MainActivity extends Activity {
             setBbsRadioStatus("Could not send via radio: "
                     + e.getMessage());
             bbsRadioAppend("⚠ " + e.getMessage());
+            refreshBbsRadioUi();
             return;
         }
         setBbsRadioStatus("Waiting for radio reply from "
@@ -4862,6 +5169,7 @@ public class MainActivity extends Activity {
                         return;
                     }
                     bbsRadioSession.applyVerified(response);
+                    bbsRadioTimedOut = false;
                     bbsRadioAppend(response.text);
                     setBbsRadioStatus(response.error
                             ? response.text
@@ -4911,6 +5219,7 @@ public class MainActivity extends Activity {
                 System.currentTimeMillis())) {
             String op = bbsRadioSession.pendingOperation();
             resetBbsRadio("");
+            bbsRadioTimedOut = true;
             setBbsRadioStatus("No verified radio reply — "
                     + "result uncertain. Check the BBS "
                     + "(LIST) before posting again, then "
@@ -5343,6 +5652,7 @@ public class MainActivity extends Activity {
                     resetBbsRadio("Connection mode changed — "
                             + "BBS via radio disconnected");
                     applyScopeVisibility();
+                    applyBbsTabVisibility();
                     if (index == 1) {
                         rxIntended = false;
                         audio.stopRx();
@@ -5613,7 +5923,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.24 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.25 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -6030,7 +6340,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.24\n"
+                + "App: v0.2.25\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

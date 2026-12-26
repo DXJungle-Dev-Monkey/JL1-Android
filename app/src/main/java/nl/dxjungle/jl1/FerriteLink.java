@@ -100,8 +100,8 @@ public final class FerriteLink {
     /**
      * HELLO caps bit: JL1 BBS-via-radio frames (sub-op 5 +
      * EVENT kind 9, v0.2.24). Absent on older firmware: the
-     * app then says BBS via radio needs a firmware update
-     * or Audio mode, and never sends sub-op 5.
+     * app then says the firmware is too old for BBS via
+     * radio, and never sends sub-op 5.
      */
     public static final int CAP_JL1_BBS = 16;
 

@@ -718,15 +718,17 @@ public class FerriteClient {
                             int flags, byte[] payload,
                             CommandCallback callback) {
         synchronized (lock) {
-            if (hello != null && hello.hasJl1()
-                    && !hello.hasJl1Bbs()) {
+            if (hello != null && !hello.hasJl1Bbs()) {
+                // Caps bit 16 absent: old firmware must never
+                // see sub-op 5, whatever else it supports.
                 if (callback != null) {
                     callback.onDone(
                             FerriteLink.STATUS_REFUSED,
-                            "BBS via radio needs a Monkey "
-                                    + "Talkie firmware update "
-                                    + "(JL1 BBS), or use Audio "
-                                    + "mode");
+                            "This Monkey Talkie firmware "
+                                    + "is too old for BBS via "
+                                    + "radio: update it to a "
+                                    + "JL1 Chat Edition with JL1 "
+                                    + "BBS frames (caps bit 16)");
                 }
                 return;
             }

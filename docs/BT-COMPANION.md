@@ -340,6 +340,20 @@ so the MCU watchdog stays fed. ⚠ A key set with an older
 build/firmware (50000 rounds) no longer matches: re-set the
 same passphrase on **both** sides.
 
+Wire format (shared spec, also for Codex/Studio): flag
+`0x10`, payload `[prefix_len u8][readable callsign/grid
+prefix][nonce 12][ciphertext][tag 16]`, ChaCha20-Poly1305
+IETF (RFC 8439), fresh random 12-byte nonce per message
+(ARQ retries reuse the identical payload bytes), AAD =
+`"JL1ENC1" || src || 0x00 || dst || 0x00 || msg_id u16 BE ||
+kind u8` (kind = frame type, CHAT 4 / CQ 5; src/dst are the
+exact header identities, `*` for broadcast). A relay
+ext-trailer (below) sits after ciphertext+tag, is stripped
+before decryption and is not part of the AAD. Shared test
+vector: `tests/Jl1Test.java` `encryptionTests()` (passphrase
+`jungle-test-key`, 8192 rounds) — change app and firmware
+together or not at all.
+
 Settings → Encryption shows the radio ENC state from the
 STATUS answer extension (`[enc_on u8][has_key u8]
 [deriving u8][progress u8 %]` appended last, after the
@@ -368,14 +382,17 @@ traffic may not be allowed on amateur/PMR/CB bands in many
 countries; checking local rules is the operator's
 responsibility (full EN+NL warning in the app and README).
 
-## BBS via radio frames (v0.2.24, JL5 audio mode)
+## BBS via radio frames (v0.2.25, Monkey Talkie mode)
 
 JL1 BBS-via-radio (public JungleBBS room through a gateway
 station, docs/BBS-CLIENT.md) needs arbitrary JL1 frame types
 (0xB request / 0xC response / 0xD transport ACK) through the
-radio, which sub-ops 0–4 cannot express. The app side is ready
-and defines the extension; firmware without it is never sent
-these bytes:
+radio, which sub-ops 0–4 cannot express. Since v0.2.25 the
+**BBS tab exists only in Monkey Talkie (Bluetooth) mode** —
+hidden in Audio mode, switching to Audio while on it returns
+to Chats — and BBS via radio runs over this Bluetooth route
+(the internet login/grants section lives in the same tab).
+Firmware without the extension is never sent these bytes:
 
 - HELLO caps bit **16** (`CAP_JL1_BBS`) advertises support.
 - Binary JL1 **sub-op 5**: `[5][kind u8 0xB/0xD][dst_len][dst]
@@ -393,9 +410,55 @@ these bytes:
   directed 0xC fragments with 0xD (bitmap, as chat), so the app
   never ACKs over Bluetooth. BBS frames must not become chat
   bubbles or event-log chat; a short log line is fine.
-- Without caps bit 16 the app shows "BBS via radio needs a
-  Monkey Talkie firmware update (JL1 BBS), or use Audio mode"
-  and sends nothing.
+- Without caps bit 16 the app shows "This Monkey Talkie
+  firmware is too old for BBS via radio: update it to a JL1
+  Chat Edition with JL1 BBS frames (caps bit 16)" and sends
+  nothing. ENC on in the radio likewise refuses with a clear
+  message before anything is sent (public room).
+- The terminal shows one shared state vocabulary
+  (○ Disconnected / ◐ Connecting / ● Connected / ◐ Waiting /
+  ⚠ Timeout) with gateway + session; MORE is only enabled
+  when the gateway said a next part exists, BYE disconnects.
+
+## Relay ext-trailer + RP repeats (v0.2.25)
+
+Multihop repeating lives in headers now, not only in text.
+Flags: `0x20` RELAYED, `0x40` EXT_TRAILER, `0x80` reserved.
+The trailer sits at the END of the payload:
+`[core][ext_body][ext_len u8][0x4A 'J'][0x58 'X']`, where
+`ext_len` is the total trailer length including the length
+byte and magic. `ext_body = [version=1][hop_count]
+[hop_limit][TLVs]`, TLV = `[type][len][value]`: 1 ORIGIN,
+2 LAST_RELAY, 3 PATH (length-prefixed identities, max 4),
+4 ORIGIN_MSG u16 BE, 5 GATEWAY, 6 SESSION_BINDING (opaque),
+7 RX_SNR i8, 8 FREQ_HZ u32 BE, 9 TIMESTAMP u32 BE, 10 ROLE
+bits (0 repeater, 1 gateway, 2 BBS, 3 internet-bridge).
+Unknown TLVs are skipped on parse and preserved verbatim on
+forward. The parser validates flag + magic + length +
+version; an invalid trailer means the whole payload is
+ordinary core — never a crash, never a silent strip. With
+ENC the trailer sits after ciphertext+tag, is stripped
+before decryption and is not in the AAD. A repeater keeps
+src/dst/kind/session/msg_id/frag and the core byte-identical
+and only appends/updates the trailer, so relay copies dedupe
+on src+dst+kind+msg_id+frag+hash(core): no second bubble, no
+extra unread/sound, the existing (or own sent) bubble gains
+↻ + count + via, with hop/path behind the tap. BBS frames
+keep their header + raw trailer untouched through the app
+transport. Implementation: `Jl1Ext.java`, unit-tested
+(roundtrip/invalid/ENC-strip/dedup).
+
+Legacy text repeats still work: `RP -- PD1XYZ: text` (also
+`RP:`, `[RP]`, `RPT de` variants, fictional calls) from a
+repeater matches the original bubble on origin + normalised
+text and marks it ↻ instead of duplicating it; a repeat
+whose original was never heard shows once, attributed to
+the origin, marked ↻ (`RpRepeat.java`).
+
+Honest limit: over Bluetooth the event log carries rendered
+text, so ext-trailer hop detail for chat is only as rich as
+what the firmware renders (RP text included); the raw-frame
+path (audio decoder, BBS EVENT kind 9) carries full headers.
 
 ## Honest limits
 

@@ -4,11 +4,15 @@
 
 ## English
 
-JL1 Chat v0.2.24 splits the **BBS tab**
-into two clearly separate clients:
+Since v0.2.25 the **BBS tab exists only in Monkey Talkie
+(Bluetooth) mode** — hidden in Audio mode (switching to
+Audio while on it returns to Chats) — because BBS via radio
+goes through the Monkey Talkie. Inside the tab are two
+clearly separate clients:
 
-1. **📻 BBS via JL1 radio (gateway, JL5 audio mode)** — visit the public JungleBBS
-   room over JL1 radio through a gateway station (below).
+1. **📻 BBS via Monkey Talkie (gateway)** — visit the public JungleBBS
+   room over JL1 radio through a gateway station (below),
+   frames over Bluetooth sub-op 5 / EVENT kind 9.
 2. **🌐 BBS via internet** — the full JungleBBS internet client
    (v0.2.23): log in with the same DX Jungle account as the website
    and drive the BBS terminal from your phone — bulletins, mail,
@@ -102,11 +106,41 @@ and the app verifies the exact received bytes against the server
 receipt over HTTPS before showing them. A timeout means the result
 is uncertain: check the BBS (`LIST`) before posting again.
 
-Audio mode works with any radio next to the phone (manual PTT
-prompts per frame, or VOX). Monkey Talkie (Bluetooth) mode needs
-firmware with JL1 BBS frames (binary sub-op 5 + EVENT kind 9);
-older firmware gets a clear "needs a firmware update, or use Audio
-mode" message and nothing is sent.
+Monkey Talkie (Bluetooth) mode needs firmware with JL1 BBS
+frames (binary sub-op 5 + EVENT kind 9, HELLO caps bit 16,
+SUBSCRIBE mask 128); older firmware gets a clear "firmware
+too old for BBS via radio" message and nothing is sent. ENC
+on in the radio likewise refuses before sending (public
+room). The terminal is a real client view: state line
+(○ Disconnected / ◐ Connecting / ● Connected / ◐ Waiting /
+⚠ Timeout) with gateway + session, command input with
+LIST/HELP/POST/MORE/BYE quick buttons enabled by state
+(MORE only when a next part exists), output scrollback, and
+plain-language refusals.
+
+### Architecture: client today, gateway-ready headers
+
+The app is a BBS **client**; a future Android BBS **gateway**
+(home station offering its radio) is designed for, not built
+yet. The split (`BbsLink.java` + `BbsRadio.Transport`):
+
+- **Frame transport** moves whole JL1 frames with the full
+  header preserved — src, dst, kind, session, msg_id, frag
+  index/count, flags and the raw ext-trailer — never
+  re-derived from chat text. Bluetooth sub-op 5 / EVENT
+  kind 9 is today's endpoint; a gateway endpoint (radio
+  frames in, BBS server out and back) plugs in there.
+- **Role** (CLIENT vs GATEWAY) rides on the transport, so
+  fragmentation/ARQ carries no client-only assumptions about
+  who ACKs or who originates 0xB vs 0xC.
+- **Ext-trailer TLVs** (Jl1Ext, docs/BT-COMPANION.md) carry
+  the future-proofing on air: GATEWAY (5), SESSION_BINDING
+  (6, opaque), ROLE (10: repeater/gateway/BBS/internet-
+  bridge), plus ORIGIN/LAST_RELAY/PATH for multihop. Unknown
+  TLVs are preserved verbatim when forwarding, and the BBS
+  transport keeps header + raw trailer untouched (fragment
+  payloads are core bytes; the trailer is stripped only for
+  reassembly and kept on the header).
 
 Built against the gateway spec in dxjungle PR #1
 (`docs/junglelink-bbs-public.md`). JL5 is the audio-mode name
@@ -116,11 +150,16 @@ later versions (see "Feedback for Codex" at the end).
 
 ## Nederlands
 
-JL1 Chat v0.2.24 splitst het
-**BBS-tabblad** in twee duidelijk gescheiden clients:
+Sinds v0.2.25 bestaat het **BBS-tabblad alleen in Monkey
+Talkie-modus (Bluetooth)** — verborgen in Audio-modus
+(overschakelen naar Audio terwijl je erop zit brengt je
+terug naar Chats) — omdat BBS via radio door de Monkey
+Talkie gaat. In het tabblad zitten twee duidelijk
+gescheiden clients:
 
-1. **📻 BBS via JL1 radio (gateway, JL5 audio-modus)** — bezoek de publieke
-   JungleBBS-room via JL1-radio door een gatewaystation (hieronder).
+1. **📻 BBS via Monkey Talkie (gateway)** — bezoek de publieke
+   JungleBBS-room via JL1-radio door een gatewaystation
+   (hieronder), frames via Bluetooth sub-op 5 / EVENT kind 9.
 2. **🌐 BBS via internet** — de volledige JungleBBS-internetclient
    (v0.2.23): log in met hetzelfde DX Jungle-account als op de
    website en bedien de BBS-terminal vanaf je telefoon — bulletins,
@@ -221,17 +260,44 @@ serverreceipt via HTTPS vóór ze worden getoond. Een timeout
 betekent dat de uitkomst onzeker is: controleer de BBS (`LIST`)
 voordat je opnieuw plaatst.
 
-Audio-modus werkt met elke radio naast de telefoon (handmatige
-PTT-prompts per frame, of VOX). Monkey Talkie-modus (Bluetooth)
-heeft firmware met JL1-BBS-frames nodig (binaire sub-op 5 + EVENT
-kind 9); oudere firmware krijgt een duidelijke melding "firmware
-update nodig, of gebruik Audio-modus" en er wordt niets verzonden.
+Monkey Talkie-modus (Bluetooth) heeft firmware met
+JL1-BBS-frames nodig (binaire sub-op 5 + EVENT kind 9, HELLO
+caps bit 16, SUBSCRIBE-mask 128); oudere firmware krijgt een
+duidelijke melding "firmware te oud voor BBS via radio" en er
+wordt niets verzonden. ENC aan in de porto weigert eveneens
+vóór het zenden (publieke room). De terminal is een echte
+client: statusregel (○ Disconnected / ◐ Connecting /
+● Connected / ◐ Waiting / ⚠ Timeout) met gateway + sessie,
+commando-invoer met LIST/HELP/POST/MORE/BYE-snelknoppen die
+meebewegen met de sessiestatus (MORE alleen als er een
+volgend deel is), output-scrollback en begrijpelijke
+weigeringen. Architectuur (client nu, gateway-later met
+headers/ext-trailer TLV's GATEWAY/SESSION_BINDING/ROLE):
+zie het Engelse deel hierboven en `BbsLink.java`.
 
 Gebouwd tegen de gateway-spec in dxjungle PR #1
 (`docs/junglelink-bbs-public.md`). JL5 is de naam van de
 audio-modus voor deze BBS-via-radio-link; BBS wordt in latere
 versies verder uitgebreid (zie "Feedback for Codex" hieronder).
 
+
+## Feedback for Codex (Android client, v0.2.25 testbuild)
+
+- **BBS via Bluetooth is the route now**: BBS tab only in
+  Monkey Talkie mode, sub-op 5 TX / EVENT kind 9 RX, caps
+  bit 16, radio ACKs directed 0xC with 0xD, ENC on refuses.
+  Firmware implements the same spec in parallel; first
+  hardware round is the real proof. The audio-mode BBS
+  transport code stays dormant in the app (not exposed).
+- **Relay ext-trailer** (flags 0x20/0x40, TLVs incl.
+  GATEWAY/SESSION_BINDING/ROLE) is implemented app-side and
+  documented in docs/BT-COMPANION.md for the site repeater
+  to adopt: repeater preserves src/dst/kind/session/msg_id/
+  frag/core, appends/updates trailer only. `ext_len` is the
+  total trailer length including length byte + magic.
+- **ENC spec** is written out in docs/BT-COMPANION.md
+  (flag 0x10, ChaCha20-Poly1305, PBKDF2 salt/8192, AAD,
+  nonce, test-vector reference) for Studio/Codex parity.
 
 ## Feedback for Codex (Android client, v0.2.24)
 

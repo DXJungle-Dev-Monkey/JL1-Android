@@ -30,6 +30,9 @@
 //     app/src/main/java/nl/dxjungle/jl1/QuickTemplates.java \
 //     app/src/main/java/nl/dxjungle/jl1/BbsClient.java \
 //     app/src/main/java/nl/dxjungle/jl1/BbsRadio.java \
+//     app/src/main/java/nl/dxjungle/jl1/Jl1Ext.java \
+//     app/src/main/java/nl/dxjungle/jl1/RpRepeat.java \
+//     app/src/main/java/nl/dxjungle/jl1/BbsLink.java \
 //     tests/Jl1Test.java
 //   java -cp /tmp/jl1test Jl1Test [pcm-fixture-dir]
 //
@@ -66,6 +69,9 @@ import nl.dxjungle.jl1.MessageHistory;
 import nl.dxjungle.jl1.QuickTemplates;
 import nl.dxjungle.jl1.BbsClient;
 import nl.dxjungle.jl1.BbsRadio;
+import nl.dxjungle.jl1.Jl1Ext;
+import nl.dxjungle.jl1.RpRepeat;
+import nl.dxjungle.jl1.BbsLink;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
 import java.nio.charset.Charset;
@@ -6435,6 +6441,399 @@ public class Jl1Test {
         check("bbs radio BT refuses response kind TX", badKind);
     }
 
+    // Relay ext-trailer (v0.2.25): roundtrip, invalid =
+    // ordinary core, ENC strip before decrypt, relay dedup.
+    private static void relayExtTests() {
+        Jl1Ext.Trailer t = new Jl1Ext.Trailer();
+        t.hopCount = 2;
+        t.hopLimit = 4;
+        t.origin = "PD1XYZ";
+        t.lastRelay = "19XX01";
+        t.path.add("19XX02");
+        t.path.add("19XX01");
+        t.originMsg = 0x1234;
+        t.gateway = "19XX01";
+        t.sessionBinding = new byte[]{1, 2, 3};
+        t.rxSnrDb = Integer.valueOf(-7);
+        t.freqHz = 434750000L;
+        t.timestamp = 1766700000L;
+        t.role = Jl1Ext.ROLE_REPEATER | Jl1Ext.ROLE_GATEWAY;
+        byte[] core = "PD1XYZ QRV VOICE JO22NC".getBytes(UTF8);
+        byte[] payload = Jl1Ext.append(core, t);
+        int flags = Jl1Protocol.FLAG_RELAYED
+                | Jl1Protocol.FLAG_EXT_TRAILER;
+        Jl1Ext.Trailer back = Jl1Ext.parse(payload, flags);
+        check("ext trailer roundtrip",
+                back != null && back.hopCount == 2
+                        && back.hopLimit == 4
+                        && back.origin.equals("PD1XYZ")
+                        && back.lastRelay.equals("19XX01")
+                        && back.path.size() == 2
+                        && back.originMsg == 0x1234
+                        && back.gateway.equals("19XX01")
+                        && Arrays.equals(back.sessionBinding,
+                                new byte[]{1, 2, 3})
+                        && back.rxSnrDb.intValue() == -7
+                        && back.freqHz == 434750000L
+                        && back.timestamp == 1766700000L
+                        && back.role == (Jl1Ext.ROLE_REPEATER
+                                | Jl1Ext.ROLE_GATEWAY));
+        check("ext trailer core strip",
+                Arrays.equals(Jl1Ext.core(payload, flags), core));
+        check("ext trailer label/detail",
+                back.label().contains("↻")
+                        && back.label().contains("19XX01")
+                        && back.detail().contains("Path:"));
+        // ext_len includes len byte + magic.
+        int extLen = payload[payload.length - 3] & 0xff;
+        check("ext_len is total trailer length",
+                extLen == payload.length - core.length
+                        && payload[payload.length - 2] == 0x4a
+                        && payload[payload.length - 1] == 0x58);
+        // No flag = no trailer, payload untouched.
+        check("ext trailer needs flag",
+                Jl1Ext.parse(payload, 0) == null
+                        && Arrays.equals(
+                                Jl1Ext.core(payload, 0), payload));
+        // Bad magic / bad version / bad length = ordinary core.
+        byte[] badMagic = payload.clone();
+        badMagic[badMagic.length - 1] = 0x59;
+        check("ext bad magic is core",
+                Jl1Ext.parse(badMagic, flags) == null
+                        && Arrays.equals(Jl1Ext.core(badMagic,
+                                flags), badMagic));
+        byte[] badVersion = payload.clone();
+        badVersion[core.length] = 2;
+        check("ext bad version is core",
+                Jl1Ext.parse(badVersion, flags) == null);
+        byte[] badLen = payload.clone();
+        badLen[badLen.length - 3] = (byte) 250;
+        check("ext bad length is core",
+                Jl1Ext.parse(badLen, flags) == null);
+        byte[] truncated = Arrays.copyOf(payload,
+                payload.length - 5);
+        check("ext truncated never crashes",
+                Jl1Ext.parse(truncated, flags) == null
+                        && Jl1Ext.parse(null, flags) == null
+                        && Jl1Ext.parse(new byte[0], flags)
+                                == null);
+        // Unknown TLV skipped + preserved on re-encode.
+        Jl1Ext.Trailer withUnknown = back.copy();
+        withUnknown.unknownTlvs.add(new byte[]{99, 2, 7, 8});
+        byte[] reEncoded = Jl1Ext.append(core, withUnknown);
+        Jl1Ext.Trailer reparsed = Jl1Ext.parse(reEncoded, flags);
+        check("ext unknown TLV preserved",
+                reparsed != null
+                        && reparsed.unknownTlvs.size() == 1
+                        && reparsed.unknownTlvs.get(0)[0] == 99);
+        // withHop: count+1, last relay, path cap 4.
+        Jl1Ext.Trailer hopped = back.withHop("19XX03");
+        check("ext withHop",
+                hopped.hopCount == 3
+                        && hopped.lastRelay.equals("19XX03")
+                        && hopped.path.get(hopped.path.size() - 1)
+                                .equals("19XX03"));
+        // Dedup key: direct vs relay copy same, other core not.
+        Jl1Protocol.Frame direct = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "19XX01", core);
+        direct.msgId = 42;
+        Jl1Protocol.Frame relayed = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "19XX01",
+                payload);
+        relayed.msgId = 42;
+        relayed.flags = flags;
+        Jl1Protocol.Frame other = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "19XX01",
+                "PD1XYZ QSL".getBytes(UTF8));
+        other.msgId = 42;
+        check("ext dedup key direct == relay",
+                Jl1Ext.dedupKey(direct)
+                        .equals(Jl1Ext.dedupKey(relayed)));
+        check("ext dedup key other core differs",
+                !Jl1Ext.dedupKey(direct)
+                        .equals(Jl1Ext.dedupKey(other)));
+
+        // Session: relay copy after direct = onRepeat once,
+        // no second onChat; own relayed echo = onRepeat.
+        final List<String> chats = new ArrayList<String>();
+        final List<String> repeats = new ArrayList<String>();
+        Jl1Protocol.Session session = new Jl1Protocol.Session(
+                "19XX01", (frame, type, dst, msgId) -> { },
+                new Jl1Protocol.Session.Events() {
+                    @Override public void onChat(String from,
+                            String dst, boolean broadcast,
+                            String text, int msgId, Double snr) {
+                        chats.add(text);
+                    }
+                    @Override public void onAck(String from,
+                            int msgId, int bitmap, Double snr) { }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok, boolean confirmed,
+                            boolean broadcast) { }
+                    @Override public void onHeard(String id,
+                            Double snr, String grid) { }
+                    @Override public void onCq(String from,
+                            String text, Double snr) { }
+                    @Override public void onHello(String from,
+                            String grid, String info) { }
+                    @Override public void onRepeat(String from,
+                            String dst, int kind, int msgId,
+                            Jl1Ext.Trailer relay, Double snr) {
+                        repeats.add(from + "|" + msgId + "|"
+                                + (relay == null ? ""
+                                        : relay.lastRelay));
+                    }
+                });
+        Jl1Protocol.Frame first = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "PD1XYZ", "19XX01", core);
+        first.msgId = 42;
+        first.flags = Jl1Protocol.FLAG_ACK_REQUESTED;
+        session.receive(Jl1Protocol.encodeFrame(first), null);
+        session.receive(Jl1Protocol.encodeFrame(relayed), null);
+        session.receive(Jl1Protocol.encodeFrame(relayed), null);
+        check("relay copy deduped to one bubble + one repeat",
+                chats.size() == 1 && repeats.size() == 1,
+                chats + " " + repeats);
+        // First copy via relay: text is core, relay info kept.
+        final List<Jl1Ext.Trailer> firstRelay =
+                new ArrayList<Jl1Ext.Trailer>();
+        Jl1Protocol.Session session2 = new Jl1Protocol.Session(
+                "19XX01", (frame, type, dst, msgId) -> { },
+                new Jl1Protocol.Session.Events() {
+                    @Override public void onChat(String from,
+                            String dst, boolean broadcast,
+                            String text, int msgId, Double snr) {
+                        chats.add("plain:" + text);
+                    }
+                    @Override public void onAck(String from,
+                            int msgId, int bitmap, Double snr) { }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok, boolean confirmed,
+                            boolean broadcast) { }
+                    @Override public void onHeard(String id,
+                            Double snr, String grid) { }
+                    @Override public void onCq(String from,
+                            String text, Double snr) { }
+                    @Override public void onHello(String from,
+                            String grid, String info) { }
+                    @Override public void onChatRelay(String from,
+                            String dst, boolean broadcast,
+                            String text, int msgId, Double snr,
+                            boolean encrypted, boolean decrypted,
+                            String prefix, Jl1Ext.Trailer relay) {
+                        chats.add(text);
+                        firstRelay.add(relay);
+                    }
+                });
+        session2.receive(Jl1Protocol.encodeFrame(relayed), null);
+        check("relay first copy shows core + relay info",
+                chats.get(chats.size() - 1)
+                        .equals("PD1XYZ QRV VOICE JO22NC")
+                        && firstRelay.size() == 1
+                        && firstRelay.get(0) != null
+                        && firstRelay.get(0).hopCount == 2);
+        // Own message repeated back by a relay.
+        Jl1Protocol.Frame own = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_CHAT, "19XX01", "*", payload);
+        own.msgId = 7;
+        own.flags = flags | Jl1Protocol.FLAG_BROADCAST;
+        session.receive(Jl1Protocol.encodeFrame(own), null);
+        check("own relayed echo is a repeat, not a bubble",
+                repeats.size() == 2
+                        && repeats.get(1).startsWith("19XX01|7|"));
+
+        // ENC: trailer after ciphertext+tag, stripped before
+        // decrypt, not in AAD — decrypt still succeeds.
+        byte[] key = Jl1Crypto.deriveKey("jungle-test-key");
+        byte[] sealed = Jl1Crypto.encryptPayload(key,
+                "PD1XYZ JO22NC ", "secret words", "PD1XYZ",
+                "19XX01", 99, Jl1Protocol.TYPE_CHAT,
+                new byte[12]);
+        byte[] sealedRelay = Jl1Ext.append(sealed, t);
+        int encFlags = Jl1Protocol.FLAG_ENCRYPTED | flags;
+        Jl1Crypto.Opened opened = Jl1Crypto.decryptPayload(key,
+                Jl1Ext.core(sealedRelay, encFlags), "PD1XYZ",
+                "19XX01", 99, Jl1Protocol.TYPE_CHAT);
+        check("ext ENC strip before decrypt",
+                opened.decrypted
+                        && opened.words.equals("secret words"));
+        Jl1Crypto.Opened unstripped = Jl1Crypto.decryptPayload(
+                key, sealedRelay, "PD1XYZ", "19XX01", 99,
+                Jl1Protocol.TYPE_CHAT);
+        check("ext ENC unstripped fails tag (strip required)",
+                !unstripped.decrypted);
+    }
+
+    // Legacy RP repeats (v0.2.25): parser variants + matching.
+    private static void rpRepeatTests() {
+        RpRepeat.Parsed p = RpRepeat.parse(
+                "RP -- PD1XYZ: QRV VOICE JO22NC", "19XX01");
+        check("rp dash form",
+                p != null && p.origin.equals("PD1XYZ")
+                        && p.via.equals("19XX01")
+                        && p.text.equals("QRV VOICE JO22NC"));
+        check("rp colon form",
+                RpRepeat.parse("RP: PD1XYZ: hello", "19XX01")
+                        != null);
+        check("rp tight colon form",
+                RpRepeat.parse("RP:PD1XYZ: hello", "19XX01")
+                        != null);
+        check("rp bare form",
+                RpRepeat.parse("RP PD1XYZ: hello", "19XX01")
+                        != null);
+        check("rp bracket form",
+                RpRepeat.parse("[RP] PD1XYZ: hello", "19XX01")
+                        != null);
+        check("rp rpt de form",
+                RpRepeat.parse("RPT de PD1XYZ: hello", "19XX01")
+                        != null);
+        RpRepeat.Parsed directed = RpRepeat.parse(
+                "RP -- PD1XYZ > 19XX02: hello", "19XX01");
+        check("rp directed dst kept",
+                directed != null
+                        && directed.dst.equals("19XX02"));
+        RpRepeat.Parsed grid = RpRepeat.parse(
+                "RP -- PD1XYZ JO22NC: hello", "19XX01");
+        check("rp origin grid skipped",
+                grid != null && grid.text.equals("hello"));
+        RpRepeat.Parsed nested = RpRepeat.parse(
+                "RP -- 19XX01: RP -- PD1XYZ: hello", "19XX02");
+        check("rp nested unwraps to origin",
+                nested != null && nested.origin.equals("PD1XYZ")
+                        && nested.layers == 2
+                        && nested.text.equals("hello"));
+        check("rp plain chat is not a repeat",
+                RpRepeat.parse("QRV VOICE", "19XX01") == null
+                        && RpRepeat.parse("RP report: all good",
+                                "19XX01") == null
+                        && RpRepeat.parse("Raspberry pi: nice",
+                                "19XX01") == null
+                        && RpRepeat.parse("RP -- hello there",
+                                "19XX01") == null);
+        // Matching: origin + normalised text, own raw text too.
+        check("rp matches received original",
+                RpRepeat.matches(p, "PD1XYZ",
+                        "PD1XYZ QRV VOICE JO22NC", null));
+        check("rp matches own sent raw text",
+                RpRepeat.matches(
+                        RpRepeat.parse("RP -- PD1XYZ: QRV VOICE",
+                                "19XX01"),
+                        "PD1XYZ", "PD1XYZ QRV VOICE JO22NC",
+                        "QRV VOICE"));
+        check("rp other text does not match",
+                !RpRepeat.matches(p, "PD1XYZ", "PD1XYZ QSL",
+                        null));
+        check("rp other origin does not match",
+                !RpRepeat.matches(p, "19XX02",
+                        "19XX02 QRV VOICE JO22NC", null));
+        check("rp dedup key normalised",
+                RpRepeat.dedupKey("PD1XYZ", "QRV  VOICE JO22NC")
+                        .equals(RpRepeat.dedupKey("pd1xyz",
+                                "qrv voice")));
+    }
+
+    // BBS link abstraction (v0.2.25): states, header/trailer
+    // preservation through the transport, role.
+    private static void bbsLinkTests() {
+        check("bbs state vocabulary",
+                BbsLink.state(false, false, false, false)
+                        == BbsLink.State.DISCONNECTED
+                        && BbsLink.state(false, true, true, false)
+                                == BbsLink.State.CONNECTING
+                        && BbsLink.state(true, false, false, false)
+                                == BbsLink.State.CONNECTED
+                        && BbsLink.state(true, true, false, false)
+                                == BbsLink.State.WAITING
+                        && BbsLink.state(false, false, false, true)
+                                == BbsLink.State.TIMEOUT);
+        // Inbound BBS fragment with ext-trailer: core
+        // reassembles, header + raw trailer preserved.
+        final List<String> delivered = new ArrayList<String>();
+        final List<byte[]> sent = new ArrayList<byte[]>();
+        BbsRadio.Transport transport = new BbsRadio.Transport(
+                "PD1XYZ", BbsRadio.MAX_FRAGMENT_BT,
+                (frame, type, dst, msgId, fragIndex) ->
+                        sent.add(frame),
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        delivered.add(text);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) { }
+                });
+        check("bbs transport role defaults client",
+                transport.role() == BbsLink.Role.CLIENT);
+        transport.setAckInbound(false); // radio ACKs, BT mode
+        Jl1Ext.Trailer t = new Jl1Ext.Trailer();
+        t.hopCount = 1;
+        t.hopLimit = 4;
+        t.origin = "19XX01";
+        t.lastRelay = "19XX02";
+        t.gateway = "19XX01";
+        t.role = Jl1Ext.ROLE_GATEWAY | Jl1Ext.ROLE_BBS;
+        t.sessionBinding = new byte[]{9, 9};
+        String json = "{\"v\":1,\"request\":\""
+                + "0123456789abcdef0123456789abcdef"
+                + "\",\"link\":\"abc\",\"text\":\"hi\","
+                + "\"more\":false,\"prompt\":\"BULLETINS >\","
+                + "\"closed\":false}";
+        Jl1Protocol.Frame frame = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "19XX01", "PD1XYZ",
+                Jl1Ext.append(json.getBytes(UTF8), t));
+        frame.msgId = 55;
+        frame.flags = Jl1Protocol.FLAG_ACK_REQUESTED
+                | Jl1Protocol.FLAG_RELAYED
+                | Jl1Protocol.FLAG_EXT_TRAILER;
+        boolean handled = transport.receive(
+                Jl1Protocol.encodeFrame(frame));
+        check("bbs trailer fragment reassembles core",
+                handled && delivered.size() == 1
+                        && delivered.get(0).equals(json));
+        BbsLink.Header header = transport.lastInboundHeader();
+        check("bbs header + trailer preserved",
+                header != null && header.src.equals("19XX01")
+                        && header.kind == BbsRadio.TYPE_RESPONSE
+                        && header.msgId == 55
+                        && header.ext != null
+                        && header.ext.gateway.equals("19XX01")
+                        && header.ext.role
+                                == (Jl1Ext.ROLE_GATEWAY
+                                        | Jl1Ext.ROLE_BBS)
+                        && header.rawTrailer != null
+                        && Arrays.equals(
+                                BbsLink.payloadWithTrailer(header,
+                                        json.getBytes(UTF8)),
+                                frame.payload));
+        // History relay fields roundtrip + old format loads.
+        MessageHistory history = new MessageHistory();
+        MessageHistory.Record r = new MessageHistory.Record();
+        r.chatKey = "*";
+        r.from = "PD1XYZ";
+        r.dst = "*";
+        r.text = "QRV VOICE";
+        r.at = 1000;
+        r.relayCount = 2;
+        r.relayVia = "19XX01, 19XX02";
+        r.relayDetail = "Last relay: 19XX02";
+        history.add(r);
+        MessageHistory.Loaded loaded =
+                MessageHistory.parse(history.serialize());
+        check("history relay fields roundtrip",
+                loaded.history.size() == 1
+                        && loaded.history.records().get(0)
+                                .relayCount == 2
+                        && loaded.history.records().get(0)
+                                .relayVia.contains("19XX02"));
+        String oldLine = "JL1HIST1\n1\t1000\t*\t0\tPD1XYZ\t*\t"
+                + "QRV\t\t\t\t0\t0\t0\t0\t-1\t1\t0\t\tNONE\t-1\t0\t\n";
+        MessageHistory.Loaded old = MessageHistory.parse(oldLine);
+        check("history old 22-field format still loads",
+                old.history.size() == 1
+                        && old.history.records().get(0)
+                                .relayCount == 0);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -6477,6 +6876,9 @@ public class Jl1Test {
         keySetRecoveryTests();
         bbsTests();
         bbsRadioTests();
+        relayExtTests();
+        rpRepeatTests();
+        bbsLinkTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

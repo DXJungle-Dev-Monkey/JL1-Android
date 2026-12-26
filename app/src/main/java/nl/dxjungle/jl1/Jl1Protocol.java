@@ -91,6 +91,18 @@ public final class Jl1Protocol {
      * callsign/grid prefix stay in the clear.
      */
     public static final int FLAG_ENCRYPTED = 0x10;
+    /**
+     * This copy was relayed by a repeater/gateway (v0.2.25,
+     * see Jl1Ext). The repeater preserves src/dst/kind/
+     * session/msg_id/frag and the core payload; only this
+     * flag and the ext-trailer change, so relay copies
+     * dedupe against the direct copy.
+     */
+    public static final int FLAG_RELAYED = 0x20;
+    /** Payload ends with an ext-trailer (Jl1Ext). */
+    public static final int FLAG_EXT_TRAILER = 0x40;
+    /** Reserved flag bit; ignored on receive, never sent. */
+    public static final int FLAG_RESERVED = 0x80;
 
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
@@ -237,6 +249,30 @@ public final class Jl1Protocol {
 
         public String typeName() {
             return Jl1Protocol.typeName(type);
+        }
+
+        /** Parsed ext-trailer (Jl1Ext), or null when absent/invalid. */
+        public Jl1Ext.Trailer ext() {
+            return Jl1Ext.parse(payload, flags);
+        }
+
+        /**
+         * Core payload: a valid ext-trailer stripped, anything
+         * else unchanged. For ENC the trailer sits after
+         * ciphertext+tag and this strip happens before
+         * decryption; the trailer is never part of the AAD.
+         * {@link #payload} itself stays the full wire payload
+         * so BBS/gateway forwarding keeps the trailer intact.
+         */
+        public byte[] corePayload() {
+            return Jl1Ext.core(payload, flags);
+        }
+
+        /** True when this copy came through a relay. */
+        public boolean relayed() {
+            if ((flags & FLAG_RELAYED) != 0) return true;
+            Jl1Ext.Trailer ext = ext();
+            return ext != null && ext.relayed();
         }
     }
 
@@ -559,6 +595,48 @@ public final class Jl1Protocol {
             }
 
             void onHello(String from, String grid, String info);
+
+            /**
+             * Chat with relay info (v0.2.25): {@code relay} is
+             * the ext-trailer of the (first) copy heard, or
+             * null for a direct copy. Default forwards to
+             * onChatEx so existing hosts keep working.
+             */
+            default void onChatRelay(String from, String dst,
+                                     boolean broadcast,
+                                     String text, int msgId,
+                                     Double snrDb,
+                                     boolean encrypted,
+                                     boolean decrypted,
+                                     String prefix,
+                                     Jl1Ext.Trailer relay) {
+                onChatEx(from, dst, broadcast, text, msgId,
+                        snrDb, encrypted, decrypted, prefix);
+            }
+
+            /** CQ with relay info; see onChatRelay. */
+            default void onCqRelay(String from, String text,
+                                   Double snrDb,
+                                   boolean encrypted,
+                                   boolean decrypted,
+                                   String prefix,
+                                   Jl1Ext.Trailer relay) {
+                onCqEx(from, text, snrDb, encrypted, decrypted,
+                        prefix);
+            }
+
+            /**
+             * A relay copy of a message already shown (or of
+             * our own sent message) was heard: no new bubble,
+             * no unread, no sound — the host marks the existing
+             * bubble ↻ with the relay details. Fired once per
+             * relay copy (per last-relay/hop), not per fragment.
+             */
+            default void onRepeat(String from, String dst,
+                                  int kind, int msgId,
+                                  Jl1Ext.Trailer relay,
+                                  Double snrDb) {
+            }
         }
 
         /** Injectable clock (milliseconds), mainly for tests. */
@@ -591,6 +669,8 @@ public final class Jl1Protocol {
             int fragCount;
             boolean broadcast;
             boolean encrypted;
+            /** Ext-trailer of a relayed copy, when heard. */
+            Jl1Ext.Trailer relay;
             final Map<Integer, byte[]> fragments = new HashMap<Integer, byte[]>();
             long updatedAt;
         }
@@ -616,6 +696,9 @@ public final class Jl1Protocol {
         private final Map<String, Inbound> inbound =
                 new LinkedHashMap<String, Inbound>();
         private final Map<String, Long> completed = new HashMap<String, Long>();
+        /** Relay copies already reported via onRepeat (dedupe). */
+        private final Map<String, Long> repeatNotified =
+                new HashMap<String, Long>();
         private final Map<String, Heard> heard = new LinkedHashMap<String, Heard>();
 
         // Counters, mirroring the JS session stats.
@@ -990,6 +1073,13 @@ public final class Jl1Protocol {
                     completedIt.remove();
                 }
             }
+            Iterator<Map.Entry<String, Long>> repeatIt =
+                    repeatNotified.entrySet().iterator();
+            while (repeatIt.hasNext()) {
+                if (now - repeatIt.next().getValue().longValue() > 600000) {
+                    repeatIt.remove();
+                }
+            }
             if (heard.size() > 200) {
                 List<Map.Entry<String, Heard>> entries =
                         new ArrayList<Map.Entry<String, Heard>>(heard.entrySet());
@@ -1023,7 +1113,8 @@ public final class Jl1Protocol {
             entry.lastAt = now();
             if (frame.type == TYPE_HELLO || frame.type == TYPE_CONNECT
                     || frame.type == TYPE_CONNECT_ACK) {
-                HelloPayload hello = decodeHelloPayload(frame.payload);
+                HelloPayload hello =
+                        decodeHelloPayload(frame.corePayload());
                 if (hello != null && hello.grid.length() > 0) {
                     entry.grid = hello.grid;
                 }
@@ -1042,7 +1133,17 @@ public final class Jl1Protocol {
         public Frame receive(byte[] bytes, Double snrDb) {
             Frame frame = decodeFrame(bytes);
             if (frame == null) return null;
-            if (frame.src.equals(identity)) return frame; // own echo / loopback
+            if (frame.src.equals(identity)) {
+                // Own echo / loopback is ignored — unless a
+                // relay repeated our message back to us: that
+                // is the ↻ on our own bubble, not a new message.
+                if (frame.relayed() && events != null
+                        && (frame.type == TYPE_CHAT
+                                || frame.type == TYPE_CQ)) {
+                    notifyRepeat(frame, snrDb);
+                }
+                return frame;
+            }
             rxFrames++;
             noteHeard(frame, snrDb);
             boolean forMe = isForMe(frame.dst);
@@ -1050,7 +1151,8 @@ public final class Jl1Protocol {
 
             switch (frame.type) {
                 case TYPE_HELLO: {
-                    HelloPayload hello = decodeHelloPayload(frame.payload);
+                    HelloPayload hello =
+                            decodeHelloPayload(frame.corePayload());
                     if (events != null) {
                         events.onHello(frame.src,
                                 hello == null ? "" : hello.grid,
@@ -1060,20 +1162,25 @@ public final class Jl1Protocol {
                 }
                 case TYPE_CQ:
                     if (events != null) {
+                        // Strip a valid ext-trailer before any
+                        // decryption/display; it is not in the
+                        // AAD and never shown as text.
+                        byte[] core = frame.corePayload();
                         if ((frame.flags & FLAG_ENCRYPTED) != 0) {
                             Jl1Crypto.Opened opened =
                                     Jl1Crypto.decryptPayload(
-                                            encryptionKey, frame.payload,
+                                            encryptionKey, core,
                                             frame.src, frame.dst,
                                             frame.msgId, TYPE_CQ);
-                            events.onCqEx(frame.src,
+                            events.onCqRelay(frame.src,
                                     opened.displayText(), snrDb,
                                     true, opened.decrypted,
-                                    opened.prefix);
+                                    opened.prefix, frame.ext());
                         } else {
-                            events.onCq(frame.src,
-                                    new String(frame.payload, UTF8),
-                                    snrDb);
+                            events.onCqRelay(frame.src,
+                                    new String(core, UTF8),
+                                    snrDb, false, false, "",
+                                    frame.ext());
                         }
                     }
                     break;
@@ -1115,7 +1222,7 @@ public final class Jl1Protocol {
         }
 
         private void handleAck(Frame frame) {
-            AckPayload ack = decodeAckPayload(frame.payload);
+            AckPayload ack = decodeAckPayload(frame.corePayload());
             if (ack == null) return;
             if (events != null) {
                 events.onAck(frame.src, ack.msgId, ack.bitmap, ack.snrDb);
@@ -1151,13 +1258,43 @@ public final class Jl1Protocol {
             return dstCall.length() > 0 && dstCall.equals(srcCall);
         }
 
+        /**
+         * Fire onRepeat once per relay copy (same message +
+         * last relay + hop count), however many fragments of
+         * that copy arrive. Direct retransmissions (no relay
+         * flag/trailer) stay silent here; the host's text
+         * dedupe already counts those.
+         */
+        private void notifyRepeat(Frame frame, Double snrDb) {
+            if (events == null || !frame.relayed()) return;
+            Jl1Ext.Trailer ext = frame.ext();
+            String key = frame.src + "|" + frame.dst + "|"
+                    + frame.type + "|" + frame.msgId + "|"
+                    + (ext == null ? "" : ext.lastRelay) + "|"
+                    + (ext == null ? 0 : ext.hopCount) + "|"
+                    + Jl1Ext.coreHash(frame.corePayload());
+            if (repeatNotified.containsKey(key)) return;
+            if (repeatNotified.size() > 512) {
+                repeatNotified.clear();
+            }
+            repeatNotified.put(key, Long.valueOf(now()));
+            events.onRepeat(frame.src, frame.dst, frame.type,
+                    frame.msgId, ext, snrDb);
+        }
+
         private void handleChat(Frame frame, Double snrDb, boolean broadcast,
                                 boolean forMe) {
-            String key = frame.src + "|" + frame.msgId;
+            // Relay copies preserve src/dst/kind/msg_id/frag
+            // and the core, so this key (and the fragment
+            // core hash in notifyRepeat) dedupes direct and
+            // relayed copies against each other.
+            String key = frame.src + "|" + frame.dst + "|"
+                    + frame.type + "|" + frame.msgId;
             if (completed.containsKey(key)) {
                 if (forMe && !broadcast) {
                     sendAck(frame, snrDb, (1 << frame.fragCount) - 1);
                 }
+                notifyRepeat(frame, snrDb);
                 return;
             }
             Inbound part = inbound.get(key);
@@ -1185,7 +1322,25 @@ public final class Jl1Protocol {
                 inbound.put(key, part);
             }
             if (part.fragCount != frame.fragCount) return;
-            part.fragments.put(Integer.valueOf(frame.fragIndex), frame.payload);
+            // Fragments store core only: each fragment frame
+            // may carry its own trailer, stripped here before
+            // reassembly/decryption and kept as relay info.
+            byte[] core = frame.corePayload();
+            byte[] existing = part.fragments.get(
+                    Integer.valueOf(frame.fragIndex));
+            if (existing != null
+                    && java.util.Arrays.equals(existing, core)) {
+                // Same fragment again, this time via a relay:
+                // mark the bubble-to-be, never double-count.
+                notifyRepeat(frame, snrDb);
+            }
+            if (frame.ext() != null
+                    && (part.relay == null
+                            || frame.ext().hopCount
+                                    > part.relay.hopCount)) {
+                part.relay = frame.ext();
+            }
+            part.fragments.put(Integer.valueOf(frame.fragIndex), core);
             part.updatedAt = now();
             int bitmap = 0;
             for (Integer index : part.fragments.keySet()) {
@@ -1222,16 +1377,17 @@ public final class Jl1Protocol {
                                         encryptionKey, bytes,
                                         frame.src, part.dst,
                                         frame.msgId, TYPE_CHAT);
-                        events.onChatEx(frame.src, part.dst,
+                        events.onChatRelay(frame.src, part.dst,
                                 part.broadcast,
                                 opened.displayText(), frame.msgId,
                                 snrDb, true, opened.decrypted,
-                                opened.prefix);
+                                opened.prefix, part.relay);
                     } else {
-                        events.onChat(frame.src, part.dst,
+                        events.onChatRelay(frame.src, part.dst,
                                 part.broadcast,
                                 new String(bytes, UTF8),
-                                frame.msgId, snrDb);
+                                frame.msgId, snrDb, false, false,
+                                "", part.relay);
                     }
                 }
             }

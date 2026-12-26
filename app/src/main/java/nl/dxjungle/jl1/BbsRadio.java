@@ -36,6 +36,15 @@ import java.util.Random;
  * against the server receipt over HTTPS before display.
  * Tokens are never logged or shown.
  *
+ * <p>Role/transport split (v0.2.25, see BbsLink): this
+ * transport is role-aware (CLIENT today, GATEWAY reserved
+ * for a future Android home-station gateway) and preserves
+ * full frame headers including the raw ext-trailer
+ * (Jl1Ext GATEWAY/SESSION_BINDING/ROLE TLVs) instead of
+ * re-deriving anything from text. Fragment payloads are
+ * core bytes; a trailer on an incoming fragment is stripped
+ * for reassembly and kept on the header, untouched.
+ *
  * <p>Pure Java 8, no Android imports: the host transmits
  * the frames {@link Transport} emits, feeds received BBS
  * frames back, calls {@link Transport#tick()} about once a
@@ -262,6 +271,9 @@ public final class BbsRadio {
         }
 
         private final String identity;
+        private BbsLink.Role role = BbsLink.Role.CLIENT;
+        /** Header of the last inbound frame, trailer included. */
+        private BbsLink.Header lastInboundHeader;
         private final Sender sender;
         private final Events events;
         private final int maxFragment;
@@ -317,6 +329,25 @@ public final class BbsRadio {
 
         public String identity() {
             return identity;
+        }
+
+        /** Client today; gateway is the reserved future role. */
+        public BbsLink.Role role() {
+            return role;
+        }
+
+        public void setRole(BbsLink.Role role) {
+            if (role != null) this.role = role;
+        }
+
+        /**
+         * Full header (src/dst/kind/session/msg_id/frag/flags
+         * + raw ext-trailer) of the last inbound BBS frame,
+         * or null. A future gateway forwards from this, never
+         * from rendered text.
+         */
+        public BbsLink.Header lastInboundHeader() {
+            return lastInboundHeader;
         }
 
         /**
@@ -498,6 +529,10 @@ public final class BbsRadio {
             if (frame == null || !isBbsType(frame.type)) {
                 return false;
             }
+            // Preserve the full header + raw ext-trailer
+            // (gateway/session-binding/role TLVs ride along
+            // untouched); fragments below are core bytes.
+            lastInboundHeader = BbsLink.Header.of(frame);
             if (frame.src.equals(identity)) return true; // echo
             if (!frame.dst.equals(identity)) return true;
             if (Jl1Protocol.isBroadcastIdentity(frame.src)) {
@@ -511,7 +546,8 @@ public final class BbsRadio {
                 handleAck(frame);
                 return true;
             }
-            if (frame.payload.length > MAX_FRAGMENT
+            byte[] core = frame.corePayload();
+            if (core.length > MAX_FRAGMENT
                     || frame.fragCount > MAX_FRAGMENTS) {
                 return true;
             }
@@ -547,8 +583,7 @@ public final class BbsRadio {
                 return true;
             }
             part.fragments.put(
-                    Integer.valueOf(frame.fragIndex),
-                    frame.payload);
+                    Integer.valueOf(frame.fragIndex), core);
             part.updatedAt = now();
             int bitmap = 0;
             for (Integer index : part.fragments.keySet()) {
@@ -584,7 +619,8 @@ public final class BbsRadio {
         private void handleAck(Jl1Protocol.Frame frame) {
             if (!busy() || !frame.src.equals(outDst)) return;
             Jl1Protocol.AckPayload ack =
-                    Jl1Protocol.decodeAckPayload(frame.payload);
+                    Jl1Protocol.decodeAckPayload(
+                            frame.corePayload());
             if (ack == null || ack.msgId != outMsgId) return;
             if ((ack.bitmap & (1 << outIndex)) == 0) return;
             if (outIndex >= outFragments.length - 1) {
@@ -692,6 +728,13 @@ public final class BbsRadio {
                 connected = true;
                 link = r.link;
             }
+        }
+
+        /** Shared terminal state vocabulary (BbsLink.State). */
+        public BbsLink.State state(boolean timedOut) {
+            return BbsLink.state(connected, pending(),
+                    "connect".equals(pendingOperation),
+                    timedOut);
         }
 
         /** Forget link + pending (stop, mode/identity change). */

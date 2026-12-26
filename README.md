@@ -72,21 +72,28 @@ SHA-256 of the v0.2.24 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.24)
+## Features (v0.2.25 testbuild; download still v0.2.24)
 
-- **📻 BBS via JL1 radio (JL5 audio mode) + 🌐 BBS via internet
-  (new)** — the BBS tab has two clearly separate clients. Via
-  radio you visit the public JungleBBS room through a gateway
-  station (a member's JungleLink Studio + radio at the home
-  station): `login@19XX01` gateway field (fictional example),
-  Connect via radio, LIST/HELP/POST/MORE/BYE, public only (ENC
-  must be off, no private mail), one-use HTTPS grants from your
-  login — no password ever goes on air — and receipt-verified
-  replies. Via internet is the full JungleBBS client: log in
-  with your DX Jungle account and use the terminal (bulletins,
-  mail, who is on, files, games) plus the Signal Reporter view.
-  BBS will be expanded further in later versions. Details
-  (EN+NL): [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
+- **📻 BBS via Monkey Talkie + 🌐 BBS via internet** — the BBS
+  tab exists only in Monkey Talkie (Bluetooth) mode and has
+  two clearly separate clients. Via radio you visit the
+  public JungleBBS room through a gateway station (a member's
+  JungleLink Studio + radio at the home station):
+  `login@19XX01` gateway field (fictional example), Connect
+  via Monkey Talkie, terminal with state line
+  (disconnected/connecting/connected/waiting/timeout),
+  LIST/HELP/POST/MORE/BYE, public only (ENC must be off, no
+  private mail), one-use HTTPS grants from your login — no
+  password ever goes on air — and receipt-verified replies.
+  Via internet is the full JungleBBS client: log in with your
+  DX Jungle account and use the terminal (bulletins, mail,
+  who is on, files, games) plus the Signal Reporter view.
+  Details (EN+NL): [docs/BBS-CLIENT.md](docs/BBS-CLIENT.md).
+- **↻ Relay/RP repeats (v0.2.25)** — a message repeated by a
+  repeater (multihop ext-trailer headers, or legacy
+  `RP -- PD1XYZ: text`) no longer duplicates in Chats: the
+  existing/own bubble gains ↻ + count + via, hop/path detail
+  behind the tap, no extra unread or sound.
 - **🔒 Encryption (new, hardware-verified)** — Settings →
   Encryption encrypts the words of chat/CQ/Quick Send with a
   passphrase both sides share (default OFF, with a prominent
@@ -384,14 +391,16 @@ account on dxjungle.nl, or your own home server). Your location is only transmit
 choose Grid or Grid+GPS, and then it is part of the message text, visible
 to everyone who hears it — like on the Monkey Talkie.
 
-## JungleBBS client (BBS tab, new in v0.2.24)
+## JungleBBS client (BBS tab, Monkey Talkie mode only)
 
-The **BBS tab** has two separate clients. **📻 BBS via JL1 radio
-(gateway, JL5 audio mode)** visits the public JungleBBS room over JL1 radio through
-a gateway station (a member's updated JungleLink Studio + radio at
-the home station): `login@19XX01` gateway field (fictional example),
-Connect via radio, LIST/HELP/POST/MORE/BYE, public only, ENC must
-be off, one-use HTTPS grants from your login (no password on air),
+The **BBS tab** shows only in Monkey Talkie (Bluetooth) mode
+and has two separate clients. **📻 BBS via Monkey Talkie
+(gateway)** visits the public JungleBBS room over JL1 radio
+through a gateway station (a member's updated JungleLink
+Studio + radio at the home station): `login@19XX01` gateway
+field (fictional example), Connect via Monkey Talkie,
+LIST/HELP/POST/MORE/BYE, public only, ENC must be off,
+one-use HTTPS grants from your login (no password on air),
 receipt-verified replies. **🌐 BBS via internet** is the full
 **JungleBBS** internet client on [dxjungle.nl](https://dxjungle.nl):
 log in with your DX Jungle website account and use the BBS terminal
@@ -549,7 +558,8 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.24 (versionCode 27).
+target SDK 34, version 0.2.25 (versionCode 28, testbuild;
+the published download above is still v0.2.24).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 

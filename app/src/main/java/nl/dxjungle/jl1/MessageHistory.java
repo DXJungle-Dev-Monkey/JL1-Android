@@ -92,6 +92,12 @@ public final class MessageHistory {
         public long ackAt = -1;
         public int ackMaxAttempts;
         public String ackFailReason = "";
+        /** Relay/RP repeats heard for this bubble (v0.2.25). */
+        public int relayCount;
+        /** Who repeated it, comma-separated identities. */
+        public String relayVia = "";
+        /** Relay hop/path detail for the tap view. */
+        public String relayDetail = "";
 
         public Record copy() {
             Record r = new Record();
@@ -117,6 +123,9 @@ public final class MessageHistory {
             r.ackAt = ackAt;
             r.ackMaxAttempts = ackMaxAttempts;
             r.ackFailReason = ackFailReason;
+            r.relayCount = relayCount;
+            r.relayVia = relayVia;
+            r.relayDetail = relayDetail;
             return r;
         }
     }
@@ -313,7 +322,10 @@ public final class MessageHistory {
                     .append(r.ackState.name()).append('\t')
                     .append(r.ackAt).append('\t')
                     .append(r.ackMaxAttempts).append('\t')
-                    .append(escape(r.ackFailReason))
+                    .append(escape(r.ackFailReason)).append('\t')
+                    .append(r.relayCount).append('\t')
+                    .append(escape(r.relayVia)).append('\t')
+                    .append(escape(r.relayDetail))
                     .append('\n');
         }
         return sb.toString();
@@ -375,7 +387,10 @@ public final class MessageHistory {
 
     private static Record parseLine(String line) {
         String[] f = line.split("\t", -1);
-        if (f.length != 22) return null;
+        // 22 fields = pre-v0.2.25; 25 adds relay count/via/
+        // detail. Older files load unchanged, relay fields
+        // default to none.
+        if (f.length != 22 && f.length != 25) return null;
         Record r = new Record();
         r.id = Long.parseLong(f[0].trim());
         r.at = Long.parseLong(f[1].trim());
@@ -415,6 +430,12 @@ public final class MessageHistory {
         r.ackMaxAttempts = Math.max(0, Math.min(99,
                 Integer.parseInt(f[20].trim())));
         r.ackFailReason = field(f[21]);
+        if (f.length == 25) {
+            r.relayCount = Math.max(0, Math.min(999,
+                    Integer.parseInt(f[22].trim())));
+            r.relayVia = field(f[23]);
+            r.relayDetail = field(f[24]);
+        }
         return r;
     }
 

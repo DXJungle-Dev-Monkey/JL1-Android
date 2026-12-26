@@ -3,6 +3,43 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.25 — testbuild, not yet released (2026-12-26)
+
+Hardware-test build: BBS via Monkey Talkie Bluetooth, relay/RP
+↻ dedupe and multihop ext-trailer headers. The download page
+still serves v0.2.24 until this is hardware-verified.
+
+- **BBS tab is Monkey Talkie mode only** — hidden in Audio
+  mode (switching to Audio while on it returns to Chats).
+  The internet login/grants section stays inside the tab.
+  BBS via radio now runs over Bluetooth: sub-op 5 TX frames,
+  EVENT kind 9 RX, caps bit 16 check with a clear
+  "firmware too old" message (nothing sent), ENC-on refusal
+  (public room), 64-byte fragments, window-1 ARQ reusing
+  `BbsRadio.Transport`; the radio ACKs directed 0xC with 0xD.
+- **BBS terminal client UX** — state line
+  (○ Disconnected / ◐ Connecting / ● Connected / ◐ Waiting /
+  ⚠ Timeout) with gateway + session, quick commands enabled
+  by state (MORE only when a next part exists, BYE =
+  disconnect), scrollback, understandable refusals.
+- **Relay/RP ↻ dedupe** — legacy `RP -- ORIGIN: text` (and
+  `RP:`/`[RP]`/`RPT de` variants) matches the original bubble
+  on origin + normalised text: no duplicate bubble, no extra
+  unread/sound; the existing/own bubble gains ↻ + count +
+  via, detail behind the tap. A repeat whose original was
+  missed shows once, attributed to the origin, marked ↻.
+- **Multihop ext-trailer** (`Jl1Ext`) — flags 0x20 RELAYED /
+  0x40 EXT_TRAILER, trailer at payload end
+  `[core][ext_body][ext_len][J][X]`, TLVs ORIGIN/LAST_RELAY/
+  PATH/ORIGIN_MSG/GATEWAY/SESSION_BINDING/RX_SNR/FREQ_HZ/
+  TIMESTAMP/ROLE; unknown TLVs skipped + preserved, invalid
+  trailer = ordinary core, ENC trailer stripped before
+  decrypt (not in AAD), relay copies dedupe on
+  src+dst+kind+msg_id+frag+hash(core) with ↻ hop/path detail.
+  BBS transport preserves headers + raw trailer untouched;
+  `BbsLink` role/transport abstraction (client today, gateway
+  reserved) — see docs/BBS-CLIENT.md + docs/BT-COMPANION.md.
+
 ## v0.2.24 — 2026-12-25
 
 BBS (via JL1 radio + internet), encryption, emoji/UTF-8 and the
