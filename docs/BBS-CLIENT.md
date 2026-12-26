@@ -118,9 +118,9 @@ LIST/HELP/POST/MORE/BYE quick buttons enabled by state
 (MORE only when a next part exists), output scrollback, and
 plain-language refusals.
 
-### Station identity (APRS SSID) and BBS login
+### Station identity (APRS-style SSID) and BBS login
 
-Station identities carry an APRS SSID (v0.2.25, DX Jungle
+Station identities carry an APRS-style SSID (v0.2.25, DX Jungle
 convention): `CALL[-SSID]`, SSID 0..15, **-7 = handheld**,
 SSID 0 = the bare callsign (fictional examples `PD1XYZ-7`,
 `19XX01`). In Monkey Talkie mode the app therefore sends
@@ -306,9 +306,9 @@ audio-modus voor deze BBS-via-radio-link; BBS wordt in latere
 versies verder uitgebreid (zie "Feedback for Codex" hieronder).
 
 
-### Station-identiteit (APRS-SSID) en BBS-login
+### Station-identiteit (SSID in APRS-stijl) en BBS-login
 
-Station-identiteiten dragen een APRS-SSID (v0.2.25):
+Station-identiteiten dragen een SSID in APRS-stijl (v0.2.25):
 `CALL[-SSID]`, SSID 0..15, **-7 = porto/handheld**, SSID 0
 = kale callsign (fictieve voorbeelden `PD1XYZ-7`,
 `19XX01`). In Monkey Talkie-modus stuurt de app BBS-frames
@@ -341,7 +341,7 @@ antwoorden aan een andere SSID niet.
   frag/core, appends/updates trailer only. `ext_len` is the
   total trailer length including length byte + magic.
 - **CALL-7 grant identity (action needed)**: the handheld
-  now reports/sends as `CALL-7` (APRS SSID, -7 default,
+  now reports/sends as `CALL-7` (APRS-style SSID, JL1's own radio setting, -7 default, fully separate from APRS,
   SSID 0 = bare call). The app sends the full identity in
   the grant POST (`identity: "PD1XYZ-7"`, fictional) and in
   every BBS frame header, unstripped by design. Please make

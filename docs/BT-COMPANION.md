@@ -300,9 +300,9 @@ an ACK for an unknown/old message or addressed to another
 station is a console note only, with no unread badge and no
 sound. Bubble tap-details show ACK status and time.
 
-## Station identity: APRS SSID (v0.2.25)
+## Station identity: APRS-style SSID (v0.2.25)
 
-DX Jungle adopts the APRS SSID convention so one operator
+DX Jungle adopts the APRS SSID numbering convention so one operator
 never has duplicate calls: a station identity is
 `CALL[-SSID][@username]`, SSID **0..15**, fictional examples
 `PD1XYZ-7` / `19XX01-7`. The Monkey Talkie handheld is

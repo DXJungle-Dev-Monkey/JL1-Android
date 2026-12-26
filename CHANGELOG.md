@@ -6,12 +6,12 @@ by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 ## v0.2.25 — testbuild, not yet released (2026-12-26)
 
 Hardware-test build: BBS via Monkey Talkie Bluetooth, relay/RP
-↻ dedupe, multihop ext-trailer headers and APRS-SSID station
+↻ dedupe, multihop ext-trailer headers and APRS-style-SSID station
 identity. The download page still serves v0.2.24 until this
 is hardware-verified. (Second testbuild of this version:
 versionCode 29, installs over the versionCode-28 testbuild.)
 
-- **APRS SSID station identity (`CALL-7`)** — identity is
+- **APRS-style SSID station identity (`CALL-7`)** — identity is
   `CALL[-SSID][@user]`, SSID 0..15, -7 handheld, SSID 0 =
   bare call (canonicalised). Radio identity `CALL-7` shown
   in Monkey Talkie mode; home/handheld are separate

@@ -97,7 +97,7 @@ audio scope receiving a CQ.
   is plotted on its **originator** (station list, chat,
   distance, PSK spot), never on the repeater; a repeater
   with its own HELLO beacon is a station in its own right.
-- **Station identity with APRS SSID (v0.2.25)** — `CALL-7`
+- **Station identity with APRS-style SSID (v0.2.25)** — `CALL-7`
   is the handheld, the bare call is SSID 0 (SSID 0–15):
   home and handheld are separate stations/chats, no
   duplicate calls, while messages to the bare call still
