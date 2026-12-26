@@ -3,6 +3,57 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.28 — testbuild, not yet released (2026-12-26)
+
+Field fix: BBS CONNECT never keyed the radio. Log showed
+MTU 23 negotiated and repeated bad-frame (0x80) answers —
+the ~86-byte link frame carrying a 64-byte BBS fragment
+arrived garbled over Bluetooth on every attempt (including
+the slow retry), so the radio queued nothing and never
+transmitted, while smaller chat frames worked. The app
+meanwhile said only "Connecting · Public room" / "Radio
+delivery unconfirmed". (versionCode 32.)
+
+- **Smaller BBS fragments on small-MTU links** — below
+  MTU 100 the fragment cap is 32 bytes (was 64), so the
+  73-byte CONNECT JSON goes as 32+32+9 in ~54-byte link
+  frames instead of one ~86-byte frame. The gateway
+  accepts any fragment size; ARQ unchanged
+  (stop-and-wait, 4 attempts × 20 s ACK timeout).
+- **XL GATT profile for frames over 64 bytes** — 10-byte
+  chunks / 250 ms interval (slow bad-frame retry
+  8 B / 350 ms), plus a minimum gap after each write
+  callback (150 ms XL, 60 ms otherwise) so a late/batched
+  callback cannot let the next chunk chase the previous
+  one into the module UART. Connection priority HIGH is
+  re-requested before large frames. Frames stay atomic,
+  one write outstanding, stale callbacks eaten — audited,
+  unchanged.
+- **Honest per-fragment TX status + terminal** — handing
+  frame to radio / radio accepted into TX queue (RF not
+  confirmed yet) / radio tx-status from the new STATUS
+  append byte (0 idle, 1 sending, 2 sent ok,
+  3 failed/dropped, 4 acked; polled after acceptance,
+  older firmware says so once) / radio refused with
+  reason / Bluetooth garbled (bad-frame: not queued, not
+  transmitted — move closer/reconnect) / fragment ACKed
+  by gateway (0xD). Retries exhausted now names the
+  fragment, attempts, gateway and likely cause (e.g.
+  gateway may not support public1 yet, or does not hear
+  the radio) instead of "delivery unconfirmed". A CONNECT
+  that provably cannot be answered (garbled/refused, or a
+  non-final fragment never ACKed) ends at once instead of
+  sitting in "Connecting…" until the session timeout.
+- **Route controls locked while pending** — the legacy
+  grant checkbox and Active gateways button are disabled
+  during a pending/active radio session (toggling the
+  checkbox mid-connect left a confusing state; the lookup
+  result overwrote the Connecting status).
+- Host tests: MTU-23 simulation with slow write acks,
+  exact 73-byte CONNECT, no interleaving, bounded
+  bad-frame retries with no duplicate frames, status
+  texts, tx-status byte parsing. 781 passed.
+
 ## v0.2.27 — testbuild, not yet released (2026-12-26)
 
 - **↻ Relay repeat lands on the original bubble** — field

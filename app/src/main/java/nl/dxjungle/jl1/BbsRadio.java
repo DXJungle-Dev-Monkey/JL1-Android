@@ -61,6 +61,21 @@ public final class BbsRadio {
     public static final int MAX_FRAGMENT = 180;
     /** Bluetooth/radio TX fragment cap (radio packet size). */
     public static final int MAX_FRAGMENT_BT = 64;
+    /**
+     * Fragment cap on a small-MTU link (field 2026-12-26:
+     * MTU 23, a 64-byte fragment = ~86-byte link frame
+     * garbled over Bluetooth on every attempt, radio queued
+     * nothing; smaller chat frames worked). 32-byte
+     * fragments keep the link frame ~54 bytes; the gateway
+     * accepts any fragment size.
+     */
+    public static final int MAX_FRAGMENT_BT_SMALL_MTU = 32;
+
+    /** BBS fragment size for the negotiated BLE MTU. */
+    public static int fragmentSizeForMtu(int mtu) {
+        return mtu < 100 ? MAX_FRAGMENT_BT_SMALL_MTU
+                : MAX_FRAGMENT_BT;
+    }
     public static final int MAX_FRAGMENTS = 18;
     public static final int MAX_MESSAGE_BYTES = 3000;
     public static final int MAX_COMMAND_BYTES = 1000;
@@ -234,6 +249,290 @@ public final class BbsRadio {
         return true;
     }
 
+    // ------------------------------------------------ TX honesty
+    //
+    // Field lesson (v0.2.27): "Connecting · Public room" +
+    // "Radio delivery unconfirmed" told the operator
+    // nothing — the radio never visibly keyed, yet the app
+    // sounded as if something had gone on air. Link
+    // STATUS_OK for a sub-op 5 frame only means the radio
+    // accepted the frame into its TX queue; it is NOT proof
+    // of RF transmission. These pure builders keep the
+    // stages apart in status + terminal: handing to radio /
+    // queue accepted / radio tx-status (STATUS append byte:
+    // 0 idle, 1 sending, 2 sent ok, 3 failed-dropped,
+    // 4 acked, absent on older firmware) / refused
+    // with reason / gateway ACK (0xD) / retries exhausted.
+    // ARQ itself is unchanged (stop-and-wait, MAX_ATTEMPTS x
+    // ACK_TIMEOUT_MS per fragment).
+
+    /** No radio outcome seen yet for this attempt. */
+    public static final int TX_OUTCOME_UNKNOWN = -1;
+    /** Radio accepted the frame into its TX queue. */
+    public static final int TX_OUTCOME_ACCEPTED = 0;
+    /** Radio refused the frame; nothing was queued. */
+    public static final int TX_OUTCOME_REFUSED = 1;
+    /** Radio tx-status 2: TX sent OK. */
+    public static final int TX_OUTCOME_SENT_OK = 2;
+    /** Radio tx-status 3: TX failed/dropped in the radio. */
+    public static final int TX_OUTCOME_FAILED_IN_RADIO = 3;
+    /** Radio tx-status 1: sending. */
+    public static final int TX_OUTCOME_SENDING = 4;
+    /** Radio tx-status 0: idle (not keying). */
+    public static final int TX_OUTCOME_IDLE = 5;
+    /** Radio tx-status 4: gateway ACK seen by the radio. */
+    public static final int TX_OUTCOME_ACKED = 6;
+    /** Frame garbled over Bluetooth (bad-frame 0x80):
+     *  the radio queued nothing, nothing was transmitted. */
+    public static final int TX_OUTCOME_GARBLED = 7;
+
+    /** "CONNECT fragment 1/2 · attempt 1/4" */
+    public static String txFragmentLabel(String label,
+                                         int fragIndex,
+                                         int fragCount,
+                                         int attempt,
+                                         int maxAttempts) {
+        return (label == null || label.isEmpty()
+                ? "BBS" : label)
+                + " fragment " + (fragIndex + 1) + "/"
+                + Math.max(1, fragCount)
+                + " · attempt " + attempt + "/"
+                + maxAttempts;
+    }
+
+    /** Frame is being handed to the radio; not on air. */
+    public static String txHandingText(String label,
+                                       int fragIndex,
+                                       int fragCount,
+                                       int attempt,
+                                       int maxAttempts,
+                                       String gateway) {
+        return txFragmentLabel(label, fragIndex, fragCount,
+                attempt, maxAttempts)
+                + ": handing frame to radio for gateway "
+                + gateway + " — not on air yet";
+    }
+
+    /**
+     * Link STATUS_OK: queue acceptance only, RF unproven.
+     * This is the exact point the old UI overstated.
+     */
+    public static String txAcceptedText(String label,
+                                        int fragIndex,
+                                        int fragCount,
+                                        int attempt,
+                                        int maxAttempts,
+                                        String gateway) {
+        return txFragmentLabel(label, fragIndex, fragCount,
+                attempt, maxAttempts)
+                + ": radio accepted frame into its TX queue"
+                + " — RF transmission not confirmed yet;"
+                + " waiting for gateway ACK (0xD) from "
+                + gateway;
+    }
+
+    /** Radio refused the frame, with its reason. */
+    public static String txRefusedText(String label,
+                                       int fragIndex,
+                                       int fragCount,
+                                       int attempt,
+                                       int maxAttempts,
+                                       String reason) {
+        String why = reason == null || reason.trim().isEmpty()
+                ? "no reason given" : reason.trim();
+        return txFragmentLabel(label, fragIndex, fragCount,
+                attempt, maxAttempts)
+                + ": radio refused BBS frame (" + why
+                + ") — nothing was queued"
+                + (attempt < maxAttempts
+                        ? "; retrying shortly"
+                        : "; no attempts left");
+    }
+
+    /**
+     * One radio tx-status reading (STATUS append byte
+     * 0/1/2/3) for the fragment in flight.
+     */
+    public static String txStatusText(String label,
+                                      int fragIndex,
+                                      int fragCount,
+                                      int attempt,
+                                      int maxAttempts,
+                                      String gateway,
+                                      int txStatus) {
+        String head = txFragmentLabel(label, fragIndex,
+                fragCount, attempt, maxAttempts) + ": ";
+        switch (txStatus) {
+            case 1:
+                return head + "radio is sending"
+                        + " (tx-status 1) — waiting for"
+                        + " gateway ACK (0xD) from " + gateway;
+            case 2:
+                return head + "radio reports TX sent OK"
+                        + " (tx-status 2) — waiting for"
+                        + " gateway ACK (0xD) from " + gateway;
+            case 3:
+                return head + "radio reports TX failed/"
+                        + "dropped in the radio (tx-status 3)"
+                        + " — no gateway ACK expected"
+                        + (attempt < maxAttempts
+                                ? "; ARQ retry follows at the"
+                                        + " ACK timeout"
+                                : "; no attempts left");
+            case 4:
+                return head + "radio reports gateway ACK"
+                        + " received (tx-status 4) — waiting"
+                        + " for the gateway reply from "
+                        + gateway;
+            case 0:
+                return head + "radio TX idle (tx-status 0)"
+                        + " — frame was accepted but the radio"
+                        + " is not keying; waiting for gateway"
+                        + " ACK (0xD) from " + gateway;
+            default:
+                return head + "radio tx-status " + txStatus
+                        + " (unknown value) — waiting for"
+                        + " gateway ACK (0xD) from " + gateway;
+        }
+    }
+
+    /** Older firmware: no tx-status byte to read. */
+    public static String txStatusUnknownText(String label,
+                                             int fragIndex,
+                                             int fragCount,
+                                             int attempt,
+                                             int maxAttempts,
+                                             String gateway) {
+        return txFragmentLabel(label, fragIndex, fragCount,
+                attempt, maxAttempts)
+                + ": radio firmware does not report tx-status"
+                + " yet — queue acceptance is all the app can"
+                + " see; waiting for gateway ACK (0xD) from "
+                + gateway;
+    }
+
+    /** Fragment ACKed by the gateway (0xD received). */
+    public static String txAckFragmentText(String label,
+                                           int fragIndex,
+                                           int fragCount,
+                                           String gateway) {
+        return (label == null || label.isEmpty()
+                ? "BBS" : label)
+                + " fragment " + (fragIndex + 1) + "/"
+                + Math.max(1, fragCount)
+                + " ACKed by gateway " + gateway + " (0xD)"
+                + (fragIndex < fragCount - 1
+                        ? " — sending next fragment"
+                        : " — all fragments ACKed, waiting"
+                                + " for the gateway reply");
+    }
+
+    /**
+     * Retries exhausted: say what the radio did, that no
+     * ACK (0xD) came, and the likely gateway-side causes —
+     * never the old vague "delivery unconfirmed".
+     * {@code outcome} is a TX_OUTCOME_* value for the last
+     * attempt; {@code reason} is the refusal reason when
+     * refused.
+     */
+    public static String txDeliveryFailedText(
+            String label, int fragIndex, int fragCount,
+            int attempts, String gateway,
+            boolean publicRoom, int outcome, String reason) {
+        String head = (label == null || label.isEmpty()
+                ? "BBS" : label)
+                + " fragment " + (fragIndex + 1) + "/"
+                + Math.max(1, fragCount) + " ";
+        String noAck = "no ACK (0xD) from gateway "
+                + gateway + " after " + attempts
+                + " attempt" + (attempts == 1 ? "" : "s");
+        boolean connect = label != null
+                && label.startsWith("CONNECT");
+        String again = connect
+                ? "tap Connect again"
+                : "check the room (LIST) before sending"
+                        + " again";
+        String gatewaySide = publicRoom
+                ? "gateway may not support the public room"
+                        + " (public1) yet, or does not hear"
+                        + " the radio"
+                : "gateway may not hear the radio, or may"
+                        + " not answer BBS frames";
+        switch (outcome) {
+            case TX_OUTCOME_REFUSED: {
+                String why = reason == null
+                        || reason.trim().isEmpty()
+                        ? "no reason given" : reason.trim();
+                return head + "was refused by the radio ("
+                        + why + ") — nothing went on air, "
+                        + gateway + " never saw it (" + noAck
+                        + "). Check radio/BT/firmware, then "
+                        + again + ".";
+            }
+            case TX_OUTCOME_FAILED_IN_RADIO:
+                return head + "was accepted by the radio but"
+                        + " TX failed/dropped in the radio"
+                        + " (tx-status 3), and " + noAck
+                        + ". Check the radio TX path/"
+                        + "frequency, then " + again + ".";
+            case TX_OUTCOME_SENT_OK:
+                return head + "was sent by the radio"
+                        + " (tx-status 2) but " + noAck
+                        + " — " + gatewaySide
+                        + ". Check gateway/frequency, then "
+                        + again + ".";
+            case TX_OUTCOME_GARBLED:
+                return head + "arrived garbled over Bluetooth"
+                        + " (bad-frame 0x80) — the radio queued"
+                        + " nothing and nothing was transmitted"
+                        + " (" + noAck + "). Move closer to the"
+                        + " radio or reconnect, then " + again
+                        + ".";
+            case TX_OUTCOME_ACKED:
+                return head + "was acked according to the"
+                        + " radio (tx-status 4) but the app saw"
+                        + " " + noAck + " — the gateway reply"
+                        + " may still arrive; " + gatewaySide
+                        + ".";
+            case TX_OUTCOME_SENDING:
+                return head + "was accepted by the radio and"
+                        + " tx-status last reported sending"
+                        + " (1), but " + noAck
+                        + " — RF transmission is not"
+                        + " confirmed; " + gatewaySide + ".";
+            case TX_OUTCOME_IDLE:
+                return head + "was accepted by the radio but"
+                        + " tx-status ended idle (0) without"
+                        + " sent-ok (2) — and " + noAck
+                        + "; " + gatewaySide + ".";
+            default:
+                return head + "was accepted by the radio"
+                        + " (TX queue) but " + noAck
+                        + " — RF transmission is not confirmed"
+                        + " (this firmware reports no"
+                        + " tx-status); " + gatewaySide + ".";
+        }
+    }
+
+    /**
+     * True when a delivery failure proves no gateway reply
+     * can still arrive for a CONNECT, so the attempt may
+     * end at once instead of sitting in "Connecting…"
+     * until the session timeout: the frame was refused /
+     * dropped in the radio, or a non-final fragment never
+     * got ACKed (stop-and-wait: the rest was never sent,
+     * the gateway only holds a partial CONNECT). A final
+     * fragment that may have gone on air keeps waiting —
+     * its ACK may simply be lost and WELCOME may follow.
+     */
+    public static boolean deliveryFailureEndsConnect(
+            int fragIndex, int fragCount, int outcome) {
+        return outcome == TX_OUTCOME_REFUSED
+                || outcome == TX_OUTCOME_GARBLED
+                || outcome == TX_OUTCOME_FAILED_IN_RADIO
+                || fragIndex < fragCount - 1;
+    }
+
     // ------------------------------------------------ transport
 
     /**
@@ -261,6 +560,27 @@ public final class BbsRadio {
              * ACKed by the peer; !ok = retries exhausted.
              */
             void onDelivery(int msgId, boolean ok);
+
+            /**
+             * Retries exhausted on one fragment (v0.2.28):
+             * which fragment, how many attempts. The default
+             * keeps the plain onDelivery(false) contract;
+             * hosts that override this get the detail (and
+             * no second onDelivery call) so the status can
+             * say exactly what never got ACKed.
+             */
+            default void onDeliveryFailed(int msgId,
+                                          int fragIndex,
+                                          int fragCount,
+                                          int attempts) {
+                onDelivery(msgId, false);
+            }
+
+            /** One fragment ACKed by the gateway (0xD). */
+            default void onAckFragment(int msgId,
+                                       int fragIndex,
+                                       int fragCount) {
+            }
 
             /** Retry progress for the status line. */
             default void onProgress(int msgId, int fragIndex,
@@ -503,9 +823,14 @@ public final class BbsRadio {
                     && now - outSentAt > ACK_TIMEOUT_MS) {
                 if (outAttempt >= MAX_ATTEMPTS) {
                     int msgId = outMsgId;
+                    int fragIndex = outIndex;
+                    int fragCount = outFragments.length;
+                    int attempts = outAttempt;
                     cancel();
                     if (events != null) {
-                        events.onDelivery(msgId, false);
+                        events.onDeliveryFailed(msgId,
+                                fragIndex, fragCount,
+                                attempts);
                     }
                 } else {
                     transmitCurrent(true);
@@ -644,6 +969,10 @@ public final class BbsRadio {
                             frame.corePayload());
             if (ack == null || ack.msgId != outMsgId) return;
             if ((ack.bitmap & (1 << outIndex)) == 0) return;
+            if (events != null) {
+                events.onAckFragment(outMsgId, outIndex,
+                        outFragments.length);
+            }
             if (outIndex >= outFragments.length - 1) {
                 int msgId = outMsgId;
                 cancel();

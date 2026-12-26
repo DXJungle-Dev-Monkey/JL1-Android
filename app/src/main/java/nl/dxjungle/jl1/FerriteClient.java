@@ -1553,8 +1553,13 @@ public class FerriteClient {
                 + "after " + (request.badFrameRetries + 1)
                 + " attempts — Bluetooth writes are not arriving "
                 + "intact. Move closer or reconnect.");
-        finish(request, -1, SendRouter.friendlyBtError(
-                FerriteLink.STATUS_BAD_FRAME, "bad-frame"));
+        // STATUS_BAD_FRAME (not -1): callers must be able to
+        // say "garbled over Bluetooth, nothing queued/sent"
+        // instead of a generic refusal (field 2026-12-26).
+        finish(request, FerriteLink.STATUS_BAD_FRAME,
+                SendRouter.friendlyBtError(
+                        FerriteLink.STATUS_BAD_FRAME,
+                        "bad-frame"));
     }
 
     private void onHelloAnswer(Request request, FerriteLink.Frame frame) {

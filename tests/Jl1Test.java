@@ -2272,6 +2272,8 @@ public class Jl1Test {
                     "sent=" + sent.size()
                             + " pending=" + q.pendingChunks());
             q.onWriteComplete(true); // real callback
+            // v0.2.28: minimum gap after the callback too.
+            sched.advance(GattWriteQueue.CALLBACK_GAP_MS);
             check("gatt real callback advances frame",
                     sent.size() == 3 && sent.get(2).length == 14,
                     "sent=" + sent.size());
@@ -2452,7 +2454,9 @@ public class Jl1Test {
             h.advance(700);
             h.advance(1400);
             check("bt bad-frame retries bounded, friendly bubble",
-                    h.jl1SendFrames() == 3 && st[0] == -1
+                    h.jl1SendFrames() == 3
+                            && st[0] == FerriteLink
+                                    .STATUS_BAD_FRAME
                             && tx[0].contains("Bluetooth garbled")
                             && !tx[0].contains("bad-frame")
                             && !tx[0].contains("radio refused"),
@@ -7584,6 +7588,319 @@ public class Jl1Test {
                         && pub4.pending());
     }
 
+
+    // v0.2.28 field fix: MTU 23, BBS CONNECT garbled over
+    // Bluetooth on every attempt (bad-frame 0x80, nothing
+    // queued, no TX) while smaller chat worked. Smaller
+    // fragments on small MTU + XL GATT profile + honest
+    // per-fragment status (queue-accepted vs tx-status
+    // 0/1/2/3/4 vs refused/garbled vs gateway ACK).
+    private static void bbsTxHonestyTests() {
+        check("bbs fragment size by MTU",
+                BbsRadio.fragmentSizeForMtu(23) == 32
+                        && BbsRadio.fragmentSizeForMtu(99) == 32
+                        && BbsRadio.fragmentSizeForMtu(100) == 64
+                        && BbsRadio.fragmentSizeForMtu(512) == 64);
+        check("gatt XL profile over 64 B, slow XL smaller",
+                GattWriteQueue.chunkSizeFor(86, false, false, 23)
+                        == GattWriteQueue.XL_CHUNK
+                        && GattWriteQueue.paceMsFor(86, false,
+                                false, 23)
+                                == GattWriteQueue.XL_PACE_MS
+                        && GattWriteQueue.chunkSizeFor(86, true,
+                                false, 23)
+                                == GattWriteQueue.XL_SLOW_CHUNK
+                        && GattWriteQueue.paceMsFor(86, true,
+                                false, 23)
+                                == GattWriteQueue.XL_SLOW_PACE_MS
+                        && GattWriteQueue.chunkSizeFor(64, false,
+                                false, 23)
+                                == GattWriteQueue.LONG_CHUNK
+                        && GattWriteQueue.callbackGapMsFor(86)
+                                == GattWriteQueue
+                                        .XL_CALLBACK_GAP_MS);
+
+        // Exact CONNECT JSON (73 B) at MTU-23 fragment size:
+        // 32+32+9, link frames ~54 B, never the ~86 B frame
+        // that garbled in the field.
+        String connect = BbsPublic.buildConnectJson(
+                "PD1XYZ-7", "PD1XYZ-1");
+        check("bbs connect JSON 73 bytes",
+                connect.getBytes(UTF8).length == 73, connect);
+        final java.util.List<byte[]> fragFrames =
+                new java.util.ArrayList<>();
+        final java.util.List<String> events =
+                new java.util.ArrayList<>();
+        final long[] now = {0};
+        BbsRadio.Transport tx = new BbsRadio.Transport(
+                "PD1XYZ-7", BbsRadio.fragmentSizeForMtu(23),
+                (frame, type, dst, msgId, fragIndex) ->
+                        fragFrames.add(frame),
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(String from,
+                            int type, String text, int msgId) {
+                        events.add("msg");
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok) {
+                        events.add("delivery:" + ok);
+                    }
+                    @Override public void onDeliveryFailed(
+                            int msgId, int fragIndex,
+                            int fragCount, int attempts) {
+                        events.add("failed:" + fragIndex + "/"
+                                + fragCount + "x" + attempts);
+                    }
+                    @Override public void onAckFragment(
+                            int msgId, int fragIndex,
+                            int fragCount) {
+                        events.add("ack:" + fragIndex + "/"
+                                + fragCount);
+                    }
+                });
+        tx.setClock(() -> now[0]);
+        int msgId = tx.send("PD1XYZ-1", connect,
+                BbsRadio.TYPE_REQUEST);
+        check("bbs connect 3 fragments at MTU 23",
+                fragFrames.size() == 1
+                        && Jl1Protocol.decodeFrame(
+                                fragFrames.get(0)).payload.length
+                                == 32
+                        && Jl1Protocol.decodeFrame(
+                                fragFrames.get(0)).fragCount == 3);
+
+        // Simulated MTU 23 / slow write ack: all three BBS
+        // link frames + a STATUS frame enqueued between
+        // them must come out frame-atomic, in order, chunks
+        // <= 20 B, reassembling byte-identical.
+        java.util.List<byte[]> linkFrames =
+                new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            int off = i * 32;
+            int len = Math.min(32, 73 - off);
+            byte[] part = new byte[len];
+            System.arraycopy(connect.getBytes(UTF8), off,
+                    part, 0, len);
+            linkFrames.add(FerriteLink.buildFrame(
+                    FerriteLink.JL1, i + 1,
+                    FerriteLink.jl1BbsPayload(
+                            BbsRadio.TYPE_REQUEST,
+                            "PD1XYZ-1", msgId, i, 3,
+                            Jl1Protocol.FLAG_ACK_REQUESTED,
+                            part)));
+        }
+        byte[] statusFrame = FerriteLink.buildFrame(
+                FerriteLink.JL1, 9,
+                FerriteLink.jl1StatusPayload());
+        check("bbs MTU23 link frame shrunk under XL",
+                linkFrames.get(0).length <= 64
+                        && linkFrames.get(0).length > 40,
+                "len=" + linkFrames.get(0).length);
+        final java.util.List<byte[]> chunks =
+                new java.util.ArrayList<>();
+        FakeScheduler sched = new FakeScheduler();
+        GattWriteQueue q = new GattWriteQueue(
+                chunk -> { chunks.add(chunk.clone());
+                        return true; },
+                sched, sched, line -> { });
+        q.setMtu(23);
+        q.enqueue(linkFrames.get(0));
+        q.enqueue(statusFrame); // must not interleave
+        q.enqueue(linkFrames.get(1));
+        q.enqueue(linkFrames.get(2));
+        // Slow ack: each callback lands 400 ms after chunk
+        // start; the queue must still pace and serialise.
+        int guard = 0;
+        while (q.pendingChunks() > 0 && guard++ < 200) {
+            sched.advance(400);
+            q.onWriteComplete(true);
+            sched.advance(400);
+        }
+        java.io.ByteArrayOutputStream joined =
+                new java.io.ByteArrayOutputStream();
+        boolean chunkCap = true;
+        for (byte[] c : chunks) {
+            if (c.length > 20) chunkCap = false;
+            joined.write(c, 0, c.length);
+        }
+        java.io.ByteArrayOutputStream expect =
+                new java.io.ByteArrayOutputStream();
+        expect.write(linkFrames.get(0), 0,
+                linkFrames.get(0).length);
+        expect.write(statusFrame, 0, statusFrame.length);
+        expect.write(linkFrames.get(1), 0,
+                linkFrames.get(1).length);
+        expect.write(linkFrames.get(2), 0,
+                linkFrames.get(2).length);
+        check("gatt MTU23 slow-ack atomic, no interleave",
+                chunkCap && Arrays.equals(joined.toByteArray(),
+                        expect.toByteArray())
+                        && q.pendingChunks() == 0,
+                "chunks=" + chunks.size());
+
+        // XL frame (old 86 B shape): 10 B chunks, callback
+        // gap enforced after a late callback.
+        chunks.clear();
+        FakeScheduler schedXl = new FakeScheduler();
+        GattWriteQueue qXl = new GattWriteQueue(
+                chunk -> { chunks.add(chunk.clone());
+                        return true; },
+                schedXl, schedXl, line -> { });
+        qXl.setMtu(23);
+        byte[] xl = new byte[86];
+        for (int i = 0; i < xl.length; i++) xl[i] = (byte) i;
+        qXl.enqueue(xl);
+        check("gatt XL first chunk 10 B",
+                chunks.size() == 1 && chunks.get(0).length == 10);
+        schedXl.advance(400); // late callback
+        qXl.onWriteComplete(true);
+        schedXl.advance(GattWriteQueue.XL_CALLBACK_GAP_MS - 1);
+        boolean heldForGap = chunks.size() == 1;
+        schedXl.advance(1);
+        check("gatt XL callback gap before next chunk",
+                heldForGap && chunks.size() == 2
+                        && chunks.get(1).length == 10,
+                "chunks=" + chunks.size());
+
+        // Delivery-failed detail + ack-fragment events, and
+        // no duplicate frames on ARQ retry.
+        for (int i = 0; i < 8 && tx.busy(); i++) {
+            tx.noteTransmitted(msgId, 0);
+            now[0] += BbsRadio.ACK_TIMEOUT_MS + 1;
+            tx.tick();
+        }
+        check("bbs delivery failed detail, bounded retries",
+                events.contains("failed:0/3x4")
+                        && fragFrames.size() == 4 && !tx.busy(),
+                events.toString());
+
+        // Status texts: stages kept apart, no vague
+        // "delivery unconfirmed" anywhere.
+        String accepted = BbsRadio.txAcceptedText("CONNECT",
+                0, 3, 1, 4, "PD1XYZ-1");
+        String garbled = BbsRadio.txDeliveryFailedText(
+                "CONNECT", 0, 3, 4, "PD1XYZ-1", true,
+                BbsRadio.TX_OUTCOME_GARBLED, "");
+        String noAck = BbsRadio.txDeliveryFailedText(
+                "CONNECT", 0, 3, 4, "PD1XYZ-1", true,
+                BbsRadio.TX_OUTCOME_ACCEPTED, "");
+        String sentNoAck = BbsRadio.txDeliveryFailedText(
+                "CONNECT", 2, 3, 4, "PD1XYZ-1", true,
+                BbsRadio.TX_OUTCOME_SENT_OK, "");
+        check("bbs tx texts distinguish stages",
+                accepted.contains("fragment 1/3")
+                        && accepted.contains("TX queue")
+                        && accepted.contains("not confirmed")
+                        && garbled.contains("garbled over"
+                                + " Bluetooth")
+                        && garbled.contains("nothing was"
+                                + " transmitted")
+                        && garbled.contains("Move closer")
+                        && noAck.contains("no ACK (0xD) from"
+                                + " gateway PD1XYZ-1 after 4"
+                                + " attempts")
+                        && noAck.contains("public1")
+                        && sentNoAck.contains("tx-status 2")
+                        && !accepted.contains("unconfirmed")
+                        && !garbled.contains("unconfirmed")
+                        && BbsRadio.txStatusText("CONNECT", 0, 3,
+                                1, 4, "PD1XYZ-1", 4)
+                                .contains("tx-status 4")
+                        && BbsRadio.txRefusedText("CONNECT", 0, 3,
+                                1, 4, "busy")
+                                .contains("refused"),
+                accepted + " | " + garbled);
+        check("bbs delivery failure ends connect rules",
+                BbsRadio.deliveryFailureEndsConnect(0, 3,
+                        BbsRadio.TX_OUTCOME_GARBLED)
+                        && BbsRadio.deliveryFailureEndsConnect(
+                                0, 3,
+                                BbsRadio.TX_OUTCOME_ACCEPTED)
+                        && !BbsRadio.deliveryFailureEndsConnect(
+                                2, 3,
+                                BbsRadio.TX_OUTCOME_SENT_OK)
+                        && !BbsRadio.deliveryFailureEndsConnect(
+                                2, 3,
+                                BbsRadio.TX_OUTCOME_ACKED));
+
+        // STATUS tx-status append byte after ENC progress:
+        // 0/1/2/3/4 read, absent on older firmware.
+        byte[] base = jl1StatusPayload("", "PD1XYZ-7", "",
+                0, false);
+        byte[] withTx = Arrays.copyOf(base, base.length + 5);
+        withTx[base.length] = 0;     // enc off
+        withTx[base.length + 1] = 0; // no key
+        withTx[base.length + 2] = 0; // not deriving
+        withTx[base.length + 3] = 100; // progress idle
+        withTx[base.length + 4] = 4;   // tx acked
+        FerriteLink.Jl1Status txSt =
+                FerriteLink.parseJl1Status(withTx);
+        byte[] withEncOnly = Arrays.copyOf(base,
+                base.length + 4);
+        withEncOnly[base.length + 3] = 100;
+        FerriteLink.Jl1Status oldSt =
+                FerriteLink.parseJl1Status(withEncOnly);
+        check("status tx-status append byte 4 acked",
+                txSt.txStatusKnown && txSt.txStatus == 4
+                        && "acked".equals(txSt.txStatusName())
+                        && txSt.describe().contains("tx acked")
+                        && !oldSt.txStatusKnown
+                        && oldSt.txStatus == -1
+                        && "sending".equals(FerriteLink
+                                .jl1TxStatusName(1))
+                        && "sent ok".equals(FerriteLink
+                                .jl1TxStatusName(2))
+                        && "failed/dropped".equals(FerriteLink
+                                .jl1TxStatusName(3)));
+
+        // BBS frame bad-frame at the link layer: bounded
+        // slow retries, exactly 3 frames (no duplicates),
+        // final status STATUS_BAD_FRAME + garbled text.
+        BtHarness h = new BtHarness();
+        BtHarness.Responder base2 = h.responder;
+        h.responder = new BtHarness.Responder() {
+            @Override public byte[] answer(
+                    FerriteLink.Frame req) {
+                if (req.type == FerriteLink.HELLO) {
+                    return new byte[]{0, 1, (byte) 240, 1, 6,
+                            '0', '.', '9', '.', '1', '8', 1,
+                            (byte) (FerriteLink.CAP_JL1
+                                    | FerriteLink.CAP_JL1_BBS)};
+                }
+                return base2.answer(req);
+            }
+            @Override public boolean badFrame(
+                    FerriteLink.Frame req) {
+                return req.type == FerriteLink.JL1
+                        && (req.payload[0] & 0xFF)
+                                == FerriteLink.JL1_BBS;
+            }
+        };
+        h.connect();
+        int[] st = {-99};
+        String[] txText = {""};
+        h.client.jl1BbsFrame(BbsRadio.TYPE_REQUEST,
+                "PD1XYZ-1", 0x1234, 0, 3,
+                Jl1Protocol.FLAG_ACK_REQUESTED
+                        | Jl1Protocol.FLAG_MORE_FRAGMENTS,
+                new byte[32],
+                (status, out) -> { st[0] = status;
+                        txText[0] = out; });
+        h.advance(700);
+        h.advance(1400);
+        h.advance(5000);
+        check("bbs link bad-frame bounded, no duplicates",
+                h.jl1SendFrames() == 3
+                        && st[0] == FerriteLink.STATUS_BAD_FRAME
+                        && txText[0].contains("Bluetooth"
+                                + " garbled")
+                        && h.slowFlags.size() >= 3
+                        && h.slowFlags.get(
+                                h.slowFlags.size() - 1),
+                "frames=" + h.jl1SendFrames() + " st=" + st[0]
+                        + " tx=" + txText[0]);
+    }
+
     public static void main(String[] args) {
         protocolTests();
         sessionTests();
@@ -7630,6 +7947,7 @@ public class Jl1Test {
         rpRepeatTests();
         bbsLinkTests();
         bbsPublicTests();
+        bbsTxHonestyTests();
         ssidTests();
         originatorTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "

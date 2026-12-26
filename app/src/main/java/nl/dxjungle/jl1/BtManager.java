@@ -163,6 +163,32 @@ public class BtManager {
 
     public String connectedName() { return connectedName; }
 
+    /** Negotiated BLE MTU (23 until/unless a larger one lands). */
+    public int mtu() { return writeQueue.mtu(); }
+
+    private volatile long lastPriorityRequestAt;
+
+    /**
+     * Re-ask for a short connection interval before a large
+     * frame (field 2026-12-26: MTU 23, ~86 B BBS frame
+     * garbled on every attempt). Priority was requested once
+     * at connect; Android/the module may have relaxed it
+     * since, and a long interval batches queued chunk writes
+     * into bursts at the module. Throttled; best effort.
+     */
+    private void requestHighPriorityForLargeFrame(int len) {
+        if (len <= GattWriteQueue.XL_THRESHOLD) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPriorityRequestAt < 10000) return;
+        lastPriorityRequestAt = now;
+        BluetoothGatt g = gatt;
+        if (g == null) return;
+        try {
+            g.requestConnectionPriority(
+                    BluetoothGatt.CONNECTION_PRIORITY_HIGH);
+        } catch (RuntimeException ignored) { }
+    }
+
     private final ScanCallback scanCallback = new ScanCallback() {
         @Override public void onScanResult(int type, ScanResult result) {
             BluetoothDevice device = result.getDevice();
@@ -332,6 +358,7 @@ public class BtManager {
                     + "not ready (" + data.length + " B frame)");
             return false;
         }
+        requestHighPriorityForLargeFrame(data.length);
         return writeQueue.enqueue(data);
     }
 
@@ -342,6 +369,7 @@ public class BtManager {
                     + "not ready (" + data.length + " B frame)");
             return false;
         }
+        requestHighPriorityForLargeFrame(data.length);
         return writeQueue.enqueueSlow(data);
     }
 

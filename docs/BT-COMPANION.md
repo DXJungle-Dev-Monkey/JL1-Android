@@ -408,10 +408,24 @@ together or not at all.
 
 Settings → Encryption shows the radio ENC state from the
 STATUS answer extension (`[enc_on u8][has_key u8]
-[deriving u8][progress u8 %]` appended last, after the
+[deriving u8][progress u8 %]` appended after the
 identity extension; progress 100 when idle; older firmware
 sends only the first 2 bytes or nothing, and the app shows
-"unknown" rather than guessing) and can change it with binary
+"unknown" rather than guessing). Newer firmware appends
+one more byte after ENC progress: `[jl1 tx-status u8]` —
+0 idle, 1 sending, 2 sent ok, 3 failed/dropped, 4 acked —
+the radio's last JL1 TX outcome. The app polls it after a
+BBS fragment is accepted into the TX queue, so "queue
+accepted" (link STATUS_OK), "really transmitted" (2),
+"failed in the radio" (3) and "gateway ACK seen" (4) are
+reported as separate stages; older firmware without the
+byte is reported as such, never guessed. On small-MTU
+links (MTU < 100, e.g. 23) BBS fragments shrink to
+32 bytes and link frames over 64 bytes use an XL GATT
+profile (10 B chunks/250 ms, slow retry 8 B/350 ms,
+callback gap) — field 2026-12-26: an ~86-byte BBS link
+frame at MTU 23 garbled over Bluetooth on every attempt
+(bad-frame 0x80, nothing queued, no TX). and can change it with binary
 JL1 sub-op 4: `[4][on u8][key_len u8][passphrase UTF-8]`,
 where `key_len 0` keeps the key already in the radio (toggle
 only). Sub-op 4 answers immediately with

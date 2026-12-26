@@ -62,6 +62,28 @@ import java.util.Deque;
  *   wrong chunk. Repeated watchdog hits notify
  *   {@link #setOnStuck} so the transport can reconnect instead
  *   of sitting silently wedged.
+ * Field bug 2026-12-26 (v0.2.27, MTU 23 negotiated): a BBS
+ * fragment (64 B payload, ~86 B link frame) answered bad-frame
+ * on every attempt — including the slow 10 B/170 ms retry —
+ * while smaller chat frames worked, and even a SUBSCRIBE
+ * (0x50) was blamed for a garble. Audit: chunkSizeFor was
+ * correct (cap min(20, MTU-3)=20, frame>cap => long 16 B),
+ * frames are atomic, one write outstanding, stale callbacks
+ * eaten. The weak point is delivery spacing at the module:
+ * with write-without-response the callback only means Android
+ * queued the chunk, and a long BLE connection interval can
+ * batch several queued chunks into one burst at the module
+ * UART — start-time pacing alone cannot prevent that, and
+ * 16 B/110 ms (even 10 B/170 ms slow) was not enough for an
+ * 86 B frame on that link. Fixes: an XL profile for frames
+ * over {@link #XL_THRESHOLD} bytes (10 B chunks, 250 ms
+ * interval; slow retry 8 B/350 ms), a minimum gap after each
+ * write callback as well as from chunk start (a late/batched
+ * callback pushes the next chunk out instead of letting it
+ * chase the previous one into the module), and — in
+ * BbsRadio/MainActivity — 32-byte BBS fragments on
+ * small-MTU links so the CONNECT frame itself shrinks.
+ *
  * - The queue was unbounded: sends under load piled up without
  *   limit and stale frames went out minutes later. It is now
  *   bounded; overflow is refused with a log line (the session
@@ -109,6 +131,25 @@ public class GattWriteQueue {
     public static final long LONG_PACE_MS = 110;
     /** Minimum interval between chunk starts, slow profile. */
     public static final long SLOW_PACE_MS = 170;
+    /** Frames over this many bytes use the XL profile. */
+    public static final int XL_THRESHOLD = 64;
+    /** Chunk size for XL frames (field 2026-12-26). */
+    public static final int XL_CHUNK = 10;
+    /** Minimum interval between chunk starts, XL profile. */
+    public static final long XL_PACE_MS = 250;
+    /** Chunk size for the slow retry of an XL frame. */
+    public static final int XL_SLOW_CHUNK = 8;
+    /** Minimum interval between chunk starts, XL slow. */
+    public static final long XL_SLOW_PACE_MS = 350;
+    /**
+     * Minimum gap after a write callback before the next
+     * chunk of a multi-chunk frame (XL frames: the larger
+     * gap). Pacing from chunk start is not enough when the
+     * stack batches queued writes: the callback is the
+     * closest signal to actual delivery.
+     */
+    public static final long CALLBACK_GAP_MS = 60;
+    public static final long XL_CALLBACK_GAP_MS = 150;
     /** Delay before retrying a refused/failed chunk. */
     public static final long RETRY_MS = 200;
     /** Total attempts per chunk before the frame is dropped. */
@@ -189,18 +230,33 @@ public class GattWriteQueue {
     public static int chunkSizeFor(int frameLen, boolean slow,
                                    boolean cautious, int mtu) {
         int cap = Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
-        int want = slow ? SLOW_CHUNK
-                : (cautious || frameLen > cap) ? LONG_CHUNK
-                : MAX_CHUNK;
+        int want;
+        if (frameLen > XL_THRESHOLD) {
+            want = slow ? XL_SLOW_CHUNK : XL_CHUNK;
+        } else if (slow) {
+            want = SLOW_CHUNK;
+        } else {
+            want = (cautious || frameLen > cap)
+                    ? LONG_CHUNK : MAX_CHUNK;
+        }
         return Math.max(1, Math.min(want, cap));
     }
 
     /** Minimum chunk-start interval for one frame profile. */
     public static long paceMsFor(int frameLen, boolean slow,
                                  boolean cautious, int mtu) {
+        if (frameLen > XL_THRESHOLD) {
+            return slow ? XL_SLOW_PACE_MS : XL_PACE_MS;
+        }
         if (slow) return SLOW_PACE_MS;
         int cap = Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
         return (cautious || frameLen > cap) ? LONG_PACE_MS : PACE_MS;
+    }
+
+    /** Minimum gap after a chunk callback, by frame size. */
+    public static long callbackGapMsFor(int frameLen) {
+        return frameLen > XL_THRESHOLD
+                ? XL_CALLBACK_GAP_MS : CALLBACK_GAP_MS;
     }
 
     /** Normal chunk size for the negotiated MTU (module cap 20). */
@@ -313,6 +369,17 @@ public class GattWriteQueue {
             watchdogHits = 0;
             frame.offset += frame.chunkLen;
             frame.attempts = 0;
+            if (frame.offset < frame.data.length) {
+                // Gap after the callback too, not only from
+                // chunk start: if the stack delivered this
+                // chunk late (batched connection event), the
+                // next chunk must not chase it into the
+                // module UART in the same burst.
+                nextAllowedAt = Math.max(nextAllowedAt,
+                        clock.nowMs()
+                                + callbackGapMsFor(
+                                        frame.data.length));
+            }
             if (frame.offset >= frame.data.length) {
                 queue.poll();
                 if (cautiousFrames > 0) cautiousFrames--;

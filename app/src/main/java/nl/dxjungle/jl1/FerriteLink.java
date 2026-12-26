@@ -195,6 +195,24 @@ public final class FerriteLink {
     /** Event source byte for JL1 (Src::Jl1, last in Src::ALL). */
     public static final int SRC_JL1 = 9;
 
+    /** STATUS tx-status append byte values (v0.2.28). */
+    public static final int JL1_TX_IDLE = 0;
+    public static final int JL1_TX_SENDING = 1;
+    public static final int JL1_TX_SENT_OK = 2;
+    public static final int JL1_TX_FAILED = 3;
+    public static final int JL1_TX_ACKED = 4;
+
+    public static String jl1TxStatusName(int txStatus) {
+        switch (txStatus) {
+            case JL1_TX_IDLE: return "idle";
+            case JL1_TX_SENDING: return "sending";
+            case JL1_TX_SENT_OK: return "sent ok";
+            case JL1_TX_FAILED: return "failed/dropped";
+            case JL1_TX_ACKED: return "acked";
+            default: return "unknown";
+        }
+    }
+
     public static String statusName(int status) {
         switch (status) {
             case STATUS_OK: return "ok";
@@ -751,6 +769,15 @@ public final class FerriteLink {
         public boolean deriving;
         /** Derivation progress 0-100 (100 idle); -1 unknown. */
         public int encProgress = -1;
+        /** True when the tx-status append byte was present. */
+        public boolean txStatusKnown;
+        /** Last JL1 TX: 0 idle, 1 sending, 2 sent ok,
+         *  3 failed/dropped, 4 acked; -1 unknown. */
+        public int txStatus = -1;
+
+        public String txStatusName() {
+            return jl1TxStatusName(txStatus);
+        }
 
         public double freqMHz() { return freq10Hz * 10.0 / 1_000_000.0; }
 
@@ -767,6 +794,11 @@ public final class FerriteLink {
                         java.util.Locale.US, "%.3f MHz", freqMHz()));
             }
             sb.append(" · heard ").append(heard);
+            if (txStatusKnown) {
+                sb.append(" · tx ").append(txStatusName())
+                        .append(" (").append(txStatus)
+                        .append(")");
+            }
             if (!last.isEmpty()) sb.append(" · last: ").append(last);
             sb.append(" · ").append(identityLine());
             return sb.toString();
@@ -897,6 +929,16 @@ public final class FerriteLink {
                                         Math.min(100,
                                                 payload[encAt + 3]
                                                         & 0xFF));
+                                // TX-status append byte
+                                // after ENC progress (new
+                                // firmware); absent = old.
+                                if (encAt + 5
+                                        <= payload.length) {
+                                    s.txStatusKnown = true;
+                                    s.txStatus =
+                                            payload[encAt + 4]
+                                                    & 0xFF;
+                                }
                             }
                         }
                     }

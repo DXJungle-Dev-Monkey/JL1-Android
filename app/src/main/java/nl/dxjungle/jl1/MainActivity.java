@@ -332,6 +332,25 @@ public class MainActivity extends Activity {
     private final BbsPublic.Session bbsPublicSession =
             new BbsPublic.Session();
     private CheckBox bbsLegacyGrantBox;
+    private Button bbsGatewaysButton;
+    // TX honesty (v0.2.28): what the outbound BBS message
+    // is, and what the radio actually did with the fragment
+    // in flight. Link STATUS_OK is only TX-queue
+    // acceptance; the STATUS tx-status byte (0 idle /
+    // 1 queued-keying-playing / 2 sent ok / 3 failed) is
+    // polled after acceptance. See BbsRadio TX_OUTCOME_*.
+    private String bbsTxLabel = "BBS";
+    private String bbsTxGateway = "";
+    private boolean bbsTxPublicRoom;
+    private int bbsTxFragIndex;
+    private int bbsTxFragCount = 1;
+    private int bbsTxAttempt;
+    private int bbsTxOutcome = BbsRadio.TX_OUTCOME_UNKNOWN;
+    private String bbsTxRefusedReason = "";
+    /** Last tx-status reported to terminal (-2 = none). */
+    private int bbsTxLastReported = -2;
+    /** Generation guard for the tx-status poll loop. */
+    private int bbsTxPollGen;
 
     /** Persistent message history (v0.2.17), see MessageHistory. */
     private MessageHistory history = new MessageHistory();
@@ -4723,8 +4742,29 @@ public class MainActivity extends Activity {
         bbsLegacyGrantBox.setChecked(prefs.getBoolean(
                 "bbsLegacyGrant", false));
         bbsLegacyGrantBox.setOnCheckedChangeListener(
-                (v, checked) -> prefs.edit().putBoolean(
-                        "bbsLegacyGrant", checked).apply());
+                (v, checked) -> {
+                    // Toggling the route mid-connect used to
+                    // leave a public session pending under a
+                    // ticked legacy box (confusing state).
+                    // The box is disabled while pending (see
+                    // refreshBbsRadioUi); this guard covers
+                    // any race: revert, do not persist.
+                    if (bbsRadioSession.pending()
+                            || bbsPublicSession.active()
+                            || bbsRadioBusy) {
+                        boolean keep = prefs.getBoolean(
+                                "bbsLegacyGrant", !checked);
+                        if (bbsLegacyGrantBox.isChecked()
+                                != keep) {
+                            bbsLegacyGrantBox
+                                    .setChecked(keep);
+                        }
+                        return;
+                    }
+                    prefs.edit().putBoolean(
+                            "bbsLegacyGrant", checked)
+                            .apply();
+                });
         page.addView(bbsLegacyGrantBox);
         LinearLayout connectRow = new LinearLayout(this);
         connectRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -4748,10 +4788,10 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         connectLp.rightMargin = dp(8);
         connectRow.addView(bbsRadioConnectButton, connectLp);
-        Button gateways = actionButton("Active gateways");
-        gateways.setOnClickListener(
+        bbsGatewaysButton = actionButton("Active gateways");
+        bbsGatewaysButton.setOnClickListener(
                 v -> bbsRadioListGateways());
-        connectRow.addView(gateways,
+        connectRow.addView(bbsGatewaysButton,
                 new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         page.addView(connectRow);
@@ -5007,6 +5047,19 @@ public class MainActivity extends Activity {
     private void refreshBbsRadioUi() {
         boolean pending = bbsRadioSession.pending()
                 || bbsRadioBusy;
+        boolean routeLocked = pending
+                || bbsPublicSession.active()
+                || bbsRadioSession.connected;
+        if (bbsLegacyGrantBox != null) {
+            bbsLegacyGrantBox.setEnabled(!routeLocked);
+            bbsLegacyGrantBox.setAlpha(
+                    routeLocked ? 0.45f : 1f);
+        }
+        if (bbsGatewaysButton != null) {
+            bbsGatewaysButton.setEnabled(!routeLocked);
+            bbsGatewaysButton.setAlpha(
+                    routeLocked ? 0.45f : 1f);
+        }
         if (bbsRadioConnectButton != null) {
             bbsRadioConnectButton.setText(
                     bbsRadioSession.connected
@@ -5054,6 +5107,7 @@ public class MainActivity extends Activity {
 
     /** Forget the radio visit (mode/identity/logout/stop). */
     private void resetBbsRadio(String why) {
+        bbsTxPollGen++;
         synchronized (bbsRadioLock) {
             if (bbsRadioTransport != null) {
                 bbsRadioTransport.cancel();
@@ -5078,13 +5132,19 @@ public class MainActivity extends Activity {
     /**
      * Transport for the current mode + TX identity, created
      * on demand. Audio: 180-byte fragments through the TX
-     * queue (manual PTT/VOX as chat). Bluetooth: 64-byte
-     * fragments as sub-op 5 frames through the radio, which
-     * ACKs incoming 0xC itself.
+     * queue (manual PTT/VOX as chat). Bluetooth: sub-op 5
+     * frames through the radio, which ACKs incoming 0xC
+     * itself; fragment size follows the BLE MTU (32 bytes
+     * below MTU 100 — field 2026-12-26: MTU 23, 64-byte
+     * fragments garbled over Bluetooth on every attempt).
      */
     private BbsRadio.Transport bbsRadioTransport() {
         String identity = bbsRadioIdentity();
-        String key = connectionMode + "|" + identity;
+        int fragSize = connectionMode == 1
+                ? BbsRadio.fragmentSizeForMtu(bt.mtu())
+                : BbsRadio.MAX_FRAGMENT;
+        String key = connectionMode + "|" + identity
+                + "|" + fragSize;
         synchronized (bbsRadioLock) {
             if (bbsRadioTransport != null
                     && key.equals(bbsRadioTransportKey)) {
@@ -5093,8 +5153,7 @@ public class MainActivity extends Activity {
             final boolean btMode = connectionMode == 1;
             BbsRadio.Transport transport =
                     new BbsRadio.Transport(identity,
-                            btMode ? BbsRadio.MAX_FRAGMENT_BT
-                                    : BbsRadio.MAX_FRAGMENT,
+                            fragSize,
                             (frame, type, dst, msgId,
                                     fragIndex) -> {
                                 if (btMode) {
@@ -5119,20 +5178,30 @@ public class MainActivity extends Activity {
                                 }
                                 @Override public void onDelivery(
                                         int msgId, boolean ok) {
-                                    if (!ok) {
+                                    if (ok) {
                                         ui.post(() ->
-                                                setBbsRadioStatus(
-                                                        "Radio "
-                                                        + "delivery "
-                                                        + "unconfirmed "
-                                                        + "— waiting "
-                                                        + "for a reply "
-                                                        + "or timeout; "
-                                                        + "check the "
-                                                        + "BBS before "
-                                                        + "posting "
-                                                        + "again"));
+                                                bbsTxDelivered());
                                     }
+                                }
+                                @Override
+                                public void onDeliveryFailed(
+                                        int msgId, int fragIndex,
+                                        int fragCount,
+                                        int attempts) {
+                                    ui.post(() ->
+                                            bbsTxDeliveryFailed(
+                                                    fragIndex,
+                                                    fragCount,
+                                                    attempts));
+                                }
+                                @Override
+                                public void onAckFragment(
+                                        int msgId, int fragIndex,
+                                        int fragCount) {
+                                    ui.post(() ->
+                                            bbsTxAckFragment(
+                                                    fragIndex,
+                                                    fragCount));
                                 }
                                 @Override public void onProgress(
                                         int msgId, int fragIndex,
@@ -5140,18 +5209,11 @@ public class MainActivity extends Activity {
                                         int attempt,
                                         int maxAttempts) {
                                     ui.post(() ->
-                                            setBbsRadioStatus(
-                                                    "Sending via "
-                                                    + "radio… part "
-                                                    + (fragIndex + 1)
-                                                    + "/"
-                                                    + fragCount
-                                                    + " · attempt "
-                                                    + attempt
-                                                    + "/"
-                                                    + maxAttempts
-                                                    + " · "
-                                                    + txHintBbs()));
+                                            bbsTxProgress(
+                                                    fragIndex,
+                                                    fragCount,
+                                                    attempt,
+                                                    maxAttempts));
                                 }
                             });
             transport.setAckInbound(!btMode);
@@ -5165,6 +5227,190 @@ public class MainActivity extends Activity {
         return connectionMode == 1
                 ? "radio keys itself"
                 : txHint();
+    }
+
+    // ---- BBS TX honesty (v0.2.28): status + terminal per
+    // fragment/attempt. Link STATUS_OK = TX-queue
+    // acceptance only; tx-status byte 0/1/2/3/4 and the
+    // gateway ACK (0xD) are reported as separate stages.
+    // Text builders live in BbsRadio (host-tested).
+
+    /** Label one outbound BBS message for TX reporting. */
+    private void bbsTxBegin(String label, String gateway,
+                            boolean publicRoom) {
+        bbsTxLabel = label;
+        bbsTxGateway = gateway;
+        bbsTxPublicRoom = publicRoom;
+        bbsTxOutcome = BbsRadio.TX_OUTCOME_UNKNOWN;
+        bbsTxRefusedReason = "";
+        bbsTxLastReported = -2;
+        bbsTxPollGen++;
+    }
+
+    private void bbsTxProgress(int fragIndex, int fragCount,
+                               int attempt,
+                               int maxAttempts) {
+        bbsTxFragIndex = fragIndex;
+        bbsTxFragCount = fragCount;
+        bbsTxAttempt = attempt;
+        bbsTxOutcome = BbsRadio.TX_OUTCOME_UNKNOWN;
+        bbsTxRefusedReason = "";
+        bbsTxLastReported = -2;
+        bbsTxPollGen++; // previous attempt's poll is stale
+        String text = BbsRadio.txHandingText(bbsTxLabel,
+                fragIndex, fragCount, attempt, maxAttempts,
+                bbsTxGateway);
+        bbsRadioAppend("· " + text);
+        if (bbsRadioSession.pending()) {
+            setBbsRadioStatus(text);
+        }
+        refreshBbsRadioUi();
+    }
+
+    private void bbsTxAckFragment(int fragIndex,
+                                  int fragCount) {
+        bbsTxPollGen++;
+        String text = BbsRadio.txAckFragmentText(bbsTxLabel,
+                fragIndex, fragCount, bbsTxGateway);
+        bbsRadioAppend("· " + text);
+        if (bbsRadioSession.pending()) {
+            setBbsRadioStatus(text);
+        }
+    }
+
+    private void bbsTxDelivered() {
+        bbsTxPollGen++;
+        String text = bbsTxLabel + ": all fragments ACKed"
+                + " by gateway " + bbsTxGateway
+                + " (0xD) — waiting for the gateway reply";
+        bbsRadioAppend("· " + text);
+        if (bbsRadioSession.pending()) {
+            setBbsRadioStatus(text);
+        }
+        refreshBbsRadioUi();
+    }
+
+    private void bbsTxDeliveryFailed(int fragIndex,
+                                     int fragCount,
+                                     int attempts) {
+        bbsTxPollGen++;
+        String text = BbsRadio.txDeliveryFailedText(
+                bbsTxLabel, fragIndex, fragCount, attempts,
+                bbsTxGateway, bbsTxPublicRoom, bbsTxOutcome,
+                bbsTxRefusedReason);
+        bbsRadioAppend("⚠ " + text);
+        boolean endsConnect = bbsPublicSession.active()
+                && !bbsPublicSession.connected()
+                && BbsRadio.deliveryFailureEndsConnect(
+                        fragIndex, fragCount, bbsTxOutcome);
+        if (endsConnect) {
+            // No WELCOME can still arrive (partial CONNECT
+            // or nothing queued): end the attempt now
+            // instead of sitting in "Connecting…" until
+            // the 180 s session timeout.
+            synchronized (bbsRadioLock) {
+                if (bbsRadioTransport != null) {
+                    bbsRadioTransport.cancel();
+                }
+            }
+            bbsPublicSession.reset();
+            bbsRadioSession.reset();
+            setBbsRadioStatus(text);
+        } else if (bbsRadioSession.pending()) {
+            // Final fragment may have arrived (ACK lost):
+            // keep waiting for the reply/timeout, say so.
+            setBbsRadioStatus(text + " Waiting for a reply"
+                    + " or timeout — check the room before"
+                    + " posting again.");
+        } else {
+            setBbsRadioStatus(text);
+        }
+        refreshBbsRadioUi();
+    }
+
+    /**
+     * Poll STATUS tx-status after queue acceptance until
+     * sent/acked/failed or ~18 s (inside the 20 s ACK
+     * timeout). Read-only: ARQ timers/behaviour untouched.
+     * Older firmware without the append byte: say so once
+     * and stop polling.
+     */
+    private void bbsTxPollStart() {
+        final int gen = ++bbsTxPollGen;
+        final long deadline =
+                System.currentTimeMillis() + 18000;
+        ui.postDelayed(() -> bbsTxPoll(gen, deadline), 600);
+    }
+
+    private void bbsTxPoll(final int gen,
+                           final long deadline) {
+        if (gen != bbsTxPollGen
+                || !bbsRadioSession.pending()) {
+            return;
+        }
+        ferrite.jl1Status((status, text) -> ui.post(() -> {
+            if (gen != bbsTxPollGen
+                    || !bbsRadioSession.pending()) {
+                return;
+            }
+            FerriteLink.Jl1Status st =
+                    ferrite.lastJl1Status();
+            if (status != FerriteLink.STATUS_OK
+                    || st == null) {
+                if (System.currentTimeMillis() < deadline) {
+                    ui.postDelayed(
+                            () -> bbsTxPoll(gen, deadline),
+                            1000);
+                }
+                return;
+            }
+            if (!st.txStatusKnown) {
+                bbsRadioAppend("· "
+                        + BbsRadio.txStatusUnknownText(
+                                bbsTxLabel, bbsTxFragIndex,
+                                bbsTxFragCount, bbsTxAttempt,
+                                BbsRadio.MAX_ATTEMPTS,
+                                bbsTxGateway));
+                return; // old firmware: nothing to poll
+            }
+            int tx = st.txStatus;
+            bbsTxOutcome = tx == FerriteLink.JL1_TX_ACKED
+                    ? BbsRadio.TX_OUTCOME_ACKED
+                    : tx == FerriteLink.JL1_TX_SENT_OK
+                    ? BbsRadio.TX_OUTCOME_SENT_OK
+                    : tx == FerriteLink.JL1_TX_FAILED
+                    ? BbsRadio.TX_OUTCOME_FAILED_IN_RADIO
+                    : tx == FerriteLink.JL1_TX_SENDING
+                    ? BbsRadio.TX_OUTCOME_SENDING
+                    : BbsRadio.TX_OUTCOME_IDLE;
+            if (tx != bbsTxLastReported) {
+                bbsTxLastReported = tx;
+                String line = BbsRadio.txStatusText(
+                        bbsTxLabel, bbsTxFragIndex,
+                        bbsTxFragCount, bbsTxAttempt,
+                        BbsRadio.MAX_ATTEMPTS, bbsTxGateway,
+                        tx);
+                bbsRadioAppend("· " + line);
+                setBbsRadioStatus(line);
+            }
+            if (tx == FerriteLink.JL1_TX_ACKED
+                    || tx == FerriteLink.JL1_TX_FAILED) {
+                return;
+            }
+            if (System.currentTimeMillis() < deadline) {
+                ui.postDelayed(
+                        () -> bbsTxPoll(gen, deadline), 1000);
+            } else {
+                bbsRadioAppend("· " + bbsTxLabel
+                        + " fragment " + (bbsTxFragIndex + 1)
+                        + "/" + bbsTxFragCount
+                        + ": tx-status polling ended (last "
+                        + FerriteLink.jl1TxStatusName(tx)
+                        + " " + tx + ") — still waiting for"
+                        + " gateway ACK (0xD) from "
+                        + bbsTxGateway);
+            }
+        }));
     }
 
     /** Audio TX: same queue/dialog as chat frames. */
@@ -5183,6 +5429,19 @@ public class MainActivity extends Activity {
                             fragIndex);
                 }
             }
+            ui.post(() -> {
+                bbsTxOutcome = BbsRadio.TX_OUTCOME_SENT_OK;
+                String text = bbsTxLabel + " fragment "
+                        + (fragIndex + 1) + "/"
+                        + bbsTxFragCount
+                        + ": played via audio — waiting for"
+                        + " gateway ACK (0xD) from "
+                        + bbsTxGateway;
+                bbsRadioAppend("· " + text);
+                if (bbsRadioSession.pending()) {
+                    setBbsRadioStatus(text);
+                }
+            });
         };
         item.onCancelled = () -> {
             synchronized (bbsRadioLock) {
@@ -5191,8 +5450,16 @@ public class MainActivity extends Activity {
                             fragIndex);
                 }
             }
-            setBbsRadioStatus("TX cancelled — BBS part will "
-                    + "be retried; Disconnect stops the visit");
+            ui.post(() -> {
+                bbsTxOutcome = BbsRadio.TX_OUTCOME_REFUSED;
+                bbsTxRefusedReason = "TX cancelled";
+                String text = BbsRadio.txRefusedText(
+                        bbsTxLabel, fragIndex, bbsTxFragCount,
+                        bbsTxAttempt, BbsRadio.MAX_ATTEMPTS,
+                        "TX cancelled");
+                bbsRadioAppend("⚠ " + text);
+                setBbsRadioStatus(text);
+            });
         };
         ui.post(() -> {
             txQueue.add(item);
@@ -5200,13 +5467,43 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** Bluetooth TX: raw BBS frame through the radio. */
+    /**
+     * Bluetooth TX: raw BBS frame through the radio.
+     * STATUS_OK from the link is TX-queue acceptance only
+     * (noteTransmitted starts the ACK timer there, as
+     * before); RF truth comes from the tx-status poll and
+     * the gateway ACK. Bad-frame = garbled over Bluetooth,
+     * nothing queued, nothing transmitted.
+     */
     private void sendBbsFrameBt(byte[] frame, int type,
                                 String dst, int msgId,
                                 int fragIndex) {
         Jl1Protocol.Frame decoded =
                 Jl1Protocol.decodeFrame(frame);
-        if (decoded == null) return;
+        if (decoded == null) {
+            // Was a silent return: transport waited for a
+            // transmission that never happened, no timer,
+            // no retry — a hang. Count it as a failed
+            // attempt instead.
+            synchronized (bbsRadioLock) {
+                if (bbsRadioTransport != null) {
+                    bbsRadioTransport.noteSendFailed(msgId,
+                            fragIndex);
+                }
+            }
+            ui.post(() -> {
+                bbsTxOutcome = BbsRadio.TX_OUTCOME_REFUSED;
+                bbsTxRefusedReason =
+                        "internal frame decode failed";
+                String text = BbsRadio.txRefusedText(
+                        bbsTxLabel, fragIndex, bbsTxFragCount,
+                        bbsTxAttempt, BbsRadio.MAX_ATTEMPTS,
+                        bbsTxRefusedReason);
+                bbsRadioAppend("⚠ " + text);
+                setBbsRadioStatus(text);
+            });
+            return;
+        }
         ferrite.jl1BbsFrame(type, dst, msgId,
                 decoded.fragIndex, decoded.fragCount,
                 decoded.flags, decoded.payload,
@@ -5222,10 +5519,73 @@ public class MainActivity extends Activity {
                             bbsRadioTransport
                                     .noteSendFailed(msgId,
                                             fragIndex);
-                            setBbsRadioStatus("Radio refused "
-                                    + "BBS frame: " + text
-                                    + " — retrying");
                         }
+                    }
+                    if (fragIndex < 0) return; // ACK frame
+                    if (status == FerriteLink.STATUS_OK) {
+                        bbsTxOutcome =
+                                BbsRadio.TX_OUTCOME_ACCEPTED;
+                        String line =
+                                BbsRadio.txAcceptedText(
+                                        bbsTxLabel, fragIndex,
+                                        decoded.fragCount,
+                                        bbsTxAttempt,
+                                        BbsRadio.MAX_ATTEMPTS,
+                                        bbsTxGateway);
+                        bbsRadioAppend("· " + line);
+                        if (bbsRadioSession.pending()) {
+                            setBbsRadioStatus(line);
+                        }
+                        bbsTxPollStart();
+                    } else {
+                        boolean garbled = status
+                                == FerriteLink
+                                        .STATUS_BAD_FRAME
+                                || (text != null && (text
+                                        .contains("garbled")
+                                        || text.contains(
+                                                "bad-frame")));
+                        bbsTxOutcome = garbled
+                                ? BbsRadio
+                                        .TX_OUTCOME_GARBLED
+                                : BbsRadio
+                                        .TX_OUTCOME_REFUSED;
+                        bbsTxRefusedReason = text == null
+                                ? FerriteLink.statusName(
+                                        status)
+                                : text;
+                        String line = garbled
+                                ? BbsRadio.txFragmentLabel(
+                                        bbsTxLabel, fragIndex,
+                                        decoded.fragCount,
+                                        bbsTxAttempt,
+                                        BbsRadio.MAX_ATTEMPTS)
+                                        + ": Bluetooth frame"
+                                        + " arrived garbled"
+                                        + " (bad-frame 0x80) —"
+                                        + " not queued on the"
+                                        + " radio, not"
+                                        + " transmitted; move"
+                                        + " closer to the radio"
+                                        + " / reconnect"
+                                        + (bbsTxAttempt
+                                                < BbsRadio
+                                                        .MAX_ATTEMPTS
+                                                ? "; ARQ retry"
+                                                        + " follows"
+                                                : "; no attempts"
+                                                        + " left")
+                                : BbsRadio.txRefusedText(
+                                        bbsTxLabel, fragIndex,
+                                        decoded.fragCount,
+                                        bbsTxAttempt,
+                                        BbsRadio.MAX_ATTEMPTS,
+                                        bbsTxRefusedReason);
+                        bbsRadioAppend("⚠ " + line);
+                        if (bbsRadioSession.pending()) {
+                            setBbsRadioStatus(line);
+                        }
+                        refreshBbsRadioUi();
                     }
                 }));
     }
@@ -5303,12 +5663,15 @@ public class MainActivity extends Activity {
         bbsRadioSession.beginPending("public-connect",
                 "connect", System.currentTimeMillis());
         bbsRadioTimedOut = false;
+        bbsTxBegin("CONNECT", gateway, true);
         bbsRadioAppend("> CONNECT " + gateway
-                + " (public room, no login)");
+                + " (public room, no login, MTU "
+                + bt.mtu() + ", "
+                + BbsRadio.fragmentSizeForMtu(bt.mtu())
+                + "-byte fragments)");
         if (!bbsPublicSend(json)) return;
-        setBbsRadioStatus("CONNECT sent via radio to "
-                + gateway + " — waiting for welcome… ("
-                + txHintBbs() + ")");
+        // Status/terminal per fragment come from the
+        // transport events; do not claim "sent" here.
         refreshBbsRadioUi();
     }
 
@@ -5339,11 +5702,11 @@ public class MainActivity extends Activity {
                 BbsPublic.Session.isBye(command)
                         ? "close" : "command",
                 System.currentTimeMillis());
+        String word = command.trim().split("\\s+")[0]
+                .toUpperCase(java.util.Locale.ROOT);
+        bbsTxBegin(word, bbsPublicSession.gateway(), true);
         bbsRadioAppend("> " + command);
         if (!bbsPublicSend(json)) return;
-        setBbsRadioStatus("Sent via radio — waiting for "
-                + "reply from "
-                + bbsPublicSession.gateway() + "…");
         refreshBbsRadioUi();
     }
 
@@ -5392,6 +5755,7 @@ public class MainActivity extends Activity {
         if (r.kind == BbsPublic.Kind.IGNORED) {
             return; // wrong sid/ctr/gateway: never show
         }
+        bbsTxPollGen++;
         bbsPublicMirror();
         bbsRadioTimedOut = false;
         if (r.kind == BbsPublic.Kind.WELCOME) {
@@ -5433,7 +5797,17 @@ public class MainActivity extends Activity {
 
     private void bbsRadioListGateways() {
         // Optional online lookup; never required to
-        // connect to the public room.
+        // connect to the public room. Never during a
+        // pending/active radio session: its result used to
+        // overwrite the Connecting status ("1 active
+        // gateway — tap Connect" while already connecting).
+        if (bbsRadioSession.pending()
+                || bbsPublicSession.active()
+                || bbsRadioSession.connected) {
+            bbsRadioAppend("— active-gateway lookup skipped:"
+                    + " radio session in progress —");
+            return;
+        }
         if (bbsClient == null || !bbsClient.isLoggedIn()) {
             // Optional online lookup only; connecting to
             // the public room never needs this login.
@@ -5454,6 +5828,11 @@ public class MainActivity extends Activity {
                         client.radioGateways();
                 ui.post(() -> {
                     bbsRadioBusy = false;
+                    if (bbsRadioSession.pending()
+                            || bbsPublicSession.active()) {
+                        refreshBbsRadioUi();
+                        return;
+                    }
                     if (gateways.isEmpty()) {
                         setBbsRadioStatus("No active gateway "
                                 + "right now — the home "
@@ -5607,6 +5986,13 @@ public class MainActivity extends Activity {
         bbsRadioSession.gateway = grant.gateway;
         bbsRadioSession.beginPending(grant.request, operation,
                 System.currentTimeMillis());
+        String txLabel = "connect".equals(operation)
+                ? "CONNECT (legacy grant)"
+                : "more".equals(operation) ? "MORE"
+                : "close".equals(operation) ? "BYE"
+                : command.trim().split("\\s+")[0]
+                        .toUpperCase(java.util.Locale.ROOT);
+        bbsTxBegin(txLabel, grant.gateway, false);
         bbsRadioAppend("> " + ("connect".equals(operation)
                 ? "CONNECT " + grant.gateway
                 : "more".equals(operation) ? "MORE"
@@ -5625,8 +6011,6 @@ public class MainActivity extends Activity {
             refreshBbsRadioUi();
             return;
         }
-        setBbsRadioStatus("Waiting for radio reply from "
-                + grant.gateway + "… (" + txHintBbs() + ")");
         refreshBbsRadioUi();
     }
 
