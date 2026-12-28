@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.35 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.39 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -206,18 +206,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.35.apk">
-      ⬇ Download JL1 Chat v0.2.35
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.39.apk">
+      ⬇ Download JL1 Chat v0.2.39
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.35</strong></li>
+      <li>Version <strong>0.2.39</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Size <strong>766 KB</strong></li>
+      <li>Size <strong>1.7 MB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>73e7614b938cae6512180bd29e66d9c7931fc53be5934b897990510a002f3101</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>f0b04fff2be1885dae4d575637c715b055d61d4edd29804db4f5fadfc7a09911</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -248,8 +248,15 @@
         A chronological All messages overview (broadcast + directed,
         received + sent) next to the channel and directed chats per
         callsign, with a red unread dot when new traffic
-        arrives elsewhere. Bubbles show only the message — callsign,
-        grid, GPS, distance, time and ACK status are one tap away.
+        arrives elsewhere. Messages are group-chat rows with a
+        monkey avatar, the sender callsign in colour and the time;
+        grid, GPS, distance and ACK details are one tap away.
+        Every sender keeps their own monkey (40 bundled heads,
+        assigned locally and kept across restarts — nothing
+        about avatars goes over the radio). Long texts turn the
+        composer red and split into sequential parts that send
+        automatically in order; a not-sent message gets a Resend
+        action on the message itself.
         Tap a station to chat with it right away (composer focused);
         the text field and Send button move up above the keyboard.
         Heard stations with time and signal strength.
@@ -295,10 +302,10 @@
         ⚠ Encrypted traffic may not be allowed on amateur/PMR/CB
         bands in many countries — checking your local rules is
         your responsibility.</li>
-      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick button (new)</strong>
+      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick Send</strong>
         Emoji and accented text send cleanly over Bluetooth and
-        Audio. A ⚡ Quick button beside Send opens the 16
-        templates (editable in the Quick Send tab) and sends
+        Audio. The **+** in the composer opens the 16
+        templates (editable via Edit in the chooser) and sends
         the tapped one to the open chat; the conversation chips
         scroll sideways, and Bluetooth sends queue with
         bad-frame auto-retry instead of failing.</li>
@@ -325,12 +332,13 @@
       <li><strong>⚡ Quick Send</strong>
         The 16 JL1 templates (01 CQ CQ CQ … 16 BEER TIME) with your callsign
         in front — the same ones as on the Monkey Talkie.</li>
-      <li><strong>📈 Audio scope + waterfall + clipping alert</strong>
-        Top half FFT spectrum with waveform, bottom half a scrolling
-        waterfall (about a third of the panel) in the Monkey Talkie
-        CW-decoder colours, for RX and TX.
-        Too loud? The scope flashes a red <strong>CLIPPING — TOO LOUD</strong>
-        border, so you know to turn the radio down.</li>
+      <li><strong>📈 VU bars + scope/waterfall overlay (new)</strong>
+        In audio mode the status strip shows RX and TX VU bars
+        (green, yellow towards too loud, red TOO LOUD at clipping).
+        Tap the strip for the full scope+waterfall in the Monkey
+        Talkie CW-decoder colours; tap beside it to close.
+        Long-press a station for Ping with PONG round-trip
+        feedback (audio mode; the Bluetooth link has no ping).</li>
       <li><strong>🐒 Monkey Talkie mode (experimental)</strong>
         Settings → Connection can switch from Audio to the radio itself
         over Bluetooth: received JL1 comes from the Monkey Talkie's own
@@ -398,13 +406,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.35.apk</code> (766 KB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.39.apk</code> (1.7 MB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.35.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.39.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -527,8 +535,8 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.35.apk</code>
-        and downloaded completely (766 KB) — download it again if it is smaller.</p>
+        Also check that the file is really called <code>JL1Chat-v0.2.39.apk</code>
+        and downloaded completely (1.7 MB) — download it again if it is smaller.</p>
     </details>
 
     <details>
@@ -615,18 +623,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.35.apk">
-      ⬇ Download JL1 Chat v0.2.35
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.39.apk">
+      ⬇ Download JL1 Chat v0.2.39
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.35</strong></li>
+      <li>Versie <strong>0.2.39</strong></li>
       <li><strong>Android 7.0+</strong></li>
-      <li>Grootte <strong>766 KB</strong></li>
+      <li>Grootte <strong>1.7 MB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>73e7614b938cae6512180bd29e66d9c7931fc53be5934b897990510a002f3101</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>f0b04fff2be1885dae4d575637c715b055d61d4edd29804db4f5fadfc7a09911</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -657,9 +665,16 @@
         Chronologisch totaaloverzicht van alle berichten (broadcast +
         gericht, ontvangen + verzonden) naast het kanaal en de gerichte
         chats per callsign, met een rood unread-bolletje
-        als er elders nieuwe berichten binnenkomen. Bubbels tonen
-        alleen het bericht — callsign, grid, GPS, afstand, tijd en
-        ACK-status zitten achter één tik. Tik op een station om
+        als er elders nieuwe berichten binnenkomen. Berichten zijn
+        groepschat-rijen met een aap-avatar, de callsign van de
+        afzender in kleur en de tijd; grid, GPS, afstand en
+        ACK-details zitten achter één tik. Elke afzender houdt zijn
+        eigen aap (40 ingebouwde koppen, lokaal toegewezen en
+        bewaard na herstart — over avatars gaat niets over de
+        radio). Te lange tekst maakt het invoerveld rood en splitst
+        in opeenvolgende delen die automatisch op volgorde
+        verzenden; een niet-verzonden bericht krijgt een
+        Resend-actie op het bericht zelf. Tik op een station om
         meteen te chatten (invoerveld gefocust); invoerveld en
         Send-knop schuiven mee omhoog boven het toetsenbord.
         Gehoorde stations met tijd en signaalsterkte. Een gericht bericht landt altijd
@@ -708,10 +723,10 @@
         ⚠ Versleuteld verkeer is op amateur-/PMR-/CB-banden in
         veel landen mogelijk niet toegestaan — de lokale regels
         controleren is jouw verantwoordelijkheid.</li>
-      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick-knop (nieuw)</strong>
+      <li><strong>😀 Emoji / UTF-8 + ⚡ Quick Send</strong>
         Emoji en tekst met accenten versturen schoon via
-        Bluetooth en Audio. Een ⚡ Quick-knop naast Send opent
-        de 16 templates (bewerkbaar in het Quick Send-tabblad)
+        Bluetooth en Audio. De **+** in het invoerveld opent
+        de 16 templates (bewerkbaar via Edit in de kiezer)
         en verstuurt de aangetikte naar de open chat; de
         gesprekschips scrollen zijwaarts en
         Bluetooth-verzendingen gaan in een wachtrij met
@@ -818,13 +833,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.35.apk</code> (766 KB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.39.apk</code> (1.7 MB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.35.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.39.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -952,8 +967,8 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.35.apk</code> heet en
-        volledig is gedownload (766 KB) — download opnieuw als het kleiner is.</p>
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.39.apk</code> heet en
+        volledig is gedownload (1.7 MB) — download opnieuw als het kleiner is.</p>
     </details>
 
     <details>

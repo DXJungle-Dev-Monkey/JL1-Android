@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.35.apk"><strong>⬇ Download JL1 Chat v0.2.35 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.39.apk"><strong>⬇ Download JL1 Chat v0.2.39 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  Android 7.0+ · 766 KB · no account, no server — your phone talks to the radio
+  Android 7.0+ · 1.7 MB · no account, no server — your phone talks to the radio
 </p>
 
 ---
@@ -46,7 +46,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.35.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.35.apk)
+- **Direct APK:** [JL1Chat-v0.2.39.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.39.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -55,10 +55,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.35 release APK:
+SHA-256 of the v0.2.39 release APK:
 
 ```
-73e7614b938cae6512180bd29e66d9c7931fc53be5934b897990510a002f3101
+f0b04fff2be1885dae4d575637c715b055d61d4edd29804db4f5fadfc7a09911
 ```
 
 ## Screenshots
@@ -72,7 +72,37 @@ SHA-256 of the v0.2.35 release APK:
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.35)
+## Features (v0.2.39)
+
+- **🐒 New DX Jungle look + monkey avatars (new)** — jungle
+  banner header, dark status strip with real state only,
+  light cream chat surface, yellow accents, and group-chat
+  message rows: a monkey avatar, the sender identity in
+  colour + time, and the text underneath, so in Channel you
+  always see who sent what. 40 bundled DX Jungle monkey
+  heads, fully offline: a new sender gets a random monkey
+  (unused ones first), fixed for that full identity
+  including SSID and kept across restarts — nothing about
+  avatars goes over the radio. Stations uses the same cream
+  colours; Quick Send lives under the composer's **+**.
+- **✂️ Long messages split and keep flowing (new)** — the
+  composer turns red over the byte limit and Send splits
+  the text into sequential parts that each fit, sent
+  strictly in order and automatically while the radio is
+  merely busy (busy parking, airtime pacing, no manual
+  Resend in between). A genuinely not-sent message gets a
+  **Resend** action on the message itself, and the app
+  auto-reconnects to the remembered Monkey Talkie.
+- **📍 Station Ping + analogue VU bars (new)** — long-press
+  a station for Ping with PONG round-trip feedback (audio
+  mode; the Monkey Talkie Bluetooth link has no ping
+  operation, so there the popup says so). In audio mode the
+  status strip shows RX and TX VU bars (green / yellow /
+  red TOO LOUD at clipping); tap the strip for the full
+  scope+waterfall overlay, tap beside it to close.
+  Relay/RP dedupe was hardened too: your own message
+  repeated by a repeater merges into the original row
+  with ↻ instead of duplicating.
 
 - **📻 BBS via Monkey Talkie + 🌐 BBS via internet** — the BBS
   tab exists only in Monkey Talkie (Bluetooth) mode and has
@@ -128,8 +158,8 @@ audio scope receiving a CQ.
   shows '?' for emoji glyphs, chat bubbles show the real
   emoji). Quick Send templates are byte-aware (max 48 UTF-8
   bytes).
-- **⚡ Quick button beside Send + editable templates (new)** —
-  a ⚡ Quick button next to the composer's Send button opens
+- **⚡ Quick Send under the composer + editable templates** —
+  the composer's **+** button opens
   the 16 templates and sends the tapped one to the open chat
   (directed with ACK in a station chat, broadcast in
   Channel/All messages); it hides while typing so the composer
@@ -585,7 +615,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.35 (versionCode 39).
+target SDK 34, version 0.2.39 (versionCode 44).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
