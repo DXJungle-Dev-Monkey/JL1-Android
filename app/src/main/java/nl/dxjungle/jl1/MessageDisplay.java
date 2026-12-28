@@ -85,6 +85,18 @@ public final class MessageDisplay {
         Display d = new Display();
         String original = raw == null ? "" : raw.trim();
         if (original.isEmpty()) return d;
+        // Firmware relay annotation "[via CALL h1]" is system
+        // info, never message text (field 2026-12-28: it showed
+        // raw in the row, grid and all, when a long log
+        // message's continuation part carried it). Strip it
+        // before tokenising so the trailing grid before it is
+        // recognised as location too. The ↻ via detail is
+        // shown separately by the caller.
+        original = original.replaceFirst(
+                "(?i)\\s*\\[\\s*via\\s+\\S+"
+                        + "(?:\\s+h[0-9]{1,3})?\\s*\\]\\s*$",
+                "").trim();
+        if (original.isEmpty()) return d;
         if (ack) {
             // "ACK SRC > DST msg N" is pure system info; the
             // route lives in the details view.

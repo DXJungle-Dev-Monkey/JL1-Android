@@ -242,6 +242,13 @@ public final class MessageHistory {
             total++;
             Integer n = counts.get(r.chatKey);
             counts.put(r.chatKey, n == null ? 1 : n + 1);
+            // Overheard directed also sits in Channel: its
+            // unread counts there too (v0.2.37 audit).
+            if (r.alsoChannel
+                    && !"*".equals(r.chatKey)) {
+                Integer c = counts.get("*");
+                counts.put("*", c == null ? 1 : c + 1);
+            }
         }
         if (total > 0) counts.put(UnreadChats.ALL, total);
         return counts;
@@ -257,7 +264,8 @@ public final class MessageHistory {
         boolean all = UnreadChats.ALL.equals(chatKey);
         int changed = 0;
         for (Record r : records) {
-            if (r.unread && (all || chatKey.equals(r.chatKey))) {
+            if (r.unread && (all || chatKey.equals(r.chatKey)
+                    || ("*".equals(chatKey) && r.alsoChannel))) {
                 r.unread = false;
                 changed++;
             }

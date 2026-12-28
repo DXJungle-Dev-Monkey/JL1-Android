@@ -421,9 +421,12 @@ accepted" (link STATUS_OK), "really transmitted" (2),
 reported as separate stages; older firmware without the
 byte is reported as such, never guessed. On small-MTU
 links (MTU < 100, e.g. 23) BBS fragments shrink to
-32 bytes and link frames over 64 bytes use an XL GATT
-profile (10 B chunks/250 ms, slow retry 8 B/350 ms,
-callback gap) — field 2026-12-26: an ~86-byte BBS link
+32 bytes and multi-chunk link frames use an XL GATT
+profile (20 B chunks at 70 ms pace, slow retry 120 ms,
+callback gap 30/50 ms — tightened 2026-12-26 evening:
+250/350 ms pacing pushed 3-chunk frames past the BT
+module/stack partial-frame window and every one
+bad-framed) — field 2026-12-26: an ~86-byte BBS link
 frame at MTU 23 garbled over Bluetooth on every attempt
 (bad-frame 0x80, nothing queued, no TX). and can change it with binary
 JL1 sub-op 4: `[4][on u8][key_len u8][passphrase UTF-8]`,
@@ -485,6 +488,68 @@ Firmware without the extension is never sent these bytes:
   (○ Disconnected / ◐ Connecting / ● Connected / ◐ Waiting /
   ⚠ Timeout) with gateway + session; MORE is only enabled
   when the gateway said a next part exists, BYE disconnects.
+
+## JL1 link fragmentation (v0.2.35)
+
+The Bluetooth module path probabilistically corrupts
+multi-chunk frames over 40 B on the wire: 2-chunk frames
+(≤40 B) essentially always succeed, a 49 B 3-chunk frame
+failed 5/5 attempts at every pace (field 2026-12-26). The
+structural fix is app-side fragmentation so no wire frame
+exceeds 40 B:
+
+- HELLO caps bit **32** (`CAP_JL1_FRAGMENT`, caps `0x38`
+  with JL1+BBS) advertises support. Without the bit the app
+  sends whole frames exactly as before.
+- With the bit, any JL1 request (type `0x65`, every sub-op:
+  directed/CQ/quick/ENC-set/BBS frame) whose wire frame
+  would exceed 40 B is split in the common send path into
+  **sub-op 6** fragments: `[6][frag_id u8][index u8]
+  [count u8][slice...]`, 28 B slices (38 B wire frames
+  including type/seq/CRC/COBS/delimiter). Slices
+  concatenate to the original JL1 request payload
+  (`[sub_op][body...]`); `frag_id` increments per
+  fragmented request (u8 wrap). Firmware bounds: count
+  2..16, slice ≤64 B, total ≤240 B.
+- Fragments go sequentially, ack-gated: each non-final
+  fragment is answered in the normal JL1 answer format
+  `[link status 0][6][frag_id][index][frag status]`
+  (frag status 0 = stored, 2 = error — error aborts the
+  send with a clear message) and the next fragment waits
+  for that ack.
+  Bad-frame or ack timeout (3 s) retries only that
+  fragment, frame-atomic on the slow profile (20 B chunks,
+  pace 70 ms normal / 120 ms slow, unchanged), bounded
+  like the existing bad-frame retries; duplicate/stale
+  acks are tolerated. The final fragment returns the real
+  JL1 answer in the normal format (queued msg id, refusal,
+  ENC state), handled exactly as an unfragmented answer; a
+  duplicate final fragment returns the radio's cached
+  answer, so retrying it cannot re-execute. A `STATUS_BUSY`
+  answer restarts the whole request under a fresh
+  `frag_id` (the cached busy answer would repeat
+  otherwise).
+- Console: `debug: JL1 fragmented into N link frames
+  (<=40 B each)` per fragmented send.
+
+- Split composer messages (v0.2.38, hardened v0.2.39):
+  parts are offered strictly one at a time — part N+1
+  only after the radio accepted part N, paced on part
+  N's estimated airtime. A busy/transient refusal (radio
+  still transmitting / in its ACK cycle; not queued, so
+  retrying cannot duplicate) parks the request in the
+  send queue ahead of later sends but behind the subscribe
+  renew, retrying automatically for ~5.5 minutes with a
+  10 s backoff cap; bad-frame retries for chat sends and
+  a full app send queue wait the same way. Only a dropped
+  connection, a definitive refusal, or the full budget
+  surfaces a Resend, on that part alone; waiting parts
+  then continue automatically after it.
+- Long log messages (head + continuation parts) re-run the
+  relay/echo merge when the completed text arrives, so a
+  `[via CALL h1]` annotation carried in a continuation part
+  merges into the original row (↻ via detail) instead of
+  leaving a duplicate row with raw grid/via text.
 
 ## Relay ext-trailer + RP repeats (v0.2.25)
 

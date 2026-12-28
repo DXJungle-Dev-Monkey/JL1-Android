@@ -102,6 +102,28 @@ public class MainActivity extends Activity {
     static final int WHITE = Color.WHITE;
     /** Wordmark green: "DX" in Monkey Talkie green, "JUNGLE" in white. */
     static final int DX_GREEN = GREEN;
+    // v0.2.36 look (operator mockup 2026-12-28): jungle banner
+    // header, dark status strip, light cream chat surface with
+    // group-chat rows (monkey avatar + coloured identity +
+    // time), yellow accents, dark bottom bar. The other tabs
+    // keep the dark jungle panels above.
+    static final int CREAM = Color.parseColor("#FAF3E1");
+    static final int CREAM_PANEL = Color.parseColor("#FFFDF6");
+    static final int CREAM_LINE = Color.parseColor("#E3D9BE");
+    static final int INK = Color.parseColor("#20301F");
+    static final int INK_MUTED = Color.parseColor("#77806C");
+    static final int YELLOW = Color.parseColor("#FFC91F");
+    static final int YELLOW_TEXT = Color.parseColor("#241C00");
+    static final int RED = Color.parseColor("#D93A2B");
+    static final int RED_BG = Color.parseColor("#FDE9E6");
+    static final int HEADER_BG = Color.parseColor("#0B120C");
+    /** Sender-name colours on cream, picked per identity. */
+    static final int[] NAME_COLORS = {
+            Color.parseColor("#14532D"), Color.parseColor("#B91C1C"),
+            Color.parseColor("#1D4ED8"), Color.parseColor("#7C2D12"),
+            Color.parseColor("#6D28D9"), Color.parseColor("#0F766E"),
+            Color.parseColor("#A16207"), Color.parseColor("#BE185D"),
+    };
 
     /**
      * The operator's Quick Send templates (editable in the
@@ -129,6 +151,10 @@ public class MainActivity extends Activity {
         AckTracker.Entry ackEntry;
         /** Refusal/failure reason shown on the bubble, or "". */
         String failReason = "";
+        /** Not-sent/resend state (v0.2.37): Resend on the row. */
+        final ResendState resend = new ResendState();
+        /** Quick Send template index via BT, -1 = plain text. */
+        int quickIndex = -1;
         /** Retransmissions collapsed into this bubble (dedupe). */
         int repeatCount = 1;
         /** Plain text as typed, for manual Send again (v0.2.16):
@@ -150,8 +176,48 @@ public class MainActivity extends Activity {
          *  ↻ count, who repeated it, hop/path detail. The
          *  repeat itself never becomes a second bubble. */
         int relayCount;
+        /** Last repeat signature counted (↻ inflation guard). */
+        String lastRelaySig = "";
         String relayVia = "";
         String relayDetail = "";
+        /** Split-message chain this part belongs to
+         *  (v0.2.38, BT only); null for a single message. */
+        SplitChain splitChain;
+        int splitIndex = -1;
+        int splitCount;
+    }
+
+    /**
+     * One split composer message in Monkey Talkie mode
+     * (v0.2.38): parts are offered strictly one at a time
+     * through SplitSendSequencer — part N+1 only after the
+     * radio accepted part N — so a part can never run into
+     * the radio still transmitting the previous one and
+     * land on a manual Resend. Transient BUSY answers are
+     * retried automatically inside FerriteClient (busy
+     * parking); only a definitive failure stops the chain,
+     * with Resend on that part alone and the parts behind
+     * it waiting to continue automatically after it.
+     */
+    static final class SplitChain {
+        final java.util.List<Msg> msgs = new ArrayList<>();
+        final java.util.List<String> parts;
+        final String dst;
+        final SendRouter.Route route;
+        final SplitSendSequencer sequencer;
+
+        SplitChain(java.util.List<String> parts, String dst,
+                   SendRouter.Route route) {
+            this.parts = parts;
+            this.dst = dst;
+            this.route = route;
+            this.sequencer = new SplitSendSequencer(parts.size());
+        }
+    }
+
+    /** Bluetooth send completion: true = radio accepted it. */
+    private interface BtSendDone {
+        void onDone(boolean accepted);
     }
 
     /** Result of addIncoming: the bubble + whether it was a repeat. */
@@ -197,6 +263,15 @@ public class MainActivity extends Activity {
     private LinearLayout chatPickerLayout;
     private HorizontalScrollView chatPickerScroll;
     private boolean btEverReady;
+    /**
+     * Address that once reached ready (persisted, v0.2.37):
+     * auto-reconnect keeps retrying the remembered radio
+     * even when this app session never got ready yet (radio
+     * off at app start) — before, that first failure stopped
+     * reconnecting entirely. A never-ready tapped device
+     * still does not retry forever.
+     */
+    private String btReadyAddress = "";
     private String btAddress = "";
     private String btName = "";
     private String btStatusText = "Not connected";
@@ -205,11 +280,11 @@ public class MainActivity extends Activity {
     private final Map<String, Msg> btLongMessages = new java.util.HashMap<>();
     /** Long-message heads that were retransmissions: skip their parts. */
     private final java.util.Set<String> btDupLongHeads =
-            new java.util.HashSet<>();
+            new java.util.LinkedHashSet<>();
     /** Retransmission dedupe, shared by BT log and acoustic RX. */
     private final MessageDedupe dedupe = new MessageDedupe();
     private final Map<String, Msg> dedupeBubbles =
-            new java.util.HashMap<>();
+            new LinkedHashMap<>();
     /** Periodic HELLO beacon (Stations tab); see BeaconController. */
     private BeaconController beacon;
     /** Sent directed messages and their ACK check (v0.2.15). */
@@ -376,11 +451,40 @@ public class MainActivity extends Activity {
 
     private FrameLayout content;
     private TextView headerStatus;
+    /** Status-strip state dot + right-hand mode/frequency. */
+    private TextView statusDot;
+    private TextView statusRight;
+    private LinearLayout statusStrip;
+    /**
+     * Analogue VU strip (v0.2.37, Audio mode only): RX and
+     * TX bars under the status strip; tapping the strip
+     * opens the full scope+waterfall overlay, tapping
+     * beside it closes it again. In Monkey Talkie mode the
+     * strip and overlay stay hidden — the radio is the
+     * station, there is no phone audio to meter.
+     */
+    private LinearLayout vuRow;
+    private VuBarView vuRx;
+    private VuBarView vuTx;
+    private FrameLayout scopeOverlay;
+    /** Outstanding station pings (v0.2.37, audio path). */
+    private final PingTracker pingTracker = new PingTracker();
+    /** Open station popup's ping line/button, when shown. */
+    private TextView pingStatusView;
+    private Button pingButton;
+    private String pingPopupIdentity = "";
+    /**
+     * Monkey avatar per sender identity (v0.2.36): random on
+     * first sight, then fixed for that station, persisted in
+     * prefs ("avatarMap"). Local only — never on the radio.
+     */
+    private AvatarAssigner avatars;
     private Button[] tabButtons;
     private ScrollView chatScroll;
     private LinearLayout chatList;
     private EditText composer;
     private Button composerQuick;
+    private TextView composerCounter;
     private TextView btLogView;
     private LinearLayout btDeviceList;
     private boolean rxOn;
@@ -390,6 +494,10 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         prefs = getSharedPreferences("jl1", MODE_PRIVATE);
         bbsSecrets = new BbsSecretStore(prefs);
+        avatars = new AvatarAssigner(
+                AvatarAssigner.decode(
+                        prefs.getString("avatarMap", "")),
+                new java.util.Random());
         callsign = prefs.getString("callsign", SendLocation.DEFAULT_CALLSIGN);
         grid = prefs.getString("grid", "");
         sendLocation = SendLocation.Mode.fromOrdinal(prefs.getInt("sendLocation", 0));
@@ -421,6 +529,7 @@ public class MainActivity extends Activity {
         btPin = prefs.getString("btPin", "");
         btAddress = prefs.getString("btAddress", "");
         btName = prefs.getString("btName", "");
+        btReadyAddress = prefs.getString("btReadyAddress", "");
         // Persisted-state sanity (v0.2.16): a bad stored value
         // must never brick every restart (speed/favourite out
         // of range crashed, a rejected callsign threw in
@@ -553,12 +662,27 @@ public class MainActivity extends Activity {
 
         rootFrame = new FrameLayout(this);
         rootFrame.addView(buildRoot());
+        // Scope+waterfall overlay above the whole UI (chat
+        // stays untouched underneath); splash above that.
+        scopeOverlay = buildScopeOverlay();
+        rootFrame.addView(scopeOverlay);
         rootFrame.addView(buildSplash(rootFrame));
         applyKeyboardInsets(rootFrame);
         setContentView(rootFrame);
         showTab(0);
         requestPermissionsIfNeeded();
         ui.postDelayed(this::tickLoop, 1000);
+    }
+
+    @Override public void onBackPressed() {
+        // Back closes the waterfall overlay first; the chat
+        // underneath (scroll, composer, keyboard) is intact.
+        if (scopeOverlay != null
+                && scopeOverlay.getVisibility() == View.VISIBLE) {
+            hideScopeOverlay();
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override protected void onResume() {
@@ -589,7 +713,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, dst, broadcast, text,
                             snr, null, false, msgId, false, false, "", null, "");
-                    if (!in.duplicate) playRxSound();
+                    if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
                 });
             }
             @Override public void onAck(String from, int msgId, int bitmap, Double snr) {
@@ -602,11 +726,16 @@ public class MainActivity extends Activity {
             @Override public void onHeard(String identity, Double snr, String grid) {
                 ui.post(() -> noteStation(identity, snr, grid));
             }
+            @Override public void onPong(String from, Double snr) {
+                // PONG is station status, never a chat bubble
+                // or unread badge (v0.2.37 ping).
+                ui.post(() -> handlePong(from));
+            }
             @Override public void onCq(String from, String text, Double snr) {
                 ui.post(() -> {
                     Incoming in = addIncoming(from, BROADCAST, true,
                             "CQ: " + text, snr);
-                    if (!in.duplicate) playRxSound();
+                    if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
                 });
             }
             @Override public void onChatRelay(String from, String dst,
@@ -617,7 +746,7 @@ public class MainActivity extends Activity {
                     Incoming in = addIncoming(from, dst, broadcast,
                             text, snr, null, false, msgId,
                             encrypted, decrypted, prefix, relay, "");
-                    if (!in.duplicate) playRxSound();
+                    if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
                 });
             }
             @Override public void onCqRelay(String from, String text,
@@ -628,7 +757,7 @@ public class MainActivity extends Activity {
                             decrypted ? "CQ: " + text : text, snr,
                             null, false, -1, encrypted, decrypted,
                             prefix, relay, "");
-                    if (!in.duplicate) playRxSound();
+                    if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
                 });
             }
             @Override public void onRepeat(String from, String dst,
@@ -645,7 +774,7 @@ public class MainActivity extends Activity {
                     Incoming in = addIncoming(from, BROADCAST, true,
                             "HELLO" + (grid == null || grid.isEmpty() ? "" : " " + grid)
                                     + (info.isEmpty() ? "" : " — " + info), null);
-                    if (!in.duplicate) playRxSound();
+                    if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
                 });
             }
         });
@@ -660,9 +789,14 @@ public class MainActivity extends Activity {
     private void tickLoop() {
         synchronized (session) { session.tick(); }
         bbsRadioTick();
+        pingTimeoutTick();
         if (psk != null) psk.tick();
         audioWatchdogTick();
         refreshAckProgress();
+        refreshStatusStrip();
+        // Radio STATUS (identity/ENC) can land while text is
+        // already typed; keep the counter/red state honest.
+        if (currentTab == TAB_CHATS) updateComposerCounter();
         ui.postDelayed(this::tickLoop, 1000);
     }
 
@@ -1017,10 +1151,17 @@ public class MainActivity extends Activity {
         showTab(TAB_SETTINGS);
     }
 
-    /** Outgoing text with the chosen location appended, radio-style. */
+    /**
+     * Outgoing text with the grid appended, radio-style. GPS
+     * coordinates only ride on beacons (2026-12-26), never on
+     * normal chat/CQ — saves bytes in the 64-byte fragment.
+     */
     private String withLocation(String text) {
-        return SendLocation.appendLocation(text, sendLocation, effectiveGrid(),
-                hasFreshPhoneFix(), phoneLat, phoneLon);
+        return SendLocation.appendLocation(text,
+                sendLocation == SendLocation.Mode.OFF
+                        ? SendLocation.Mode.OFF
+                        : SendLocation.Mode.GRID,
+                effectiveGrid(), false, 0, 0);
     }
 
     // ------------------------------------------------------------ distance
@@ -1176,6 +1317,11 @@ public class MainActivity extends Activity {
         } else {
             builder.setNegativeButton("Cancel", (d, w) -> {
                 setStatus("TX cancelled — " + what + " not sent");
+                if (item.type == Jl1Protocol.TYPE_PING
+                        && item.dst != null) {
+                    pingTracker.cancel(item.dst);
+                    refreshPingPopup();
+                }
                 if (item.onCancelled != null) {
                     item.onCancelled.run();
                 }
@@ -1199,6 +1345,13 @@ public class MainActivity extends Activity {
                 // ACK timer runs from the real transmission.
                 synchronized (session) {
                     session.noteTransmitted(item.msgId);
+                }
+                // Ping round-trip clock likewise starts when
+                // the PING really left the speaker.
+                if (item.type == Jl1Protocol.TYPE_PING
+                        && item.dst != null) {
+                    pingTracker.markTransmitted(item.dst,
+                            System.currentTimeMillis());
                 }
                 if (item.onPlayed != null) item.onPlayed.run();
                 if (txDialog != null && txDialog.isShowing()) {
@@ -1263,12 +1416,9 @@ public class MainActivity extends Activity {
         if (sendLocation != SendLocation.Mode.OFF) {
             String g = effectiveGrid();
             if (g != null && !g.trim().isEmpty()) {
+                // Grid only: GPS coordinates ride on beacons
+                // only, not normal messages (2026-12-26).
                 sb.append(' ').append(g.trim().toUpperCase(Locale.US));
-                if (sendLocation == SendLocation.Mode.GRID_GPS
-                        && hasFreshPhoneFix()) {
-                    sb.append(' ').append(SendLocation
-                            .formatCoordinates(phoneLat, phoneLon));
-                }
             }
         }
         sb.append(' ');
@@ -1320,6 +1470,225 @@ public class MainActivity extends Activity {
             toast(e.getMessage());
             setStatus(e.getMessage());
         }
+    }
+
+    /**
+     * Composed-length estimate for the composer text, mirroring
+     * the radio compose path in BT mode (identity/grid/loc-mode
+     * from STATUS; location dropped whole when it does not fit,
+     * refusal only over 64 — ENC payload cap 120) and the app
+     * compose in Audio mode. Null when it cannot be estimated
+     * (BT identity not known yet, audio ENC has its own guard).
+     */
+    private ComposeLength.Result composeEstimate(String words) {
+        boolean broadcast = UnreadChats.ALL.equals(currentChat)
+                || BROADCAST.equals(currentChat);
+        if (connectionMode == 1) {
+            if (radioStatus == null || !radioStatus.identityKnown
+                    || radioStatus.identity.isEmpty()) return null;
+            String loc = ComposeLength.locationSuffix(
+                    radioStatus.locMode, radioStatus.grid,
+                    radioStatus.hasPos, radioStatus.lat,
+                    radioStatus.lon);
+            return ComposeLength.radio(radioStatus.identity, words,
+                    broadcast, loc,
+                    radioStatus.encKnown && radioStatus.encOn);
+        }
+        if (audioEncryptionOn()) return null;
+        String loc = sendLocation == SendLocation.Mode.OFF ? ""
+                : ComposeLength.locationSuffix(
+                        sendLocation == SendLocation.Mode.GRID_GPS
+                                ? 2 : 1,
+                        effectiveGrid(), hasFreshPhoneFix(),
+                        phoneLat, phoneLon);
+        return ComposeLength.audio(words, loc);
+    }
+
+    /**
+     * Word budget for one composer message: the bytes left
+     * for the typed words after identity/location/ENC
+     * overhead, mirroring composeEstimate's compose paths.
+     * Every split part is counted with its own prefix this
+     * way. -1 when it cannot be known yet (BT identity not
+     * read) — then over-long text is refused, never split
+     * blind.
+     */
+    private int composerWordBudget(String words) {
+        boolean broadcast = UnreadChats.ALL.equals(currentChat)
+                || BROADCAST.equals(currentChat);
+        if (connectionMode == 1) {
+            if (radioStatus == null || !radioStatus.identityKnown
+                    || radioStatus.identity.isEmpty()) return -1;
+            String identity = radioStatus.identity;
+            String loc = ComposeLength.locationSuffix(
+                    radioStatus.locMode, radioStatus.grid,
+                    radioStatus.hasPos, radioStatus.lat,
+                    radioStatus.lon);
+            int locBytes = loc.isEmpty() ? 0
+                    : 1 + ComposeLength.utf8Bytes(loc);
+            if (radioStatus.encKnown && radioStatus.encOn) {
+                String prefix = (broadcast && startsWithCq(words)
+                        ? "CQ " : "") + identity;
+                return ComposeLength.MAX_ENC_PAYLOAD
+                        - (1 + ComposeLength.utf8Bytes(prefix)
+                                + locBytes + 1 + 12 + 16);
+            }
+            return ComposeLength.MAX_PLAIN
+                    - ComposeLength.utf8Bytes(identity)
+                    - 1 - locBytes;
+        }
+        if (audioEncryptionOn()) {
+            return Jl1Crypto.maxWordsBytes(encPrefix(false));
+        }
+        String loc = sendLocation == SendLocation.Mode.OFF ? ""
+                : ComposeLength.locationSuffix(
+                        sendLocation == SendLocation.Mode.GRID_GPS
+                                ? 2 : 1,
+                        effectiveGrid(), hasFreshPhoneFix(),
+                        phoneLat, phoneLon);
+        return ComposeLength.MAX_PLAIN
+                - (loc.isEmpty() ? 0
+                        : 1 + ComposeLength.utf8Bytes(loc));
+    }
+
+    /** Broadcast text opening with the CQ token. */
+    private static boolean startsWithCq(String words) {
+        String t = words == null ? "" : words.trim();
+        return t.length() >= 2
+                && t.substring(0, 2).equalsIgnoreCase("CQ")
+                && (t.length() == 2 || t.charAt(2) == ' ');
+    }
+
+    /**
+     * How the current composer text would go out: one part
+     * when it fits, sequential parts when it is over the
+     * byte limit (each part counted with its own prefix),
+     * or an empty list when splitting cannot make it fit
+     * safely (budget unknown/too small, or more parts than
+     * the send queue should swallow at once).
+     */
+    private List<String> composerParts(String text) {
+        int budget = composerWordBudget(text);
+        if (budget <= 0) return new ArrayList<>();
+        boolean broadcast = UnreadChats.ALL.equals(currentChat)
+                || BROADCAST.equals(currentChat);
+        String body = text;
+        // Only the radio compose path strips the CQ token;
+        // in Audio mode it is plain words and stays counted.
+        boolean cq = connectionMode == 1 && broadcast
+                && startsWithCq(text);
+        if (cq) body = text.trim().substring(2).trim();
+        List<String> parts = ComposeSplit.split(body, budget);
+        if (parts.size() > SendRouter.MAX_QUEUED_SENDS) {
+            return new ArrayList<>();
+        }
+        if (cq && !parts.isEmpty()) {
+            parts.set(0, "CQ " + parts.get(0));
+        }
+        return parts;
+    }
+
+    /**
+     * Send button: fits = one message as before; over the
+     * limit = split into sequential messages through the
+     * same send path (own bubble and ACK state per part,
+     * in order via the existing queues). Only when a split
+     * cannot be made safely does the old refusal show, with
+     * the typed text kept for shortening.
+     */
+    private void sendComposerText() {
+        if (composer == null) return;
+        String text = composer.getText().toString().trim();
+        if (text.isEmpty()) return;
+        String dst = UnreadChats.ALL.equals(currentChat)
+                ? BROADCAST : currentChat;
+        ComposeLength.Result est = composeEstimate(text);
+        boolean over = est != null && !est.fits();
+        if (!over && audioEncryptionOn()) {
+            over = !encRefusalFor(text).isEmpty();
+        }
+        if (!over) {
+            composer.setText("");
+            sendText(text, dst);
+            return;
+        }
+        List<String> parts = composerParts(text);
+        if (parts.size() < 2) {
+            String refusal = audioEncryptionOn()
+                    && !encRefusalFor(text).isEmpty()
+                    ? encRefusalFor(text)
+                    : est != null ? est.refusal()
+                    : "Not sent — too long to split safely; "
+                            + "shorten it and resend.";
+            toast(refusal);
+            setStatus(refusal);
+            return;
+        }
+        composer.setText("");
+        setStatus("Sending as " + parts.size()
+                + " messages (too long for one)…");
+        if (connectionMode == 1) {
+            // Monkey Talkie: strictly sequential parts
+            // (v0.2.38 field bug: offering all parts at once
+            // made part 2 hit the radio mid-TX, exhaust its
+            // busy retries and land on a manual Resend).
+            sendSplitViaMonkey(parts, dst);
+            return;
+        }
+        // Audio: the session queues frames one at a time on
+        // the modem; there is no busy refusal to run into.
+        for (String part : parts) {
+            sendText(part, dst);
+        }
+    }
+
+    /**
+     * Live byte counter above the composer. Over the limit
+     * the text field itself turns clearly red (field bug
+     * 2026-12-27: the counter was right but typing past it
+     * looked fine) and the counter says the text will go
+     * out as N sequential messages — or that it cannot be
+     * split and must be shortened.
+     */
+    private void updateComposerCounter() {
+        if (composerCounter == null || composer == null) return;
+        String words = composer.getText().toString();
+        ComposeLength.Result r = words.trim().isEmpty()
+                ? null : composeEstimate(words);
+        boolean encOver = !words.trim().isEmpty()
+                && audioEncryptionOn()
+                && !encRefusalFor(words).isEmpty();
+        if (r == null && !encOver) {
+            composerCounter.setVisibility(View.GONE);
+            composer.setBackground(rounded(CREAM_PANEL,
+                    dp(22), CREAM_LINE));
+            return;
+        }
+        boolean over = encOver || (r != null && !r.fits());
+        composer.setBackground(over
+                ? rounded(RED_BG, dp(22), RED, 2)
+                : rounded(CREAM_PANEL, dp(22), CREAM_LINE));
+        composerCounter.setVisibility(View.VISIBLE);
+        String label = r != null ? r.counter()
+                : ComposeLength.utf8Bytes(words.trim())
+                        + " bytes";
+        if (over) {
+            List<String> parts = composerParts(words.trim());
+            label += parts.size() >= 2
+                    ? " · too long for one — Send splits it "
+                            + "into " + parts.size()
+                            + " messages"
+                    : " · too long — shorten it";
+        } else if (r != null && r.locationDropped) {
+            label += " · location dropped (no room)";
+        }
+        composerCounter.setText(label);
+        composerCounter.setTextColor(over ? RED
+                : r != null && r.locationDropped
+                        ? Color.parseColor("#A16207")
+                        : INK_MUTED);
+        composerCounter.setTypeface(over
+                ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
     }
 
     private void sendText(String rawText, String dst) {
@@ -1423,6 +1792,89 @@ public class MainActivity extends Activity {
     /** "Send HELLO" button, one-shot; the beacon repeats this. */
     private void sendHello() {
         sendHelloEntry(SendRouter.Entry.HELLO, "HELLO");
+    }
+
+    /**
+     * Station ping from the station popup (v0.2.37). Audio
+     * mode only: the Monkey Talkie link has no ping
+     * operation (binary JL1 sub-ops are status/send/CQ/
+     * quick/ENC/BBS/fragment), and inventing one would
+     * need new firmware — the popup says so and disables
+     * the button there instead. One ping at a time per
+     * station; feedback lands in the popup, the status
+     * strip and a toast. PONG never becomes a chat bubble.
+     */
+    private void pingStation(String identity) {
+        if (connectionMode == 1) {
+            toast("Ping is audio-mode only — the Monkey "
+                    + "Talkie link has no ping operation");
+            return;
+        }
+        if (!pingTracker.start(identity,
+                System.currentTimeMillis())) {
+            toast("Ping to " + identity
+                    + " already waiting for PONG");
+            return;
+        }
+        try {
+            synchronized (session) { session.ping(identity); }
+        } catch (Exception e) {
+            pingTracker.cancel(identity);
+            toast(e.getMessage());
+            setStatus(e.getMessage());
+            refreshPingPopup();
+            return;
+        }
+        String msg = "📡 Ping to " + identity + " queued — "
+                + txHint() + ", then waiting for PONG"
+                + (rxOn ? "" : " (turn RX on to hear it)");
+        setStatus(msg);
+        toast(msg);
+        refreshPingPopup();
+    }
+
+    /** Decoded PONG addressed to us: close the ping out. */
+    private void handlePong(String from) {
+        long rtt = pingTracker.onPong(from,
+                System.currentTimeMillis());
+        if (rtt < 0) {
+            // Unsolicited PONG: station heard (onHeard did
+            // that), nothing else to show.
+            return;
+        }
+        String msg = "📡 PONG from " + from + " · "
+                + String.format(Locale.US, "%.1f",
+                        rtt / 1000.0) + " s round trip";
+        setStatus(msg);
+        toast(msg);
+        refreshPingPopup();
+    }
+
+    /** Ping timeouts, driven from the 1 s tick loop. */
+    private void pingTimeoutTick() {
+        for (String identity : pingTracker.expire(
+                System.currentTimeMillis())) {
+            String msg = "📡 No PONG from " + identity
+                    + " — ping timed out";
+            setStatus(msg);
+            toast(msg);
+            refreshPingPopup();
+        }
+    }
+
+    /** Keep an open station popup's ping line honest. */
+    private void refreshPingPopup() {
+        if (pingStatusView == null || pingButton == null) {
+            return;
+        }
+        boolean pending = pingTracker.isPending(
+                pingPopupIdentity);
+        pingButton.setEnabled(connectionMode == 0 && !pending);
+        if (pending) {
+            pingStatusView.setText("📡 Ping sent — waiting "
+                    + "for PONG from " + pingPopupIdentity
+                    + "…");
+        }
     }
 
     /**
@@ -1558,14 +2010,18 @@ public class MainActivity extends Activity {
         Msg m = new Msg();
         m.from = effectiveIdentity(); m.dst = dst; m.mine = true;
         m.viaBt = true;
+        m.quickIndex = quickIndex;
         // The radio encrypts (or not) with its own key; mark
         // the bubble only when STATUS says ENC is on.
         m.encrypted = radioStatus != null && radioStatus.encKnown
                 && radioStatus.encOn;
         m.at = System.currentTimeMillis();
-        String text = null;
+        String text;
         if (route == SendRouter.Route.BT_QUICK) {
             m.text = quickTemplates[quickIndex];
+            // Template words as rawText too, so a not-sent
+            // Quick Send can Resend (and survives restart).
+            text = m.text;
         } else {
             text = rawText == null ? "" : rawText.trim();
             m.text = text;
@@ -1574,20 +2030,47 @@ public class MainActivity extends Activity {
         if (route == SendRouter.Route.BT_DIRECTED) {
             m.ackEntry = ackTracker.register(dst, text, -1, m.at, m);
         }
+        addOwnMessage(dst, m);
+        executeBtSend(m, route, text, quickIndex, label);
+    }
+
+    /**
+     * Run one Bluetooth send for an existing own-message row
+     * (first send and Resend share this, v0.2.37): Resend
+     * reuses the same row, so a failed part never duplicates
+     * and split parts keep their order. Not connected =
+     * visibly not sent with a Resend action on the row;
+     * nothing is queued for later surprise TX.
+     */
+    private void executeBtSend(Msg m, SendRouter.Route route,
+                               String text, int quickIndex,
+                               String label) {
+        executeBtSend(m, route, text, quickIndex, label, null);
+    }
+
+    private void executeBtSend(Msg m, SendRouter.Route route,
+                               String text, int quickIndex,
+                               String label, BtSendDone completion) {
+        String dst = m.dst;
         if (!bt.isReady()) {
             m.status = "not sent — Monkey Talkie not connected (Settings)";
             m.failReason = "not sent — Monkey Talkie not connected";
+            m.resend.markNotSent();
             ackTracker.fail(m.ackEntry, m.failReason);
-            addOwnMessage(dst, m);
+            syncMessage(m);
             if (currentTab == 0) refreshChat();
-            setStatus(label + " not sent — Monkey Talkie not connected");
-            toast("Connect the Monkey Talkie in Settings first");
+            setStatus(label + " not sent — Monkey Talkie not connected"
+                    + " — Resend on the message after reconnect");
+            toast("Not connected — tap Resend on the message "
+                    + "after reconnecting");
+            if (completion != null) completion.onDone(false);
             return;
         }
+        m.failReason = "";
         m.status = label + " via Monkey Talkie · waiting for radio…"
                 + " · radio adds its own identity"
                 + (m.encrypted ? " · 🔒 radio encryption" : "");
-        addOwnMessage(dst, m);
+        syncMessage(m);
         if (currentTab == 0) refreshChat();
         setStatus(m.status);
         btConsole(route == SendRouter.Route.BT_QUICK
@@ -1601,6 +2084,9 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     String out = output == null ? "" : output.trim();
                     if (status == FerriteLink.STATUS_OK) {
+                        // Radio accepted/queued it: Resend off.
+                        m.resend.markSent();
+                        m.failReason = "";
                         m.msgId = AckTracker.parseQueuedMsgId(out);
                         ackTracker.setMsgId(m.ackEntry, m.msgId);
                         m.status = label + " via Monkey Talkie · " + out
@@ -1616,19 +2102,33 @@ public class MainActivity extends Activity {
                         m.status = "not sent — " + out;
                         m.failReason = "not sent — update Monkey "
                                 + "Talkie firmware";
+                        m.resend.markNotSent();
                         ackTracker.fail(m.ackEntry, m.failReason);
                         btConsole(out);
                         if (beaconSend && beacon != null) beacon.stop();
+                    } else if (out.startsWith("No answer")) {
+                        // Ambiguous: the radio may have queued
+                        // it before the link went quiet. No
+                        // Resend offer — resending could
+                        // duplicate a message already on air.
+                        m.status = out;
+                        m.failReason = out;
+                        m.resend.markSent();
+                        ackTracker.fail(m.ackEntry, m.failReason);
+                        btConsole("JL1 " + label + " refused ("
+                                + FerriteLink.statusName(status) + "): "
+                                + out);
+                        if (beaconSend && beacon != null) beacon.stop();
                     } else {
-                        // Friendly client texts already say what
-                        // happened; only genuine radio refusals
-                        // get the prefix.
+                        // "Not sent — …" client texts and genuine
+                        // radio refusals: never accepted, so
+                        // Resend is safe and offered on the row.
                         boolean friendly = out.startsWith("Not sent")
-                                || out.startsWith("No answer")
                                 || out.startsWith("not sent");
                         m.status = friendly ? out
-                                : "radio refused: " + out;
+                                : "not sent — radio refused: " + out;
                         m.failReason = m.status;
+                        m.resend.markNotSent();
                         ackTracker.fail(m.ackEntry, m.failReason);
                         btConsole("JL1 " + label + " refused ("
                                 + FerriteLink.statusName(status) + "): "
@@ -1642,11 +2142,212 @@ public class MainActivity extends Activity {
                     if (currentTab != 0) toast(m.status);
                     if (currentTab == 0) refreshChat();
                     if (beaconSend && currentTab == 1) showTab(1);
+                    if (completion != null) {
+                        completion.onDone(
+                                status == FerriteLink.STATUS_OK);
+                    }
                 });
         switch (route) {
             case BT_DIRECTED: ferrite.jl1Send(dst, text, done); break;
             case BT_QUICK: ferrite.jl1Quick(quickIndex + 1, done); break;
             default: ferrite.jl1Cq(text, done); break;
+        }
+    }
+
+    /**
+     * Split composer message via Monkey Talkie (v0.2.38):
+     * every part gets its row up front, in order, marked
+     * waiting; the sequencer offers one part at a time and
+     * the next part only goes to the radio after the
+     * previous one was accepted. BUSY answers retry
+     * automatically inside FerriteClient, so no part should
+     * ever need a manual Resend just because the radio was
+     * still transmitting the part before it.
+     */
+    private void sendSplitViaMonkey(java.util.List<String> parts,
+                                    String dst) {
+        SendRouter.Route route = SendRouter.route(
+                BROADCAST.equals(dst)
+                        ? SendRouter.Entry.CHAT_BROADCAST
+                        : SendRouter.Entry.CHAT_DIRECTED, true);
+        SplitChain chain = new SplitChain(parts, dst, route);
+        for (int i = 0; i < parts.size(); i++) {
+            Msg m = new Msg();
+            m.from = effectiveIdentity();
+            m.dst = dst;
+            m.mine = true;
+            m.viaBt = true;
+            m.encrypted = radioStatus != null
+                    && radioStatus.encKnown && radioStatus.encOn;
+            m.at = System.currentTimeMillis();
+            m.text = parts.get(i);
+            m.rawText = parts.get(i);
+            m.splitChain = chain;
+            m.splitIndex = i;
+            m.splitCount = parts.size();
+            m.status = "part " + (i + 1) + "/" + parts.size()
+                    + " · waiting — sends automatically in order";
+            // Persisted as not-sent so a restart mid-chain
+            // restores a Resend per remaining part; live, the
+            // WAITING state keeps the button off this row.
+            m.failReason = "not sent — waiting for part "
+                    + (i + 1) + "/" + parts.size();
+            m.resend.markWaiting();
+            chain.msgs.add(m);
+            addOwnMessage(dst, m);
+        }
+        if (currentTab == 0) refreshChat();
+        offerSplitPart(chain);
+    }
+
+    /** Offer the chain's current part to the radio. */
+    private void offerSplitPart(SplitChain chain) {
+        int index = chain.sequencer.offerNext();
+        if (index < 0) return;
+        Msg m = chain.msgs.get(index);
+        m.at = System.currentTimeMillis();
+        m.failReason = "";
+        if (chain.route == SendRouter.Route.BT_DIRECTED) {
+            m.ackEntry = ackTracker.register(chain.dst,
+                    chain.parts.get(index), -1, m.at, m);
+        }
+        executeBtSend(m, chain.route, chain.parts.get(index),
+                -1, "JL1", accepted -> {
+                    SplitSendSequencer.Action action =
+                            chain.sequencer.onOutcome(index,
+                                    accepted
+                                            ? SplitSendSequencer
+                                                    .Outcome.ACCEPTED
+                                            : SplitSendSequencer
+                                                    .Outcome.DEFINITIVE);
+                    if (action == SplitSendSequencer.Action.OFFER) {
+                        paceThenOfferSplitPart(chain, index);
+                    } else if (action
+                            == SplitSendSequencer.Action.DONE) {
+                        setStatus("Sent as " + chain.parts.size()
+                                + " messages via Monkey Talkie");
+                    } else if (action
+                            == SplitSendSequencer.Action.STOP) {
+                        // Parts behind the failed one stay
+                        // waiting; Resending the failed part
+                        // continues the chain automatically.
+                        for (int i = index + 1;
+                                i < chain.msgs.size(); i++) {
+                            Msg waiting = chain.msgs.get(i);
+                            waiting.status = "part " + (i + 1)
+                                    + "/" + chain.parts.size()
+                                    + " · waiting — Resend part "
+                                    + (index + 1)
+                                    + " to continue";
+                            syncMessage(waiting);
+                        }
+                        if (currentTab == 0) refreshChat();
+                    }
+                });
+        if (chain.sequencer.isAwaiting()) {
+            // Still in flight (a synchronous refusal already
+            // wrote its own status + Resend state above).
+            m.status = "part " + (index + 1) + "/"
+                    + chain.parts.size()
+                    + " · waiting for radio"
+                    + " — sends automatically";
+            syncMessage(m);
+            if (currentTab == 0) refreshChat();
+        }
+    }
+
+    /**
+     * Pace the next split part on the previous part's
+     * estimated airtime (v0.2.39): radio acceptance means
+     * queued, not transmitted — offering the next part
+     * immediately ran into the radio still sending part 1
+     * (TX + ACK cycle + repeater relay) and, when the
+     * busy/bad-frame budgets ran out, a manual Resend.
+     * The waiting part shows "waiting for radio — sends
+     * automatically" and carries no Resend; busy parking
+     * in FerriteClient is the safety net behind the pace.
+     */
+    private void paceThenOfferSplitPart(SplitChain chain,
+                                        int acceptedIndex) {
+        int next = chain.sequencer.current();
+        if (next < 0 || next >= chain.msgs.size()) {
+            offerSplitPart(chain);
+            return;
+        }
+        Msg waiting = chain.msgs.get(next);
+        waiting.status = "part " + (next + 1) + "/"
+                + chain.parts.size()
+                + " · waiting for radio"
+                + " — sends automatically";
+        syncMessage(waiting);
+        if (currentTab == 0) refreshChat();
+        int prevBytes = chain.parts.get(acceptedIndex)
+                .getBytes(java.nio.charset.StandardCharsets
+                        .UTF_8).length;
+        ui.postDelayed(() -> offerSplitPart(chain),
+                SendRouter.splitPartPaceMs(prevBytes));
+    }
+
+    /**
+     * Resend tap on a not-sent own message (v0.2.37): same
+     * row, same destination/text (split parts resend
+     * individually), same route as a fresh send. Only ever
+     * from the user's tap — auto-reconnect never transmits.
+     */
+    private void resendNotSent(Msg m) {
+        if (m == null || !m.resend.beginResend(m.mine,
+                m.rawText != null && !m.rawText.isEmpty())) {
+            return;
+        }
+        if (connectionMode != 1) {
+            // Sent via BT originally; in Audio mode the words
+            // go acoustically through the normal send path.
+            m.resend.resendFailed();
+            resendMessage(m);
+            return;
+        }
+        m.at = System.currentTimeMillis();
+        if (!BROADCAST.equals(m.dst) && m.quickIndex < 0) {
+            m.ackEntry = ackTracker.register(m.dst, m.rawText,
+                    -1, m.at, m);
+        }
+        SendRouter.Route route = m.quickIndex >= 0
+                ? SendRouter.Route.BT_QUICK
+                : BROADCAST.equals(m.dst)
+                        ? SendRouter.Route.BT_CQ
+                        : SendRouter.Route.BT_DIRECTED;
+        setStatus("Resending to "
+                + (BROADCAST.equals(m.dst) ? "Channel" : m.dst)
+                + "…");
+        // Split chain (v0.2.38): Resending the failed part
+        // resumes the chain — once the radio accepts it,
+        // the waiting parts follow automatically in order.
+        final SplitChain chain = m.splitChain;
+        final boolean chainRetry = chain != null
+                && chain.sequencer.beginManualRetry(m.splitIndex);
+        executeBtSend(m, route, m.rawText, m.quickIndex, "JL1",
+                chainRetry ? accepted -> {
+                    SplitSendSequencer.Action action =
+                            chain.sequencer.onOutcome(m.splitIndex,
+                                    accepted
+                                            ? SplitSendSequencer
+                                                    .Outcome.ACCEPTED
+                                            : SplitSendSequencer
+                                                    .Outcome.DEFINITIVE);
+                    if (action == SplitSendSequencer.Action.OFFER) {
+                        paceThenOfferSplitPart(chain,
+                                m.splitIndex);
+                    } else if (action
+                            == SplitSendSequencer.Action.DONE) {
+                        setStatus("Sent as " + chain.parts.size()
+                                + " messages via Monkey Talkie");
+                    }
+                } : null);
+        // executeBtSend marks NOT_SENT again when still
+        // disconnected/refused, SENT when the radio queues.
+        if (m.resend.state() == ResendState.State.RESENDING
+                && !bt.isReady()) {
+            m.resend.resendFailed();
         }
     }
 
@@ -1683,6 +2384,12 @@ public class MainActivity extends Activity {
         @Override public void onReady(FerriteLink.Hello hello) {
             ui.post(() -> {
                 btEverReady = true;
+                if (!btAddress.isEmpty()
+                        && !btAddress.equals(btReadyAddress)) {
+                    btReadyAddress = btAddress;
+                    prefs.edit().putString("btReadyAddress",
+                            btReadyAddress).apply();
+                }
                 persistLogSeq(ferrite.lastDeliveredSeq());
                 // Not reset(): a session that dies seconds later
                 // (radio resetting during a key-set) must keep
@@ -1728,9 +2435,7 @@ public class MainActivity extends Activity {
                         System.currentTimeMillis());
                 ferrite.onTransportDown();
                 bt.disconnect();
-                if (ReconnectBackoff.shouldAutoReconnect(
-                        btManualDisconnect, btEverReady,
-                        connectionMode == 1, btAddress)) {
+                if (autoReconnectAllowed()) {
                     scheduleReconnect();
                 } else if (!btManualDisconnect) {
                     btStatusText = "Not connected — radio did "
@@ -1816,8 +2521,14 @@ public class MainActivity extends Activity {
             Msg head = btLongMessages.get(jl1.from + "/" + record.id);
             if (head != null) {
                 head.text = head.text + jl1.text;
-                syncMessage(head);
-                if (currentTab == 0) refreshChat();
+                // The completed text may only now reveal a
+                // relay annotation / match the original
+                // (v0.2.38): merge instead of leaving a
+                // duplicate row with raw "[via …]" text.
+                if (!mergeCompletedLongRelay(head)) {
+                    syncMessage(head);
+                    if (currentTab == 0) refreshChat();
+                }
                 return;
             }
             // Head never seen (app started mid-message): fall through
@@ -1838,8 +2549,13 @@ public class MainActivity extends Activity {
                 btEncrypted, btDecrypted, "", null, "");
         if (record.isLongHead()) {
             if (in.duplicate) {
-                if (btDupLongHeads.size() > 64) btDupLongHeads.clear();
                 btDupLongHeads.add(jl1.from + "/" + record.id);
+                while (btDupLongHeads.size() > 64) {
+                    java.util.Iterator<String> it =
+                            btDupLongHeads.iterator();
+                    it.next();
+                    it.remove();
+                }
             } else {
                 btLongMessages.put(jl1.from + "/" + record.id, in.msg);
             }
@@ -1849,6 +2565,7 @@ public class MainActivity extends Activity {
         // catch-up batch (live == false) beep at most once; seed
         // history is never delivered, so it never beeps.
         if (!in.duplicate
+                && (in.msg == null || !in.msg.mine)
                 && !ChatRouting.sameStation(jl1.from,
                         effectiveIdentity())) {
             playRxSound();
@@ -1991,6 +2708,12 @@ public class MainActivity extends Activity {
                 m.ackEntry = entry;
             }
         }
+        // Not-sent survives restart via the stored failure
+        // reason, so Resend is still on the row (v0.2.37).
+        m.resend.restore(m.failReason,
+                m.ackEntry != null
+                        && m.ackEntry.state
+                                == AckTracker.State.ACKED);
         return m;
     }
 
@@ -2125,7 +2848,9 @@ public class MainActivity extends Activity {
         if (changed > 0) {
             boolean all = UnreadChats.ALL.equals(key);
             for (Msg m : allMessages) {
-                if (m.unread && (all || key.equals(m.chatKey))) {
+                if (m.unread && (all || key.equals(m.chatKey)
+                        || (BROADCAST.equals(key)
+                                && m.alsoChannel))) {
                     m.unread = false;
                 }
             }
@@ -2342,13 +3067,86 @@ public class MainActivity extends Activity {
     private void updateUnreadBadges() {
         if (tabButtons != null && tabButtons.length > 0) {
             tabButtons[0].setText(UnreadChats.badge(unread.total())
-                    + "Chats");
+                    + "💬 Chat");
         }
         for (Map.Entry<String, Button> e : chatPickerButtons.entrySet()) {
             e.getValue().setText(chatChipLabel(e.getKey()));
         }
         // Quiet count on the persistent notification (no sound).
         BtForegroundService.updateUnread(this, unread.total());
+    }
+
+    /**
+     * Monkey avatar drawable for a sender identity: assigned
+     * at random the first time the station is seen (unused
+     * monkeys first), then fixed for that full identity —
+     * SSID included, so the home station and its handheld
+     * are different faces — and persisted immediately so a
+     * restart keeps every monkey where it was.
+     */
+    private int avatarResId(String identity) {
+        String id = identity == null ? "" : identity.trim();
+        if (id.isEmpty()) id = effectiveIdentity();
+        if (id.isEmpty()) id = callsign;
+        boolean known = avatars.contains(id);
+        int index = avatars.avatarFor(id);
+        if (!known && avatars.contains(id)) {
+            prefs.edit().putString("avatarMap",
+                    avatars.encode()).apply();
+        }
+        switch (index) {
+            case 0: return R.drawable.aap_avatar_00;
+            case 1: return R.drawable.aap_avatar_01;
+            case 2: return R.drawable.aap_avatar_02;
+            case 3: return R.drawable.aap_avatar_03;
+            case 4: return R.drawable.aap_avatar_04;
+            case 5: return R.drawable.aap_avatar_05;
+            case 6: return R.drawable.aap_avatar_06;
+            case 7: return R.drawable.aap_avatar_07;
+            case 8: return R.drawable.aap_avatar_08;
+            case 9: return R.drawable.aap_avatar_09;
+            case 10: return R.drawable.aap_avatar_10;
+            case 11: return R.drawable.aap_avatar_11;
+            case 12: return R.drawable.aap_avatar_12;
+            case 13: return R.drawable.aap_avatar_13;
+            case 14: return R.drawable.aap_avatar_14;
+            case 15: return R.drawable.aap_avatar_15;
+            case 16: return R.drawable.aap_avatar_16;
+            case 17: return R.drawable.aap_avatar_17;
+            case 18: return R.drawable.aap_avatar_18;
+            case 19: return R.drawable.aap_avatar_19;
+            case 20: return R.drawable.aap_avatar_20;
+            case 21: return R.drawable.aap_avatar_21;
+            case 22: return R.drawable.aap_avatar_22;
+            case 23: return R.drawable.aap_avatar_23;
+            case 24: return R.drawable.aap_avatar_24;
+            case 25: return R.drawable.aap_avatar_25;
+            case 26: return R.drawable.aap_avatar_26;
+            case 27: return R.drawable.aap_avatar_27;
+            case 28: return R.drawable.aap_avatar_28;
+            case 29: return R.drawable.aap_avatar_29;
+            case 30: return R.drawable.aap_avatar_30;
+            case 31: return R.drawable.aap_avatar_31;
+            case 32: return R.drawable.aap_avatar_32;
+            case 33: return R.drawable.aap_avatar_33;
+            case 34: return R.drawable.aap_avatar_34;
+            case 35: return R.drawable.aap_avatar_35;
+            case 36: return R.drawable.aap_avatar_36;
+            case 37: return R.drawable.aap_avatar_37;
+            case 38: return R.drawable.aap_avatar_38;
+            default: return R.drawable.aap_avatar_39;
+        }
+    }
+
+    /** Stable sender-name colour on the cream chat surface. */
+    private static int nameColor(String identity) {
+        String id = AvatarAssigner.key(identity);
+        int hash = 0;
+        for (int i = 0; i < id.length(); i++) {
+            hash = hash * 31 + id.charAt(i);
+        }
+        return NAME_COLORS[(hash & 0x7fffffff)
+                % NAME_COLORS.length];
     }
 
     /** Open a chat (or All messages) and clear its unread badge. */
@@ -2369,8 +3167,29 @@ public class MainActivity extends Activity {
     /** Mark one bubble as repeated once more (v0.2.25). */
     private void noteRepeatOnBubble(Msg m, String via,
                                     String detail) {
+        noteRepeatOnBubble(m, via, detail, true);
+    }
+
+    /**
+     * Mark a repeat on the original bubble. The same repeat
+     * heard again (retransmission of the RP/via frame, or
+     * RP text that also carried a trailer) must not inflate
+     * ↻ (v0.2.37 audit): identical via+detail signature as
+     * the last counted repeat updates detail only. A
+     * different repeater still counts.
+     */
+    private void noteRepeatOnBubble(Msg m, String via,
+                                    String detail,
+                                    boolean countIt) {
         if (m == null) return;
-        m.relayCount++;
+        String sig = (via == null ? "" : via.trim()
+                .toUpperCase(Locale.US)) + "|"
+                + (detail == null ? "" : detail.trim());
+        if (countIt && !(m.relayCount > 0
+                && sig.equals(m.lastRelaySig))) {
+            m.relayCount++;
+            m.lastRelaySig = sig;
+        }
         if (via != null && !via.trim().isEmpty()) {
             String id = via.trim().toUpperCase(Locale.US);
             boolean known = false;
@@ -2406,39 +3225,123 @@ public class MainActivity extends Activity {
      * original was never heard here.
      */
     private Msg findRepeatOriginal(RpRepeat.Parsed rp) {
-        for (int i = allMessages.size() - 1; i >= 0; i--) {
-            Msg m = allMessages.get(i);
-            if (RpRepeat.matches(rp, m.from, m.text, m.rawText)) {
-                return m;
-            }
-        }
-        return null;
+        return findRepeatOriginalWindow(rp,
+                System.currentTimeMillis(), -1);
     }
 
     /**
-     * Repeat/echo original within a sane window (v0.2.27):
-     * exact msg_id match wins regardless of age, otherwise
-     * origin + normalised text (callsign prefix, grid/GPS
-     * suffix and "[via …]" annotation stripped) on the newest
-     * bubble inside 30 minutes. Newest-first is what makes a
-     * genuinely re-sent identical text keep its own new bubble:
-     * its relay copy merges there, not into the older one.
+     * Repeat/echo original (v0.2.37 audit): pure finder in
+     * RpRepeat — exact msgId first (with origin/dst/text
+     * agreement), then newest origin+text+dst inside the
+     * same 30-minute window for legacy RP, via annotation
+     * and trailer alike. A repeat older than the window is
+     * a new message, never a merge into days-old history.
      */
     private Msg findRepeatOriginalWindow(RpRepeat.Parsed rp,
                                          long now, int msgId) {
-        for (int i = allMessages.size() - 1; i >= 0; i--) {
-            Msg m = allMessages.get(i);
-            if (msgId > 0 && m.msgId == msgId
-                    && ChatRouting.sameOperator(rp.origin, m.from)) {
-                return m;
-            }
-            if (now - m.at <= 30 * 60 * 1000L
-                    && RpRepeat.matches(rp, m.from, m.text,
-                            m.rawText)) {
-                return m;
-            }
+        return findRepeatOriginalWindow(rp, now, msgId, null);
+    }
+
+    private Msg findRepeatOriginalWindow(RpRepeat.Parsed rp,
+                                         long now, int msgId,
+                                         Msg exclude) {
+        java.util.List<RpRepeat.Candidate> candidates =
+                new ArrayList<>(allMessages.size());
+        int excludeIndex = -1;
+        for (Msg m : allMessages) {
+            if (m == exclude) excludeIndex = candidates.size();
+            candidates.add(new RpRepeat.Candidate(m.from,
+                    m.dst, m.text, m.rawText, m.msgId, m.at));
         }
-        return null;
+        int index = RpRepeat.findIndex(candidates, rp, now,
+                msgId, excludeIndex);
+        return index >= 0 ? allMessages.get(index) : null;
+    }
+
+    /**
+     * A long BT log message just completed (head + part
+     * records): only now does its full text exist, including
+     * a trailing "[via CALL h1]" relay annotation that sat
+     * in the continuation part. The head alone could not
+     * match the original (truncated text, no annotation), so
+     * it became its own row and the part was appended raw —
+     * field 2026-12-28: own split part came back via the
+     * repeater as a separate row "text GRID [via PD1XYZ h1]"
+     * instead of ↻ on the original. Re-run the relay/echo
+     * merge on the completed text: merge into the original
+     * and remove the head row, or — original never heard —
+     * strip the annotation and mark this row ↻. Returns
+     * true when the head row was removed/merged.
+     */
+    private boolean mergeCompletedLongRelay(Msg head) {
+        if (head == null || head.text == null) return false;
+        long now = System.currentTimeMillis();
+        RpRepeat.Parsed viaAnn =
+                RpRepeat.parseVia(head.text, head.from);
+        RpRepeat.Parsed rp = viaAnn == null
+                ? RpRepeat.parse(head.text, head.from) : null;
+        RpRepeat.Parsed parsed = viaAnn != null ? viaAnn : rp;
+        if (parsed == null) {
+            // Plain own echo in long form (grid suffix, no
+            // annotation): collapse into the own original.
+            if (!ChatRouting.sameStation(head.from,
+                    effectiveIdentity())) {
+                return false;
+            }
+            parsed = new RpRepeat.Parsed();
+            parsed.origin = ChatRouting.stationKey(head.from);
+            parsed.dst = head.dst == null ? "" : head.dst;
+            parsed.text = head.text;
+            Msg original = findRepeatOriginalWindow(parsed,
+                    now, -1, head);
+            if (original == null || !original.mine) return false;
+            history.delete(head.historyId);
+            removeBubble(head);
+            syncUnread();
+            persistHistory();
+            if (currentTab == 0) refreshChat();
+            return true;
+        }
+        Msg original = findRepeatOriginalWindow(parsed, now,
+                -1, head);
+        String via = viaAnn != null ? viaAnn.viaLabel()
+                : parsed.via;
+        if (original != null) {
+            noteRepeatOnBubble(original, via,
+                    "Repeated by " + parsed.via
+                            + (parsed.hop > 0
+                                    ? " (hop " + parsed.hop + ")"
+                                    : "")
+                            + ", origin " + parsed.origin);
+            noteStationRelayed(parsed.origin, parsed.via,
+                    heardGrid(parsed.text, ""));
+            history.delete(head.historyId);
+            removeBubble(head);
+            syncUnread();
+            persistHistory();
+            if (currentTab == 0) refreshChat();
+            return true;
+        }
+        // Original never heard here: this row is the message,
+        // attributed to the origin, annotation stripped,
+        // marked ↻ via the repeater.
+        head.from = parsed.origin;
+        head.text = parsed.text;
+        if (!parsed.dst.isEmpty()) head.dst = parsed.dst;
+        head.mine = ChatRouting.sameStation(head.from,
+                effectiveIdentity());
+        noteRepeatOnBubble(head, via,
+                "Repeated by " + parsed.via
+                        + (parsed.hop > 0
+                                ? " (hop " + parsed.hop + ")"
+                                : "")
+                        + ", origin " + parsed.origin
+                        + "; original not heard here");
+        noteStationRelayed(parsed.origin, parsed.via,
+                heardGrid(parsed.text, ""));
+        syncMessage(head);
+        if (currentTab == 0) refreshChat();
+        return false;
     }
 
     /**
@@ -2670,6 +3573,7 @@ public class MainActivity extends Activity {
         if (!ack && (relayedCopy || ownEcho)) {
             RpRepeat.Parsed probe = new RpRepeat.Parsed();
             probe.origin = ChatRouting.stationKey(from);
+            probe.dst = dst == null ? "" : dst;
             probe.text = text;
             probe.via = relayVia == null ? "" : relayVia;
             Msg original = findRepeatOriginalWindow(probe, now,
@@ -2700,6 +3604,32 @@ public class MainActivity extends Activity {
                 Incoming in = new Incoming();
                 in.msg = original;
                 in.duplicate = true;
+                if (currentTab == 0) refreshChat();
+                return in;
+            }
+        }
+        // Direct copy arriving AFTER its repeat copy
+        // (v0.2.37 audit): the repeat became a bubble with
+        // inner text; the direct original (callsign/grid
+        // prefix and all) must merge into it, not duplicate.
+        // Only bubbles already marked ↻ qualify, so a
+        // genuine re-send still gets its own bubble via the
+        // normal dedupe below.
+        if (!ack && !relayedCopy) {
+            RpRepeat.Parsed directProbe = new RpRepeat.Parsed();
+            directProbe.origin = ChatRouting.stationKey(from);
+            directProbe.dst = dst == null ? "" : dst;
+            directProbe.text = text;
+            Msg repeatBubble = findRepeatOriginalWindow(
+                    directProbe, now, msgId);
+            if (repeatBubble != null
+                    && repeatBubble.relayCount > 0
+                    && !repeatBubble.mine) {
+                Incoming in = new Incoming();
+                in.msg = repeatBubble;
+                in.duplicate = true;
+                noteStation(repeatBubble.from, snr,
+                        heardGrid(text, prefix));
                 if (currentTab == 0) refreshChat();
                 return in;
             }
@@ -2786,7 +3716,15 @@ public class MainActivity extends Activity {
         if (route.alsoChannel) chatFor(BROADCAST).add(m);
         allMessages.add(m);
         dedupeBubbles.put(dedupeKey, m);
-        if (dedupeBubbles.size() > 512) dedupeBubbles.clear();
+        // Prune oldest entries only (v0.2.37 audit): clearing
+        // the whole map while MessageDedupe still remembers
+        // turned the next duplicate into a new bubble.
+        while (dedupeBubbles.size() > 512) {
+            java.util.Iterator<String> it =
+                    dedupeBubbles.keySet().iterator();
+            it.next();
+            it.remove();
+        }
         boolean visible = activityResumed && currentTab == 0
                 && (route.chatKey.equals(currentChat)
                         || UnreadChats.ALL.equals(currentChat)
@@ -2822,7 +3760,7 @@ public class MainActivity extends Activity {
     private void ensureChatChip(String key) {
         if (chatPickerLayout == null
                 || chatPickerButtons.containsKey(key)) return;
-        Button chip = chip(chatChipLabel(key), key.equals(currentChat));
+        Button chip = chatChip(chatChipLabel(key), key.equals(currentChat));
         chip.setOnClickListener(v -> {
             if (StationTap.forChatChip(key, effectiveIdentity()).directed) {
                 openStationChat(key);
@@ -2927,6 +3865,7 @@ public class MainActivity extends Activity {
         if (m != null) {
             m.status = "ACK received \u2713 from " + from;
             m.failReason = "";
+            m.resend.markAcked();
             syncMessage(m);
         }
         if (r.duplicate) {
@@ -2958,6 +3897,7 @@ public class MainActivity extends Activity {
             Msg m = (Msg) r.entry.ref;
             m.status = "ACK received \u2713 from " + from;
             m.failReason = "";
+            m.resend.markAcked();
             syncMessage(m);
         }
         setStatus(r.duplicate
@@ -2975,6 +3915,7 @@ public class MainActivity extends Activity {
             Msg m = (Msg) r.entry.ref;
             m.status = "ACK received \u2713";
             m.failReason = "";
+            m.resend.markAcked();
             syncMessage(m);
         } else {
             // Fallback for a bubble the tracker does not know.
@@ -3055,6 +3996,10 @@ public class MainActivity extends Activity {
                                     String grid) {
         String key = ChatRouting.stationKey(originator);
         if (key.isEmpty() || "?".equals(key)) return;
+        // Own station is not a heard station (v0.2.37 audit).
+        if (ChatRouting.sameStation(key, effectiveIdentity())) {
+            return;
+        }
         Station s = stations.get(key);
         if (s == null) { s = new Station(); s.identity = key; stations.put(key, s); }
         if (grid != null && !grid.isEmpty()) s.grid = grid;
@@ -3075,62 +4020,132 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
 
+        // Jungle banner header (operator mockup 2026-12-28,
+        // cropped from his artwork): DX Jungle logo, wordmark
+        // and the ape with headphones/microphone as the face.
+        // FIT_CENTER on the banner's own near-black green, so
+        // the whole logo stays visible on any screen width
+        // and the letterbox blends into the header.
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.VERTICAL);
-        header.setPadding(dp(16), dp(12), dp(16), dp(8));
-        header.setBackground(gradient(GRADIENT_TOP, PANEL));
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView thumb = new ImageView(this);
-        thumb.setImageResource(R.drawable.aap_thumb);
-        titleRow.addView(thumb, new LinearLayout.LayoutParams(dp(46), dp(46)));
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setPadding(dp(10), 0, 0, 0);
-        TextView title = new TextView(this);
-        title.setText(wordmark(" JL1 Chat"));
-        title.setTextSize(22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView sub = text("JungleLink radio chat · by DXJungle.nl 🍌", 13, MUTED);
-        titleCol.addView(title);
-        titleCol.addView(sub);
-        titleRow.addView(titleCol);
-        headerStatus = text("Starting…", 13, MUTED);
-        headerStatus.setPadding(0, dp(4), 0, 0);
-        header.addView(titleRow);
-        header.addView(headerStatus);
+        header.setBackgroundColor(HEADER_BG);
+        ImageView banner = new ImageView(this);
+        banner.setImageResource(R.drawable.jl1_banner);
+        banner.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        banner.setContentDescription(
+                "DX Jungle JL1 Chat — JungleLink radio chat "
+                        + "by DXJungle.nl");
+        header.addView(banner, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(92)));
+        // Dark status strip under the banner, like the
+        // mockup's RX/frequency/Bluetooth bar — but only
+        // real app data: state dot, the live status line
+        // every setStatus() writes, and mode/frequency when
+        // the radio has reported one. No invented signal
+        // bars.
+        LinearLayout strip = new LinearLayout(this);
+        statusStrip = strip;
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.setPadding(dp(14), dp(6), dp(14), dp(6));
+        strip.setBackgroundColor(Color.parseColor("#101A12"));
+        statusDot = text("●", 13, MUTED);
+        strip.addView(statusDot);
+        headerStatus = text("Starting…", 13, TEXT);
+        headerStatus.setPadding(dp(8), 0, dp(8), 0);
+        headerStatus.setMaxLines(1);
+        headerStatus.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        strip.addView(headerStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusRight = text("", 13, MUTED);
+        statusRight.setTypeface(Typeface.DEFAULT_BOLD);
+        statusRight.setMaxLines(1);
+        statusRight.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        strip.addView(statusRight);
+        // Tap the strip while disconnected (BT mode) to
+        // reconnect now instead of waiting out the backoff;
+        // with no remembered radio it opens Settings.
+        strip.setOnClickListener(v -> {
+            if (connectionMode != 1 || bt.isReady()) return;
+            if (btAddress == null || btAddress.isEmpty()) {
+                showTab(TAB_SETTINGS);
+                return;
+            }
+            cancelReconnect();
+            btConsole("Manual reconnect tap");
+            connectMonkey(btName.isEmpty()
+                    ? "Monkey Talkie" : btName, btAddress);
+        });
+        header.addView(strip);
+        // Analogue VU strip (v0.2.37, Audio mode only): RX
+        // and TX bars with the real levels, green normal,
+        // yellow towards too loud, red at clipping. Tapping
+        // the strip opens the full scope+waterfall overlay;
+        // the old permanent 150dp scope panel is gone, so
+        // the chat gets that space back. In Monkey Talkie
+        // mode there is no phone audio: strip hidden.
+        vuRow = new LinearLayout(this);
+        vuRow.setOrientation(LinearLayout.HORIZONTAL);
+        vuRow.setGravity(Gravity.CENTER_VERTICAL);
+        vuRow.setPadding(dp(14), dp(3), dp(14), dp(5));
+        vuRow.setBackgroundColor(Color.parseColor("#101A12"));
+        vuRx = new VuBarView(this, "RX");
+        vuTx = new VuBarView(this, "TX");
+        LinearLayout.LayoutParams vuLp =
+                new LinearLayout.LayoutParams(0, dp(26), 1f);
+        vuRow.addView(vuRx, vuLp);
+        LinearLayout.LayoutParams vuLp2 =
+                new LinearLayout.LayoutParams(0, dp(26), 1f);
+        vuLp2.leftMargin = dp(16);
+        vuRow.addView(vuTx, vuLp2);
+        TextView vuHint = text("  ⤢", 14, MUTED);
+        vuRow.addView(vuHint);
+        vuRow.setContentDescription(
+                "Audio levels RX and TX. Tap for scope "
+                        + "and waterfall");
+        vuRow.setOnClickListener(v -> showScopeOverlay());
+        header.addView(vuRow);
         root.addView(header);
 
-        // Audio scope + waterfall: Audio mode only, fed from the
-        // existing capture/playback paths so the decoder is never
-        // disturbed. In Monkey Talkie mode there is no audio to
-        // look at: the panel is hidden entirely and the space goes
-        // to the chats/console below (no capture runs for it).
+        // Scope + waterfall live in the tap-to-open overlay
+        // (buildScopeOverlay), fed from the existing
+        // capture/playback paths so the decoder is never
+        // disturbed.
         scope = new AudioScopeView(this);
         scope.setLowEndMode(lowEndDevice);
-        LinearLayout.LayoutParams scopeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
-        scopeLp.setMargins(dp(10), dp(8), dp(10), dp(2));
-        root.addView(scope, scopeLp);
         applyScopeVisibility();
 
         content = new FrameLayout(this);
         root.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Dark bottom bar like the mockup: Chat / Stations /
+        // BBS / Settings, yellow for the open tab. Quick Send
+        // has no tab any more — the composer's + opens the
+        // templates — but its page stays reachable from the
+        // chooser's Edit button, so the hidden button keeps
+        // the tab indices (and BBS visibility) unchanged.
         LinearLayout tabs = new LinearLayout(this);
-        tabs.setBackgroundColor(PANEL);
-        String[] names = {"Chats", "Stations", "Quick Send", "BBS", "Settings"};
+        tabs.setBackgroundColor(HEADER_BG);
+        tabs.setPadding(0, dp(2), 0, dp(2));
+        String[] names = {"💬 Chat", "📻 Stations",
+                "Quick Send", "📋 BBS", "⚙ Settings"};
         tabButtons = new Button[names.length];
         for (int i = 0; i < names.length; i++) {
             final int index = i;
             Button b = new Button(this);
             b.setText(names[i]);
-            b.setTextSize(12);
+            b.setTextSize(13);
             b.setAllCaps(false);
+            b.setSingleLine(true);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setPadding(dp(2), dp(8), dp(2), dp(8));
             b.setBackgroundColor(Color.TRANSPARENT);
             b.setOnClickListener(v -> showTab(index));
+            if (i == TAB_QUICK) b.setVisibility(View.GONE);
             tabButtons[i] = b;
             tabs.addView(b, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -3147,8 +4162,12 @@ public class MainActivity extends Activity {
                     scope.pushSamples(samples, AudioScopeView.Mode.TX);
             }
             @Override public void onLevels(AudioLevels.Stats stats, boolean tx) {
-                if (scope != null && connectionMode == 0)
-                    scope.setLevelAlert(stats, tx);
+                if (connectionMode != 0) return;
+                if (scope != null) scope.setLevelAlert(stats, tx);
+                // Real levels on the VU strip: raw pre-trim
+                // RX, TX playback feed (v0.2.37).
+                VuBarView bar = tx ? vuTx : vuRx;
+                if (bar != null) bar.setLevel(stats);
             }
         });
         return root;
@@ -3156,6 +4175,38 @@ public class MainActivity extends Activity {
 
     private void setStatus(String s) {
         if (headerStatus != null) headerStatus.setText(s);
+        refreshStatusStrip();
+    }
+
+    /**
+     * Status-strip dot + right label from real state only:
+     * Monkey Talkie mode shows the Bluetooth link and the
+     * radio-reported JL1 frequency when STATUS carried one;
+     * Audio mode shows acoustic RX on/off and the modem
+     * speed. Nothing is invented — no frequency or signal
+     * strength the app does not actually have.
+     */
+    private void refreshStatusStrip() {
+        if (statusDot == null || statusRight == null) return;
+        if (connectionMode == 1) {
+            boolean ready = bt != null && bt.isReady();
+            statusDot.setTextColor(ready ? GREEN2 : AMBER);
+            String right = ready ? "950 Pro · BT"
+                    : reconnectRunnable != null
+                            ? "↻ Reconnecting…"
+                            : "Not connected — tap to reconnect";
+            if (ready && radioStatus != null
+                    && radioStatus.freq10Hz > 0) {
+                right = String.format(Locale.US,
+                        "%.3f MHz · ", radioStatus.freqMHz())
+                        + right;
+            }
+            statusRight.setText(right);
+        } else {
+            statusDot.setTextColor(rxOn ? GREEN2 : MUTED);
+            statusRight.setText((rxOn ? "RX · " : "RX off · ")
+                    + SPEED_NAMES[speed]);
+        }
     }
 
     /**
@@ -3235,10 +4286,97 @@ public class MainActivity extends Activity {
     }
 
     /** Scope panel only in Audio mode; GONE (no space) over Bluetooth. */
+    /**
+     * VU strip only in Audio mode; switching to Monkey
+     * Talkie also closes the waterfall overlay (no phone
+     * audio there). The scope view itself lives inside the
+     * overlay card.
+     */
     private void applyScopeVisibility() {
-        if (scope != null) {
-            scope.setVisibility(SendRouter.scopeVisible(connectionMode == 1)
+        boolean audioMode =
+                SendRouter.scopeVisible(connectionMode == 1);
+        if (vuRow != null) {
+            vuRow.setVisibility(audioMode
                     ? View.VISIBLE : View.GONE);
+        }
+        if (!audioMode) hideScopeOverlay();
+    }
+
+    /**
+     * Full scope+waterfall overlay (v0.2.37): dimmed
+     * backdrop, big card with the existing AudioScopeView
+     * (CW colours, clipping banner). Tap beside the card
+     * (or ✕, or Back) closes it; the chat underneath —
+     * scroll position, composer, keyboard — is untouched
+     * and incoming messages keep landing behind it.
+     */
+    private FrameLayout buildScopeOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(
+                Color.argb(170, 4, 10, 6));
+        overlay.setVisibility(View.GONE);
+        overlay.setOnClickListener(v -> hideScopeOverlay());
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(PANEL, dp(16), LINE));
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
+        // Taps on the card itself do not close it.
+        card.setOnClickListener(v -> { });
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(
+                "📻 Audio scope + waterfall", 16, TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = new Button(this);
+        close.setText("✕");
+        close.setTextSize(16);
+        close.setAllCaps(false);
+        close.setMinWidth(0);
+        close.setMinimumWidth(0);
+        close.setPadding(dp(14), dp(4), dp(14), dp(6));
+        close.setTextColor(TEXT);
+        close.setBackground(rounded(SECONDARY, dp(12),
+                SECONDARY_BORDER));
+        close.setContentDescription("Close waterfall");
+        close.setOnClickListener(v -> hideScopeOverlay());
+        titleRow.addView(close);
+        card.addView(titleRow);
+        card.addView(text("Tap beside this panel to go back "
+                + "to the chat. Red banner = clipping, "
+                + "turn the audio down.", 13, MUTED));
+        if (scope != null) {
+            LinearLayout.LayoutParams scopeLp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            dp(430));
+            scopeLp.topMargin = dp(8);
+            card.addView(scope, scopeLp);
+        }
+        FrameLayout.LayoutParams cardLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER);
+        cardLp.setMargins(dp(14), dp(24), dp(14), dp(24));
+        overlay.addView(card, cardLp);
+        return overlay;
+    }
+
+    private void showScopeOverlay() {
+        if (connectionMode != 0 || scopeOverlay == null) {
+            return;
+        }
+        scopeOverlay.setVisibility(View.VISIBLE);
+        scopeOverlay.bringToFront();
+        if (scope != null) scope.invalidate();
+    }
+
+    private void hideScopeOverlay() {
+        if (scopeOverlay != null) {
+            scopeOverlay.setVisibility(View.GONE);
         }
     }
 
@@ -3268,7 +4406,10 @@ public class MainActivity extends Activity {
         currentTab = tab;
         if (tab == 0) markChatRead(currentChat);
         for (int i = 0; i < tabButtons.length; i++) {
-            tabButtons[i].setTextColor(i == tab ? GREEN2 : MUTED);
+            tabButtons[i].setTextColor(i == tab ? YELLOW : MUTED);
+            tabButtons[i].setTypeface(i == tab
+                    ? Typeface.DEFAULT_BOLD
+                    : Typeface.DEFAULT);
         }
         content.removeAllViews();
         switch (tab) {
@@ -3284,11 +4425,15 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------ Chats tab
     private View buildChatsTab() {
         LinearLayout page = page();
+        // Light cream chat surface (mockup); the chips bar,
+        // message rows and composer sit on it, edge to edge.
+        page.setBackgroundColor(CREAM);
+        page.setPadding(0, 0, 0, 0);
         // Conversation picker (MeshCore-style list, compact
         // chips row). Horizontally scrollable: every heard
         // station/conversation stays reachable by swiping the
         // bar, however many chips there are (field photo
-        // 2026-12-25: All messages/Channel/19PD51 squeezed and
+        // 2026-12-25: All messages/Channel/19XX51 squeezed and
         // cut off — the row sat in a vertical ScrollView, so
         // the chips were compressed to the screen width instead
         // of scrolling sideways). Chips keep their natural
@@ -3298,7 +4443,7 @@ public class MainActivity extends Activity {
         LinearLayout picker = new LinearLayout(this);
         chatPickerLayout = picker;
         picker.setOrientation(LinearLayout.HORIZONTAL);
-        picker.setPadding(dp(2), dp(6), dp(2), dp(6));
+        picker.setPadding(dp(10), dp(8), dp(2), dp(8));
         HorizontalScrollView pickerScroll =
                 new HorizontalScrollView(this);
         chatPickerScroll = pickerScroll;
@@ -3312,7 +4457,7 @@ public class MainActivity extends Activity {
         pickerKeys.add(UnreadChats.ALL);
         pickerKeys.addAll(chats.keySet());
         for (String key : pickerKeys) {
-            Button b = chip(chatChipLabel(key), key.equals(currentChat));
+            Button b = chatChip(chatChipLabel(key), key.equals(currentChat));
             b.setOnClickListener(v -> {
                 // Station chip: straight to that chat, composer
                 // targeted + focused. All/Channel just open.
@@ -3331,10 +4476,10 @@ public class MainActivity extends Activity {
             chatPickerButtons.put(key, b);
             picker.addView(b);
         }
-        Button newChat = chip("+ Station", false);
+        Button newChat = chatChip("+ Station", false);
         newChat.setOnClickListener(v -> promptNewChat());
         picker.addView(newChat);
-        Button clearChat = chip(UnreadChats.ALL.equals(currentChat)
+        Button clearChat = chatChip(UnreadChats.ALL.equals(currentChat)
                 ? "\uD83D\uDDD1 Clear all" : "\uD83D\uDDD1 Clear chat",
                 false);
         clearChat.setOnClickListener(v ->
@@ -3352,19 +4497,53 @@ public class MainActivity extends Activity {
         page.addView(chatScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        composerCounter = text("", 12, INK_MUTED);
+        composerCounter.setGravity(android.view.Gravity.END);
+        composerCounter.setPadding(dp(10), dp(4), dp(14), 0);
+        composerCounter.setVisibility(View.GONE);
+        page.addView(composerCounter);
+        // Composer like the mockup: round + on the left
+        // (Quick Send templates), white pill text field,
+        // yellow Send on the right. The + hides while typing
+        // so the field gets the width on a small screen;
+        // Send never moves (2026-12-25 keyboard rule).
         LinearLayout composerRow = new LinearLayout(this);
+        composerRow.setGravity(Gravity.CENTER_VERTICAL);
         composerRow.setPadding(dp(10), dp(6), dp(10), dp(10));
+        Button quick = new Button(this);
+        quick.setText("+");
+        quick.setTextSize(20);
+        quick.setAllCaps(false);
+        quick.setSingleLine(true);
+        quick.setMinWidth(0);
+        quick.setMinimumWidth(0);
+        quick.setPadding(dp(14), dp(4), dp(14), dp(6));
+        quick.setTextColor(INK);
+        quick.setTypeface(Typeface.DEFAULT_BOLD);
+        quick.setBackground(rounded(CREAM_PANEL, dp(22),
+                CREAM_LINE));
+        quick.setContentDescription(
+                "Quick Send — pick a template for this chat");
+        quick.setOnClickListener(v -> showQuickChooser());
+        LinearLayout.LayoutParams quickLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickLp.rightMargin = dp(8);
+        composerQuick = quick;
+        composerRow.addView(quick, quickLp);
         composer = new EditText(this);
         composer.setHint(UnreadChats.ALL.equals(currentChat)
                 || BROADCAST.equals(currentChat)
                 ? "Message to all stations…" : "Message to " + currentChat + "…");
-        composer.setTextColor(TEXT);
-        composer.setHintTextColor(MUTED);
-        composer.setBackground(rounded(TILE, dp(20), LINE));
+        composer.setTextColor(INK);
+        composer.setHintTextColor(INK_MUTED);
+        composer.setBackground(rounded(CREAM_PANEL, dp(22),
+                CREAM_LINE));
         composer.setPadding(dp(16), dp(10), dp(16), dp(10));
         composer.setOnFocusChangeListener((v, hasFocus) -> {
-            // Typing: hide Quick so the text field gets the
-            // full width; Send always stays. Quick returns
+            // Typing: hide the + so the text field gets the
+            // full width; Send always stays. The + returns
             // when focus leaves or the keyboard closes
             // (2026-12-25).
             if (composerQuick != null) {
@@ -3376,66 +4555,34 @@ public class MainActivity extends Activity {
                         chatScroll.fullScroll(View.FOCUS_DOWN), 250);
             }
         });
+        composer.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence s, int a, int b, int c) {
+                        updateComposerCounter();
+                    }
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) { }
+                });
         composerRow.addView(composer, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // Quick Send right next to the Send (PTT) button, in
-        // both Audio and Monkey Talkie mode — the composer is
-        // the same in both, only the transport behind Send
-        // differs. Tap opens the template chooser for the open
-        // chat, so a template is one tap away while chatting
-        // instead of a tab switch (2026-12-25).
-        Button quick = new Button(this);
-        quick.setText("⚡ Quick");
-        quick.setTextSize(13);
-        quick.setAllCaps(false);
-        quick.setSingleLine(true);
-        quick.setMinWidth(0);
-        quick.setMinimumWidth(0);
-        quick.setPadding(dp(12), dp(10), dp(12), dp(10));
-        quick.setTextColor(GREEN2);
-        quick.setBackground(rounded(SECONDARY, dp(20),
-                SECONDARY_BORDER));
-        quick.setContentDescription(
-                "Quick Send — pick a template for this chat");
-        quick.setOnClickListener(v -> showQuickChooser());
-        LinearLayout.LayoutParams quickLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        quickLp.leftMargin = dp(8);
-        composerQuick = quick;
         Button send = new Button(this);
         send.setText("Send");
         send.setAllCaps(false);
         send.setSingleLine(true);
         send.setMinWidth(0);
         send.setMinimumWidth(0);
-        send.setPadding(dp(16), dp(10), dp(16), dp(10));
-        send.setTextColor(PRIMARY_TEXT);
-        send.setBackground(rounded(GREEN, dp(20)));
-        send.setOnClickListener(v -> {
-            String text = composer.getText().toString().trim();
-            if (text.isEmpty()) return;
-            String refusal = encRefusalFor(text);
-            if (!refusal.isEmpty()) {
-                // Keep the typed text so it can be shortened.
-                toast(refusal);
-                setStatus(refusal);
-                return;
-            }
-            composer.setText("");
-            sendText(text, UnreadChats.ALL.equals(currentChat)
-                    ? BROADCAST : currentChat);
-        });
+        send.setPadding(dp(18), dp(10), dp(18), dp(10));
+        send.setTextColor(YELLOW_TEXT);
+        send.setTypeface(Typeface.DEFAULT_BOLD);
+        send.setBackground(rounded(YELLOW, dp(22)));
+        send.setOnClickListener(v -> sendComposerText());
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sendLp.leftMargin = dp(8);
-        // Send first, Quick after it (swapped 2026-12-25):
-        // Send sits right beside the text field, Quick on
-        // the outside edge where it can vanish while typing
-        // without moving Send.
         composerRow.addView(send, sendLp);
-        composerRow.addView(quick, quickLp);
         page.addView(composerRow);
 
         refreshChat();
@@ -3507,17 +4654,21 @@ public class MainActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(16), dp(4), dp(16), dp(12));
         list.addView(text(BROADCAST.equals(dst)
-                ? "Sends to Channel (all stations). "
-                        + "Edit templates in the Quick Send tab."
+                ? "Sends to Channel (all stations)."
                 : "Sends directed to " + dst + " (asks for an "
-                        + "ACK). Edit templates in the Quick "
-                        + "Send tab.", 13, MUTED));
+                        + "ACK).", 13, MUTED));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(list);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("⚡ Quick Send → "
                         + (BROADCAST.equals(dst) ? "Channel" : dst))
                 .setView(scroll)
+                // Quick Send has no bottom tab any more (the
+                // composer's + is its home); editing, the
+                // favourite and reset live on its page, one
+                // tap from here.
+                .setNeutralButton("✎ Edit templates",
+                        (d, w) -> showTab(TAB_QUICK))
                 .setNegativeButton("Cancel", null)
                 .create();
         for (int i = 0; i < QuickTemplates.COUNT; i++) {
@@ -3538,12 +4689,17 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Bubbles show only the message (MessageDisplay cleans the
-     * callsign/grid/GPS system info out of the body); tap or
-     * long-press a bubble for the details — callsign, grid, GPS,
-     * distance/bearing, time, ACK status. In All messages a
-     * small sender header groups consecutive messages so the
-     * overview stays readable; the bubble itself stays clean.
+     * Group-chat rows like the mockup (v0.2.36): round
+     * monkey avatar left, sender identity in colour + time
+     * next to it, message text underneath — so in Channel
+     * every message says who sent it, however many stations
+     * are active (field finding 2026-12-27). Own messages
+     * get the same row with your own monkey and identity;
+     * the ACK check / retry state / RP-\u21bb stay on the
+     * row, and tap/long-press still opens the details
+     * (grid, GPS, distance, SNR, exact on-air text). In All
+     * messages the destination rides along in the identity
+     * line instead of a separate grouping header.
      */
     private void refreshChat() {
         if (chatList == null) return;
@@ -3558,75 +4714,134 @@ public class MainActivity extends Activity {
                     : "No messages yet.\n\nPut the phone near your radio "
                             + "speaker, watch the audio scope come alive, "
                             + "or send a Quick Send template like QRV JL1.",
-                    15, MUTED);
+                    15, INK_MUTED);
             empty.setGravity(Gravity.CENTER);
             empty.setPadding(dp(16), dp(40), dp(16), dp(16));
             chatList.addView(empty);
         }
         boolean allView = UnreadChats.ALL.equals(currentChat);
-        String lastHeader = null;
+        SimpleDateFormat timeFmt =
+                new SimpleDateFormat("HH:mm", Locale.US);
         for (Msg m : list) {
+            String identity = m.from == null
+                    || m.from.trim().isEmpty()
+                    ? effectiveIdentity() : m.from.trim();
+            if (identity.isEmpty()) identity = callsign;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(dp(2), dp(7), dp(2), dp(7));
+            ImageView avatar = new ImageView(this);
+            avatar.setImageResource(avatarResId(identity));
+            avatar.setContentDescription(
+                    "Monkey avatar of " + identity);
+            LinearLayout.LayoutParams avatarLp =
+                    new LinearLayout.LayoutParams(dp(46), dp(46));
+            avatarLp.rightMargin = dp(10);
+            row.addView(avatar, avatarLp);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            String name = m.mine
+                    ? identity + " (you)" : identity;
             if (allView) {
-                String header = (m.mine ? "You" : m.from) + " > "
-                        + (BROADCAST.equals(m.dst)
-                                ? "Channel" : m.dst);
-                if (!header.equals(lastHeader)) {
-                    lastHeader = header;
-                    TextView headerView = text(header, 12,
-                            m.mine ? MUTED : GREEN2);
-                    LinearLayout.LayoutParams hlp =
-                            new LinearLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT);
-                    hlp.gravity = m.mine ? Gravity.END : Gravity.START;
-                    hlp.topMargin = dp(10);
-                    chatList.addView(headerView, hlp);
-                }
+                name += "  \u2192  " + (BROADCAST.equals(m.dst)
+                        ? "Channel" : m.dst);
             }
-            LinearLayout bubble = new LinearLayout(this);
-            bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setBackground(m.mine ? rounded(SECONDARY, dp(14), SECONDARY_BORDER)
-                    : rounded(TILE, dp(14), LINE));
-            bubble.setPadding(dp(12), dp(8), dp(12), dp(8));
+            TextView nameView = text(name, 15,
+                    nameColor(identity));
+            nameView.setTypeface(Typeface.DEFAULT_BOLD);
+            head.addView(nameView);
+            TextView timeView = text(
+                    timeFmt.format(new Date(m.at)), 12,
+                    INK_MUTED);
+            timeView.setPadding(dp(8), 0, 0, 0);
+            head.addView(timeView);
+            if (m.unread && !m.mine) {
+                TextView dot = text(" \u25cf", 11, RED);
+                head.addView(dot);
+            }
+            col.addView(head);
             String clean = MessageDisplay.cleanText(m.text, m.from, m.ack);
-            bubble.addView(text(clean, 16, TEXT));
+            TextView body = text(clean, 16, INK);
+            body.setPadding(0, dp(1), 0, 0);
+            col.addView(body);
             if (m.encrypted
                     && !clean.contains("Encrypted message")) {
-                TextView lock = text("🔒 encrypted", 11, MUTED);
-                if (m.mine) lock.setGravity(Gravity.END);
-                bubble.addView(lock);
+                col.addView(text("\uD83D\uDD12 encrypted", 11,
+                        INK_MUTED));
             }
-            // Repeated via relay/RP (v0.2.25): ↻ + count + via
-            // on the one bubble; hop/path detail behind the tap.
+            // Repeated via relay/RP (v0.2.25): \u21bb + count
+            // + via on the one row; hop/path detail behind
+            // the tap. Never a second row.
             String relay = relayLabel(m);
             if (!relay.isEmpty()) {
-                TextView relayView = text(relay, 11, GREEN2);
-                if (m.mine) relayView.setGravity(Gravity.END);
-                bubble.addView(relayView);
+                col.addView(text(relay, 11,
+                        Color.parseColor("#3F7A1E")));
             }
-            // ACK state on the sent bubble itself (v0.2.15):
-            // pending …, green check, or the failure reason.
-            // Same in the directed chat and All messages; an
-            // ACK never appears as a separate bubble.
+            // ACK state on the sent row itself (v0.2.15):
+            // pending \u2026, green check, or the failure
+            // reason. An ACK never appears as its own row.
             if (m.mine && m.ackEntry != null
                     && m.ackEntry.state == AckTracker.State.ACKED) {
-                TextView check = text("\u2713", 13, GREEN2);
-                check.setGravity(Gravity.END);
-                bubble.addView(check);
+                col.addView(text("\u2713 delivered", 12,
+                        Color.parseColor("#3F7A1E")));
             } else if (m.mine && m.ackEntry != null
                     && m.ackEntry.state
                             == AckTracker.State.GAVE_UP) {
-                // Gave up after the full attempt budget:
-                // distinct from pending and from a refusal.
-                bubble.addView(text("\u26a0 " + AckRetry
+                col.addView(text("\u26a0 " + AckRetry
                         .gaveUpLabel(m.ackEntry.maxAttempts > 0
                                 ? m.ackEntry.maxAttempts
-                                : ackAttempts), 12, AMBER));
+                                : ackAttempts), 12,
+                        Color.parseColor("#B45309")));
+            } else if (m.mine && m.resend.state()
+                    == ResendState.State.WAITING) {
+                // Split part behind the one in flight
+                // (v0.2.38): sends automatically in order,
+                // no Resend button to overtake with.
+                col.addView(text("… " + (m.status == null
+                        ? "waiting" : m.status), 11, INK_MUTED));
             } else if (m.mine && m.failReason != null
                     && !m.failReason.isEmpty()) {
-                bubble.addView(text("\u26a0 " + m.failReason, 12, AMBER));
-            } else if (m.mine && m.ackEntry != null
-                    && m.ackEntry.state == AckTracker.State.PENDING) {
+                col.addView(text("\u26a0 " + m.failReason, 12,
+                        Color.parseColor("#B45309")));
+            }
+            // Resend on the row itself (v0.2.37): a message
+            // the radio never accepted (not connected, link
+            // dropped, refusal) gets a tap target here, not
+            // only behind the details. User tap only —
+            // auto-reconnect never retransmits.
+            if (m.resend.canResend(m.mine,
+                    m.rawText != null && !m.rawText.isEmpty())) {
+                Button resend = creamButton(
+                        "↻ Resend", true);
+                resend.setTextSize(13);
+                resend.setContentDescription(
+                        "Resend this message");
+                LinearLayout.LayoutParams resendLp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                ViewGroup.LayoutParams
+                                        .WRAP_CONTENT);
+                resendLp.topMargin = dp(4);
+                resend.setLayoutParams(resendLp);
+                resend.setOnClickListener(v -> {
+                    resend.setEnabled(false);
+                    resend.setText("Resending…");
+                    resendNotSent(m);
+                    if (currentTab == 0) refreshChat();
+                });
+                col.addView(resend);
+            } else if (m.mine && m.resend.state()
+                    == ResendState.State.RESENDING) {
+                col.addView(text("… resending", 11, INK_MUTED));
+            }
+            if (m.mine && m.ackEntry != null
+                    && m.ackEntry.state == AckTracker.State.PENDING
+                    && (m.failReason == null
+                            || m.failReason.isEmpty())) {
                 // Show what the app is doing (v0.2.16): Audio
                 // attempt x/N + countdown, BT radio waiting
                 // time (radio retries, app does not resend).
@@ -3640,23 +4855,20 @@ public class MainActivity extends Activity {
                                         ? m.ackEntry.maxAttempts
                                         : ackAttempts,
                                 m.ackEntry.nextAttemptAt, now);
-                TextView pending = text(pendingLabel, 11, MUTED);
-                pending.setGravity(Gravity.END);
-                bubble.addView(pending);
+                col.addView(text(pendingLabel, 11, INK_MUTED));
             }
-            bubble.setContentDescription(clean + ". Tap for details.");
-            bubble.setOnClickListener(v -> showMessageDetails(m));
-            bubble.setOnLongClickListener(v -> {
+            row.addView(col, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setContentDescription(identity + ": " + clean
+                    + ". Tap for details.");
+            row.setOnClickListener(v -> showMessageDetails(m));
+            row.setOnLongClickListener(v -> {
                 showMessageDetails(m);
                 return true;
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.gravity = m.mine ? Gravity.END : Gravity.START;
-            lp.topMargin = dp(6);
-            lp.leftMargin = m.mine ? dp(48) : 0;
-            lp.rightMargin = m.mine ? 0 : dp(48);
-            chatList.addView(bubble, lp);
+            chatList.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         if (chatScroll != null) {
             chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
@@ -3860,33 +5072,168 @@ public class MainActivity extends Activity {
             sb.append("SNR: ").append(String.format(Locale.US,
                     "%.0f", station.snr)).append(" dB\n");
         }
-        TextView body = text(sb.toString().trim(), 15, TEXT);
-        body.setPadding(dp(20), dp(16), dp(20), dp(8));
-        new AlertDialog.Builder(this)
-                .setTitle(station.identity)
-                .setView(body)
-                .setNegativeButton("Close", null)
-                .setPositiveButton("Chat with " + station.identity,
-                        (d, w) -> openStationChat(station.identity))
-                .show();
+        TextView body = text(sb.toString().trim(), 15, INK);
+        body.setPadding(dp(20), dp(16), dp(20), dp(4));
+        // Cream popup like the chat (v0.2.37) with Chat,
+        // Ping and Close in the view itself, so the ping
+        // feedback (waiting / PONG / timeout) can update
+        // in place instead of the dialog closing on tap.
+        LinearLayout popup = new LinearLayout(this);
+        popup.setOrientation(LinearLayout.VERTICAL);
+        popup.setBackgroundColor(CREAM);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(20), dp(16), dp(20), 0);
+        ImageView avatar = new ImageView(this);
+        avatar.setImageResource(avatarResId(station.identity));
+        avatar.setContentDescription(
+                "Monkey avatar of " + station.identity);
+        LinearLayout.LayoutParams avatarLp =
+                new LinearLayout.LayoutParams(dp(48), dp(48));
+        avatarLp.rightMargin = dp(12);
+        head.addView(avatar, avatarLp);
+        TextView title = text(station.identity, 20,
+                nameColor(station.identity));
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(title);
+        popup.addView(head);
+        popup.addView(body);
+        pingPopupIdentity = station.identity;
+        boolean ownStation = ChatRouting.sameStation(
+                station.identity, effectiveIdentity());
+        pingStatusView = text(connectionMode == 1
+                ? "Ping is audio-mode only: the Monkey "
+                        + "Talkie link has no ping operation "
+                        + "(that would need new firmware)."
+                : ownStation
+                        ? "That is your own station."
+                        : pingTracker.isPending(station.identity)
+                                ? "📡 Ping sent — waiting for "
+                                        + "PONG from "
+                                        + station.identity + "…"
+                                : "Ping sends a directed PING "
+                                        + "and waits for PONG.",
+                14, INK_MUTED);
+        pingStatusView.setPadding(dp(20), dp(6), dp(20), dp(4));
+        popup.addView(pingStatusView);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setPadding(dp(14), dp(8), dp(14), dp(14));
+        Button chat = creamButton("💬 Chat", true);
+        Button ping = creamButton("📡 Ping", false);
+        pingButton = ping;
+        ping.setEnabled(connectionMode == 0 && !ownStation
+                && !pingTracker.isPending(station.identity));
+        Button close = creamButton("Close", false);
+        LinearLayout.LayoutParams btnLp =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp.rightMargin = dp(8);
+        buttons.addView(chat, btnLp);
+        LinearLayout.LayoutParams btnLp2 =
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btnLp2.rightMargin = dp(8);
+        buttons.addView(ping, btnLp2);
+        buttons.addView(close, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        popup.addView(buttons);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(popup)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            pingStatusView = null;
+            pingButton = null;
+            pingPopupIdentity = "";
+        });
+        chat.setOnClickListener(v -> {
+            dialog.dismiss();
+            openStationChat(station.identity);
+        });
+        ping.setOnClickListener(v ->
+                pingStation(station.identity));
+        close.setOnClickListener(v -> dialog.dismiss());
+        dialog.show();
+    }
+
+    /** Cream card like the chat rows (v0.2.37 Stations). */
+    private LinearLayout creamCard() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setBackground(rounded(CREAM_PANEL, dp(14),
+                CREAM_LINE));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        row.setLayoutParams(lp);
+        return row;
+    }
+
+    /** Section title on cream: dark jungle green. */
+    private TextView creamSectionTitle(String s) {
+        TextView t = text(s, 18,
+                Color.parseColor("#14532D"));
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(14), 0, dp(6));
+        return t;
+    }
+
+    /** Full-width cream action button (Stations/Quick). */
+    private Button creamActionButton(String label,
+                                     boolean primary) {
+        Button b = creamButton(label, primary);
+        b.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    /** Cream-surface button: yellow primary, white secondary. */
+    private Button creamButton(String label, boolean primary) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(15);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(10), dp(8), dp(10), dp(8));
+        b.setTextColor(primary ? YELLOW_TEXT : INK);
+        if (primary) b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(primary ? rounded(YELLOW, dp(14))
+                : rounded(CREAM_PANEL, dp(14), CREAM_LINE));
+        return b;
     }
 
     // ------------------------------------------------------------ Stations
     private View buildStationsTab() {
         ScrollView scroll = new ScrollView(this);
+        // Same cream surface as the chat (v0.2.37).
+        scroll.setBackgroundColor(CREAM);
         LinearLayout page = page();
+        page.setBackgroundColor(CREAM);
         scroll.addView(page);
-        page.addView(sectionTitle("Heard stations"));
+        page.addView(creamSectionTitle("Heard stations"));
         page.addView(text("Tap a station to chat with it right "
-                + "away; long-press for station details.", 13, MUTED));
+                + "away; long-press for details and ping.",
+                13, INK_MUTED));
         if (stations.isEmpty()) {
             page.addView(text("Nobody heard yet. Stations appear here when a JL1 "
-                    + "frame is decoded.", 15, MUTED));
+                    + "frame is decoded.", 15, INK_MUTED));
         }
         SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
         for (Station s : stations.values()) {
-            LinearLayout row = card();
-            TextView name = text(s.identity, 17, TEXT);
+            LinearLayout row = creamCard();
+            TextView name = text(s.identity, 17,
+                    nameColor(s.identity));
             name.setTypeface(Typeface.DEFAULT_BOLD);
             String distance = distanceLabel(Distance.parseGrid(s.grid));
             String detail = "Last " + fmt.format(new Date(s.lastAt))
@@ -3897,8 +5244,28 @@ public class MainActivity extends Activity {
                     + (s.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", s.snr) + " dB" : "")
                     + (s.grid.isEmpty() ? "" : " · " + s.grid)
                     + (distance.isEmpty() ? "" : " · 📍 " + distance);
-            row.addView(name);
-            row.addView(text(detail, 13, MUTED));
+            // Same monkey as in the chats, so a station is
+            // recognisable at a glance in both places.
+            LinearLayout stationRow = new LinearLayout(this);
+            stationRow.setOrientation(LinearLayout.HORIZONTAL);
+            stationRow.setGravity(Gravity.CENTER_VERTICAL);
+            ImageView avatar = new ImageView(this);
+            avatar.setImageResource(avatarResId(s.identity));
+            avatar.setContentDescription(
+                    "Monkey avatar of " + s.identity);
+            LinearLayout.LayoutParams avatarLp =
+                    new LinearLayout.LayoutParams(dp(44), dp(44));
+            avatarLp.rightMargin = dp(10);
+            stationRow.addView(avatar, avatarLp);
+            LinearLayout stationCol = new LinearLayout(this);
+            stationCol.setOrientation(LinearLayout.VERTICAL);
+            stationCol.addView(name);
+            stationCol.addView(text(detail, 13, INK_MUTED));
+            stationRow.addView(stationCol,
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f));
+            row.addView(stationRow);
             // Tap goes straight to the directed chat, composer
             // targeted at this station and focused; details
             // stay one long-press away.
@@ -3909,10 +5276,11 @@ public class MainActivity extends Activity {
             });
             page.addView(row);
         }
-        Button hello = actionButton("Send HELLO (broadcast)");
+        Button hello = creamActionButton(
+                "Send HELLO (broadcast)", true);
         hello.setOnClickListener(v -> sendHello());
         page.addView(hello);
-        Button cq = actionButton("Send CQ");
+        Button cq = creamActionButton("Send CQ", false);
         cq.setOnClickListener(v -> sendCq());
         page.addView(cq);
         // Periodic HELLO beacon: one now, then every 5 minutes
@@ -3921,9 +5289,10 @@ public class MainActivity extends Activity {
         // disconnect and connection-mode switch; a refused or
         // impossible send stops it too. Never double-sends.
         boolean beaconOn = beacon != null && beacon.isOn();
-        Button beaconButton = actionButton(beaconOn
+        Button beaconButton = creamActionButton(beaconOn
                 ? "Beacon: ON (HELLO every 5 min) — tap to stop"
-                : "Beacon: OFF — tap to send HELLO every 5 min");
+                : "Beacon: OFF — tap to send HELLO every 5 min",
+                beaconOn);
         beaconButton.setOnClickListener(v -> {
             if (beacon.isOn()) {
                 beacon.stop();
@@ -3944,7 +5313,7 @@ public class MainActivity extends Activity {
                         + (voxActive()
                                 ? "VOX keys the radio automatically."
                                 : "hold the radio PTT for each tone."),
-                13, MUTED));
+                13, INK_MUTED));
         return scroll;
     }
 
@@ -3959,9 +5328,14 @@ public class MainActivity extends Activity {
      */
     private View buildQuickTab() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(CREAM);
         LinearLayout page = page();
+        page.setBackgroundColor(CREAM);
         scroll.addView(page);
-        page.addView(sectionTitle("Quick Send"));
+        page.addView(creamSectionTitle("⚡ Quick Send templates"));
+        page.addView(text("Opened from the + in the composer; "
+                + "tap Chat below to go back to the chats.",
+                13, INK_MUTED));
         page.addView(text(connectionMode == 1
                 ? "Tap sends the template through the Monkey Talkie "
                         + "over Bluetooth; the radio puts its own "
@@ -3973,21 +5347,21 @@ public class MainActivity extends Activity {
                         + "e.g. \"" + callsign + " QRV VOICE\". "
                         + "✎ edits a template, long-press sets your "
                         + "favourite.",
-                14, MUTED));
-        Button fav = actionButton("★ Favourite: "
+                14, INK_MUTED));
+        Button fav = creamActionButton("★ Favourite: "
                 + (connectionMode == 1 ? "" : callsign + " ")
-                + quickTemplates[favourite]);
+                + quickTemplates[favourite], true);
         fav.setOnClickListener(v -> sendQuick(favourite));
         page.addView(fav);
         for (int i = 0; i < QuickTemplates.COUNT; i++) {
             final int index = i;
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            Button b = actionButton(String.format(Locale.US,
+            Button b = creamActionButton(String.format(Locale.US,
                     "%02d  %s%s%s", i + 1, quickTemplates[i],
                     i == favourite ? "  ★" : "",
                     QuickTemplates.isStock(quickTemplates, i)
-                            ? "" : "  (edited)"));
+                            ? "" : "  (edited)"), false);
             b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
             b.setOnClickListener(v -> sendQuick(index));
             b.setOnLongClickListener(v -> {
@@ -4006,9 +5380,9 @@ public class MainActivity extends Activity {
             edit.setMinWidth(0);
             edit.setMinimumWidth(0);
             edit.setPadding(dp(16), dp(8), dp(16), dp(8));
-            edit.setTextColor(GREEN2);
-            edit.setBackground(rounded(SECONDARY, dp(12),
-                    SECONDARY_BORDER));
+            edit.setTextColor(INK);
+            edit.setBackground(rounded(CREAM_PANEL, dp(12),
+                    CREAM_LINE));
             edit.setContentDescription("Edit template "
                     + (index + 1) + ": " + quickTemplates[index]);
             edit.setOnClickListener(v -> editQuickTemplate(index));
@@ -4022,9 +5396,10 @@ public class MainActivity extends Activity {
             page.addView(row);
         }
         if (QuickTemplates.anyEdited(quickTemplates)) {
-            Button resetAll = actionButton(
-                    "↺ Reset all templates to defaults");
-            resetAll.setTextColor(AMBER);
+            Button resetAll = creamActionButton(
+                    "↺ Reset all templates to defaults",
+                    false);
+            resetAll.setTextColor(RED);
             resetAll.setOnClickListener(v ->
                     new AlertDialog.Builder(this)
                             .setTitle("Reset all templates?")
@@ -6570,6 +7945,7 @@ public class MainActivity extends Activity {
                     // started for the old transport. Neither does
                     // queued audio TX (VOX/manual is Audio-only).
                     if (beacon != null) beacon.stop();
+                    pingTracker.clear();
                     stopTxQueue();
                     resetBbsRadio("Connection mode changed — "
                             + "BBS via radio disconnected");
@@ -6845,16 +8221,22 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.26 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.39 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
                 + "message. Audio scope + waterfall, PSK Reporter "
-                + "reporting, Quick Send templates and directed "
-                + "chats, raw-audio capture and an audio debug "
-                + "panel with clipping alert. Message history "
-                + "survives a restart; long-press a message to "
-                + "delete it.", 14, MUTED));
+                + "reporting, Quick Send templates (the + in the "
+                + "composer) and directed chats, raw-audio "
+                + "capture and an audio debug panel with clipping "
+                + "alert. Message history survives a restart; "
+                + "long-press a message to delete it. Every "
+                + "station gets its own monkey avatar, picked at "
+                + "random on this phone and kept for that "
+                + "callsign — avatars are local only and never "
+                + "go over the radio. Works with Monkey Talkie "
+                + "firmware v1.0.18; no firmware update needed "
+                + "for this app version.", 14, MUTED));
         return scroll;
     }
 
@@ -6886,7 +8268,9 @@ public class MainActivity extends Activity {
                 disconnectMonkey();
                 btName = "";
                 btAddress = "";
+                btReadyAddress = "";
                 prefs.edit().remove("btName").remove("btAddress")
+                        .remove("btReadyAddress")
                         .remove("btLastLogSeq").apply();
                 ferrite.setResumeLogSeq(-1);
                 btStatusText = "Not connected — scan below and tap "
@@ -7262,7 +8646,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.26\n"
+                + "App: v0.2.39\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -7319,7 +8703,10 @@ public class MainActivity extends Activity {
         radioStatus = null;
         btManualDisconnect = false;
         btUserDisconnected = false;
-        btEverReady = false;
+        // Remembered radio that was ready before keeps its
+        // auto-reconnect right even if this attempt fails.
+        btEverReady = address != null
+                && address.equals(btReadyAddress);
         reconnectBackoff.reset();
         cancelReconnect();
         if (!address.equals(btAddress)) {
@@ -7362,6 +8749,16 @@ public class MainActivity extends Activity {
         if (btStatusView != null) btStatusView.setText(btStatusText);
     }
 
+    /** Auto-reconnect gate incl. remembered-ready radio. */
+    private boolean autoReconnectAllowed() {
+        return ReconnectBackoff.shouldAutoReconnect(
+                btManualDisconnect,
+                btEverReady || (btAddress != null
+                        && !btAddress.isEmpty()
+                        && btAddress.equals(btReadyAddress)),
+                connectionMode == 1, btAddress);
+    }
+
     private void scheduleReconnect() {
         // One pending reconnect only: duplicate disconnect
         // callbacks (GATT status 8 + watchdog + HELLO failure)
@@ -7369,7 +8766,8 @@ public class MainActivity extends Activity {
         // the reconnect each time — that fed the 2026-12-25
         // reconnect storm after the radio reset.
         if (reconnectRunnable != null) return;
-        long delay = reconnectBackoff.nextDelayMs();
+        long delay = ReconnectBackoff.jitteredDelayMs(
+                reconnectBackoff.nextDelayMs(), Math.random());
         btStatusText = "Connection lost — reconnecting to "
                 + (btName.isEmpty() ? "Monkey Talkie" : btName)
                 + " in " + ReconnectBackoff.label(delay)
@@ -7462,9 +8860,7 @@ public class MainActivity extends Activity {
                     beacon.stop();
                     btConsole("Beacon stopped (Bluetooth disconnected)");
                 }
-                if (ReconnectBackoff.shouldAutoReconnect(
-                        btManualDisconnect, btEverReady,
-                        connectionMode == 1, btAddress)) {
+                if (autoReconnectAllowed()) {
                     scheduleReconnect();
                 } else if (!btManualDisconnect) {
                     // Never became ready (wrong device / radio off):
@@ -7604,6 +9000,34 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    /**
+     * Conversation chip on the cream chat surface: yellow
+     * pill for the open conversation (mockup accent), white
+     * pill with a sand border for the rest. Same one-line
+     * natural-width rule as chip() so the bar scrolls.
+     */
+    private Button chatChip(String label, boolean selected) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(13);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(14), dp(6), dp(14), dp(6));
+        b.setTextColor(selected ? YELLOW_TEXT : INK);
+        b.setTypeface(selected ? Typeface.DEFAULT_BOLD
+                : Typeface.DEFAULT);
+        b.setBackground(selected ? rounded(YELLOW, dp(18))
+                : rounded(CREAM_PANEL, dp(18), CREAM_LINE));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = dp(8);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
     private TextView text(String s, int sp, int color) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -7622,6 +9046,14 @@ public class MainActivity extends Activity {
     private GradientDrawable rounded(int color, int radius, int strokeColor) {
         GradientDrawable d = rounded(color, radius);
         d.setStroke(Math.max(1, dp(1)), strokeColor);
+        return d;
+    }
+
+    private GradientDrawable rounded(int color, int radius,
+                                     int strokeColor,
+                                     int strokeDp) {
+        GradientDrawable d = rounded(color, radius);
+        d.setStroke(Math.max(1, dp(strokeDp)), strokeColor);
         return d;
     }
 

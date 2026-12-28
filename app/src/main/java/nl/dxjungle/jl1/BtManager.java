@@ -177,7 +177,14 @@ public class BtManager {
      * into bursts at the module. Throttled; best effort.
      */
     private void requestHighPriorityForLargeFrame(int len) {
-        if (len <= GattWriteQueue.XL_THRESHOLD) return;
+        // Only truly large frames (BBS fragments): XL_THRESHOLD
+        // dropped to 20 in v0.2.29 for pacing, which also made
+        // every HELLO/chat frame re-request connection priority
+        // — a parameter update right at connect time, the same
+        // build that then struggled to connect (field
+        // 2026-12-26). Pacing keeps XL from 20 B; the priority
+        // re-request keeps its v0.2.28 threshold.
+        if (len <= 64) return;
         long now = System.currentTimeMillis();
         if (now - lastPriorityRequestAt < 10000) return;
         lastPriorityRequestAt = now;

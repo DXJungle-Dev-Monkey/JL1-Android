@@ -680,6 +680,15 @@ public final class Jl1Protocol {
             /** Any frame from {@code identity} was heard (also PONGs). */
             void onHeard(String identity, Double snrDb, String grid);
 
+            /**
+             * A PONG addressed to this station was received
+             * (v0.2.37 station ping). Default ignores it so
+             * existing hosts keep working; PONGs to other
+             * stations are only observed via onHeard.
+             */
+            default void onPong(String from, Double snrDb) {
+            }
+
             void onCq(String from, String text, Double snrDb);
 
             /**
@@ -1354,6 +1363,11 @@ public final class Jl1Protocol {
                 case TYPE_ACK:
                     if (forMe) handleAck(frame);
                     break;
+                case TYPE_PONG:
+                    if (forMe && events != null) {
+                        events.onPong(frame.src, snrDb);
+                    }
+                    break;
                 case TYPE_CHAT:
                     // All chat is reported, also directed to other
                     // stations; only directed-to-me is ACKed (in
@@ -1361,7 +1375,7 @@ public final class Jl1Protocol {
                     handleChat(frame, snrDb, broadcast, forMe);
                     break;
                 default:
-                    // CONNECT_ACK, BYE, PONG and reserved/unknown types
+                    // CONNECT_ACK, BYE and reserved/unknown types
                     // (including BBS) are observed via onHeard, never acted
                     // on.
                     break;

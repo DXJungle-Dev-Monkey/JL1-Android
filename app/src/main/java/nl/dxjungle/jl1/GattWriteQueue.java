@@ -84,6 +84,25 @@ import java.util.Deque;
  * BbsRadio/MainActivity — 32-byte BBS fragments on
  * small-MTU links so the CONNECT frame itself shrinks.
  *
+ * Field log 2026-12-26 16:22 (v0.2.32 + firmware v1.0.17)
+ * reversed the spacing assumption: every 2-chunk frame
+ * (22-40 B, 20 B chunks, 250 ms pace) queued fine, but every
+ * 3-chunk frame (44/45/47 B) bad-framed on all 5 attempts,
+ * and the 350 ms slow retry was worse, not better. The
+ * firmware parser has no partial-frame timeout (Session::feed
+ * in link.rs; PARTIAL_HOLD_MS=5000 only holds EVENT pushes,
+ * BT_IN ring 256, UART ring 512), so the expiry/corruption
+ * sits in the BT module / phone stack path after roughly
+ * 250-500 ms of frame time. Earlier 110 ms pacing worked
+ * better; stretching to 250 ms made it worse. GATT acks land
+ * in 20-60 ms, so the fix is the opposite direction: pace
+ * chunks tightly (70 ms, slow retry 120 ms, callback gap
+ * 30/50 ms) so the whole frame lands well inside the
+ * module/stack window — a 3-chunk frame now spans ~140 ms
+ * chunk-start to chunk-start instead of 500 ms. Frame-atomic
+ * retry + resync, one write outstanding and ack-gating stay
+ * exactly as they were; only the clock changed.
+ *
  * - The queue was unbounded: sends under load piled up without
  *   limit and stale frames went out minutes later. It is now
  *   bounded; overflow is refused with a log line (the session
@@ -131,16 +150,43 @@ public class GattWriteQueue {
     public static final long LONG_PACE_MS = 110;
     /** Minimum interval between chunk starts, slow profile. */
     public static final long SLOW_PACE_MS = 170;
-    /** Frames over this many bytes use the XL profile. */
-    public static final int XL_THRESHOLD = 64;
-    /** Chunk size for XL frames (field 2026-12-26). */
+    /**
+     * Frames over this many bytes use the XL profile. Field
+     * 2026-12-26 (v0.2.28, MTU 23): single-chunk frames
+     * (short chat, <=20 B wire) always queued, while every
+     * multi-chunk chat frame (23-char text = ~31 B wire,
+     * 70-char = ~78 B) garbled repeatedly even on the slow
+     * 10 B/170 ms retry, amid radio EVENT pushes. The module
+     * link clearly only tolerates the XL spacing once a frame
+     * needs more than one chunk, so XL now starts at the
+     * first multi-chunk size instead of 64 B.
+     */
+    public static final int XL_THRESHOLD = 20;
+    /**
+     * Legacy XL chunk size, unused since v0.2.32: every frame
+     * uses module-native min(20, MTU-3) chunks (chunkSizeFor);
+     * kept only so the name stays stable for older tooling.
+     */
     public static final int XL_CHUNK = 10;
-    /** Minimum interval between chunk starts, XL profile. */
-    public static final long XL_PACE_MS = 250;
-    /** Chunk size for the slow retry of an XL frame. */
+    /**
+     * Minimum interval between chunk starts, XL profile.
+     * Field 2026-12-26 16:22: 250 ms put a 3-chunk frame's
+     * span at 500 ms, past the module/stack partial-frame
+     * window (~250-500 ms observed), and every such frame
+     * bad-framed; 70 ms keeps the span at ~140 ms while
+     * staying above the 20-60 ms GATT ack time and the
+     * module UART drain time for 20 B at 9600 baud (~21 ms).
+     */
+    public static final long XL_PACE_MS = 70;
+    /** Legacy XL slow chunk size, unused (see XL_CHUNK). */
     public static final int XL_SLOW_CHUNK = 8;
-    /** Minimum interval between chunk starts, XL slow. */
-    public static final long XL_SLOW_PACE_MS = 350;
+    /**
+     * Minimum interval between chunk starts, XL slow retry.
+     * Still a stretch over the normal 70 ms, but 350 ms was
+     * field-proven worse: it pushed the frame span further
+     * past the module/stack window instead of helping.
+     */
+    public static final long XL_SLOW_PACE_MS = 120;
     /**
      * Minimum gap after a write callback before the next
      * chunk of a multi-chunk frame (XL frames: the larger
@@ -149,7 +195,20 @@ public class GattWriteQueue {
      * closest signal to actual delivery.
      */
     public static final long CALLBACK_GAP_MS = 60;
-    public static final long XL_CALLBACK_GAP_MS = 150;
+    /**
+     * XL callback gap, normal profile. Was 150 ms, which on
+     * top of a 20-60 ms ack kept the effective chunk interval
+     * at ~180-200 ms no matter the pace; 30 ms keeps a small
+     * anti-burst margin after the ack without stretching the
+     * frame span back toward the module/stack window.
+     */
+    public static final long XL_CALLBACK_GAP_MS = 30;
+    /**
+     * XL callback gap, slow retry. With a 20-60 ms ack this
+     * lands at 70-110 ms, so the 120 ms slow pace (measured
+     * from chunk start) stays the dominating term.
+     */
+    public static final long XL_SLOW_CALLBACK_GAP_MS = 50;
     /** Delay before retrying a refused/failed chunk. */
     public static final long RETRY_MS = 200;
     /** Total attempts per chunk before the frame is dropped. */
@@ -169,6 +228,7 @@ public class GattWriteQueue {
         int offset; // bytes already acknowledged
         int attempts; // attempts spent on the current chunk
         int chunkLen; // length of the outstanding chunk
+        long chunkStartedAt; // clock at chunk start (debug log)
 
         Frame(byte[] data, boolean slow, boolean resync) {
             this.data = data;
@@ -230,16 +290,18 @@ public class GattWriteQueue {
     public static int chunkSizeFor(int frameLen, boolean slow,
                                    boolean cautious, int mtu) {
         int cap = Math.max(1, Math.min(MAX_CHUNK, mtu - 3));
-        int want;
-        if (frameLen > XL_THRESHOLD) {
-            want = slow ? XL_SLOW_CHUNK : XL_CHUNK;
-        } else if (slow) {
-            want = SLOW_CHUNK;
-        } else {
-            want = (cautious || frameLen > cap)
-                    ? LONG_CHUNK : MAX_CHUNK;
-        }
-        return Math.max(1, Math.min(want, cap));
+        // Field 2026-12-26 evening, twice: 10 B chunks at
+        // 250 ms garbled deterministically above ~29 chars of
+        // text, while single-chunk frames always landed, and
+        // a 76 B directed frame in 8x10 B chunks (slow retry
+        // 10x8 B) garbled through all 5 attempts while 2-chunk
+        // 20 B frames queued fine. Shrinking chunks lengthens
+        // the half-in window in which a radio EVENT push (or a
+        // mid-frame bad-frame answer) can interleave at the
+        // module. Every frame therefore uses module-native
+        // chunks of min(20, MTU-3) — slow retry included; the
+        // retry only stretches the pace, never shrinks chunks.
+        return cap;
     }
 
     /** Minimum chunk-start interval for one frame profile. */
@@ -255,8 +317,15 @@ public class GattWriteQueue {
 
     /** Minimum gap after a chunk callback, by frame size. */
     public static long callbackGapMsFor(int frameLen) {
-        return frameLen > XL_THRESHOLD
-                ? XL_CALLBACK_GAP_MS : CALLBACK_GAP_MS;
+        return callbackGapMsFor(frameLen, false);
+    }
+
+    /** Minimum gap after a chunk callback, by frame profile. */
+    public static long callbackGapMsFor(int frameLen,
+                                        boolean slow) {
+        if (frameLen <= XL_THRESHOLD) return CALLBACK_GAP_MS;
+        return slow ? XL_SLOW_CALLBACK_GAP_MS
+                : XL_CALLBACK_GAP_MS;
     }
 
     /** Normal chunk size for the negotiated MTU (module cap 20). */
@@ -327,8 +396,9 @@ public class GattWriteQueue {
     }
 
     /**
-     * Queue one frame on the slow profile (10-byte chunks,
-     * 170 ms interval): the bad-frame retry path.
+     * Queue one frame on the slow profile (same 20-byte
+     * chunks, stretched pace: 120 ms multi-chunk): the
+     * bad-frame retry path.
      */
     public synchronized boolean enqueueSlow(byte[] data) {
         return enqueueFrame(data, true);
@@ -343,6 +413,17 @@ public class GattWriteQueue {
             return false;
         }
         queue.add(new Frame(data.clone(), slow, false));
+        if (data.length > XL_THRESHOLD) {
+            int chunk = chunkSizeFor(data.length, slow,
+                    cautiousFrames > 0, mtu);
+            log.log("debug: BLE frame " + data.length + " B, "
+                    + ((data.length + chunk - 1) / chunk)
+                    + " chunks of " + chunk + " B, pace "
+                    + paceMsFor(data.length, slow,
+                            cautiousFrames > 0, mtu)
+                    + " ms" + (slow ? " (slow retry)" : "")
+                    + ", mtu " + mtu);
+        }
         pump();
         return true;
     }
@@ -367,6 +448,12 @@ public class GattWriteQueue {
         if (frame == null) return;
         if (success) {
             watchdogHits = 0;
+            if (frame.data.length > XL_THRESHOLD) {
+                log.log("debug: BLE chunk acked after "
+                        + (clock.nowMs() - frame.chunkStartedAt)
+                        + " ms (" + (frame.offset + frame.chunkLen)
+                        + "/" + frame.data.length + " B)");
+            }
             frame.offset += frame.chunkLen;
             frame.attempts = 0;
             if (frame.offset < frame.data.length) {
@@ -378,7 +465,8 @@ public class GattWriteQueue {
                 nextAllowedAt = Math.max(nextAllowedAt,
                         clock.nowMs()
                                 + callbackGapMsFor(
-                                        frame.data.length));
+                                        frame.data.length,
+                                        frame.slow));
             }
             if (frame.offset >= frame.data.length) {
                 queue.poll();
@@ -408,6 +496,11 @@ public class GattWriteQueue {
         byte[] part = new byte[n];
         System.arraycopy(frame.data, frame.offset, part, 0, n);
         frame.chunkLen = n;
+        frame.chunkStartedAt = now;
+        if (frame.data.length > XL_THRESHOLD) {
+            log.log("debug: BLE chunk " + frame.offset + "+"
+                    + n + "/" + frame.data.length + " B out");
+        }
         busy = true;
         // Interval measured from chunk start: even an instant
         // callback (write-without-response queued in the stack)

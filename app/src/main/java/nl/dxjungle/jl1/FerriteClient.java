@@ -75,6 +75,23 @@ import java.util.Set;
  *   state and reports the verdict instead of resending the
  *   passphrase. Older firmware that answers a bare [0] after
  *   deriving still completes as before.
+ * - Link fragmentation (v0.2.35, HELLO caps bit 32): the
+ *   Bluetooth module path probabilistically corrupts frames
+ *   over 40 B on the wire (3+ GATT chunks; field 2026-12-26
+ *   a 49 B frame failed 5/5 at every pace, 2-chunk frames
+ *   up to 40 B essentially always succeed). When the radio
+ *   advertises caps bit 32, any JL1 request whose wire frame
+ *   would exceed 40 B is split app-side into ack-gated link
+ *   fragments (sub-op 6, 28 B slices, 38 B wire frames) in
+ *   the common send path — directed/CQ/quick/ENC-set/BBS
+ *   alike. Each fragment is retried alone on bad-frame or
+ *   ack timeout (bounded, slow profile); the final fragment
+ *   returns the real JL1 answer and a duplicate final
+ *   returns the radio's cached answer, so no retry can
+ *   re-execute or duplicate on air. A STATUS_BUSY real
+ *   answer restarts the whole request under a fresh frag_id
+ *   (the cached busy answer would otherwise repeat). Old
+ *   firmware without the bit gets whole frames, unchanged.
  */
 public class FerriteClient {
     public interface Transport {
@@ -150,6 +167,27 @@ public class FerriteClient {
 
     /** Normal request timeout (HELLO and key-set differ, below). */
     public static final long REQUEST_TIMEOUT_MS = 8000;
+    /**
+     * JL1 chat-send answer timeout (v0.2.39): while the
+     * radio is still transmitting the previous split part
+     * (plus ACK cycle / repeater relay), its answer to the
+     * next part can take far longer than 8 s. Timing out
+     * there is ambiguous (may be queued) and stops the
+     * split chain; waiting longer lets the radio answer
+     * queued/BUSY honestly instead.
+     */
+    public static final long JL1_SEND_TIMEOUT_MS = 30000;
+    /**
+     * Per-fragment ack timeout for link-fragmented JL1
+     * requests (caps bit 32). A fragment frame is at most
+     * 38 B (2 chunks) and the radio acks from its parser,
+     * so 3 s is generous; on expiry only that fragment is
+     * retried (bounded like bad-frame retries) — a stored
+     * non-final fragment acks again and a duplicate final
+     * fragment returns the cached real answer, so the
+     * retry can never re-execute the request.
+     */
+    public static final long FRAGMENT_ACK_TIMEOUT_MS = 3000;
     /**
      * HELLO timeout per attempt. HELLO is a tiny frame; 5 s is
      * generous even on the slow module, and bounding the total
@@ -237,9 +275,18 @@ public class FerriteClient {
     private final Listener listener;
     private final FerriteLink.Parser parser = new FerriteLink.Parser();
     private final List<Request> queue = new ArrayList<>();
+    // JL1 sends parked behind a full send queue (v0.2.39):
+    // queue-full is transient, so they wait here in order
+    // and are promoted as the queue drains, instead of
+    // failing straight to a manual Resend.
+    private final List<Request> deferredSends = new ArrayList<>();
     private final Set<Long> seenLogSeq = new HashSet<>();
 
     private int nextSeq = 1;
+    // Link-fragment id, increments per fragmented JL1
+    // request (u8 on the wire, wrap is fine: the radio
+    // only reassembles one request at a time from us).
+    private int nextFragId = 1;
     private Request outstanding;
     private boolean connected;
     private boolean ready;
@@ -300,7 +347,16 @@ public class FerriteClient {
         int badFrames; // bad-frame answers seen while waiting
         int badFrameRetries;
         int busyRetries;
+        // Busy parking (v0.2.38): after a STATUS_BUSY answer
+        // the request goes back into the queue with this
+        // earliest re-offer time instead of staying
+        // outstanding, so the SUBSCRIBE renew can jump ahead
+        // while the radio finishes transmitting.
+        long notBeforeMs;
         boolean retryScheduled; // grace period before a resend
+        long frameDoneAt; // clock when this attempt's frame is
+                          // fully written + grace (bad-frame
+                          // answers before this are mid-frame)
         boolean finished;
         int jl1SubOp = -1; // JL1 request sub-op, when type is JL1
         long timeoutMs = REQUEST_TIMEOUT_MS;
@@ -310,6 +366,24 @@ public class FerriteClient {
         // Sub-op 4 acked deriving=1: callbacks parked in the
         // poll state; finish() must not renew or complete yet.
         boolean encPollingStarted;
+        // Link fragmentation (caps bit 32): decided once, at
+        // first send, from the HELLO caps then known.
+        // fragments == null = whole frame (old firmware or
+        // wire frame already <= 40 B). payload stays the
+        // original JL1 request payload (coalescing, sub-op
+        // handling); only the frame on the wire carries the
+        // current fragment payload.
+        boolean fragmentDecided;
+        List<byte[]> fragments;
+        int fragId;
+        int fragIndex; // fragment currently on the wire
+        int fragTimeoutRetries; // ack-timeout retries, this fragment
+
+        boolean fragmented() { return fragments != null; }
+        boolean finalFragment() {
+            return fragments != null
+                    && fragIndex == fragments.size() - 1;
+        }
 
         Request(int type, byte[] payload, CommandCallback callback) {
             this.type = type;
@@ -400,7 +474,35 @@ public class FerriteClient {
     private int queuedSendsLocked() {
         int n = 0;
         for (Request r : queue) if (r.isJl1Send()) n++;
+        return n + deferredSends.size();
+    }
+
+    private int queuedSendsInQueueLocked() {
+        int n = 0;
+        for (Request r : queue) if (r.isJl1Send()) n++;
         return n;
+    }
+
+    /**
+     * Promote deferred sends into the queue as room frees
+     * up, FIFO, behind renew/session traffic (enqueue
+     * priority insertion). Caller holds the lock.
+     */
+    private void promoteDeferredLocked() {
+        while (!deferredSends.isEmpty()
+                && queuedSendsInQueueLocked()
+                        < SendRouter.MAX_QUEUED_SENDS) {
+            Request next = deferredSends.remove(0);
+            int at = queue.size();
+            for (int i = 0; i < queue.size(); i++) {
+                if (queue.get(i).priority > next.priority) {
+                    at = i;
+                    break;
+                }
+            }
+            next.enqueuedAt = clock.nowMs();
+            queue.add(at, next);
+        }
     }
 
     private void notifySendQueueLocked() {
@@ -480,8 +582,10 @@ public class FerriteClient {
         List<Request> doomed = new ArrayList<>();
         if (outstanding != null) doomed.add(outstanding);
         doomed.addAll(queue);
+        doomed.addAll(deferredSends);
         outstanding = null;
         queue.clear();
+        deferredSends.clear();
         if (keySetPolling) {
             // Derivation was running on the radio and its
             // callback is parked outside the queue: same
@@ -815,6 +919,9 @@ public class FerriteClient {
             request.keySetId = ++nextKeySetId;
         }
         if (keySet) request.timeoutMs = KEY_SET_TIMEOUT_MS;
+        if (SendRouter.isJl1ChatSendSubOp(subOp)) {
+            request.timeoutMs = JL1_SEND_TIMEOUT_MS;
+        }
         request.priority = priorityOverride >= 0 ? priorityOverride
                 : SendRouter.isJl1SendSubOp(subOp)
                         ? PRIO_SEND : PRIO_NORMAL;
@@ -837,6 +944,22 @@ public class FerriteClient {
             }
             int waiting = queuedSendsLocked();
             if (waiting >= SendRouter.MAX_QUEUED_SENDS) {
+                // Queue full is transient (v0.2.39): park
+                // behind the queue in order and promote as
+                // it drains — a split part must not land on
+                // a manual Resend just because earlier
+                // sends are still working through the radio.
+                if (deferredSends.size()
+                        < SendRouter.MAX_DEFERRED_SENDS) {
+                    request.enqueuedAt = clock.nowMs();
+                    deferredSends.add(request);
+                    listener.onConsole("JL1 send queue full ("
+                            + waiting + " waiting); parked "
+                            + "behind the queue — sends "
+                            + "automatically in order");
+                    notifySendQueueLocked();
+                    return;
+                }
                 listener.onConsole("JL1 send refused: queue full ("
                         + waiting + " waiting)");
                 if (callback != null) {
@@ -863,6 +986,13 @@ public class FerriteClient {
         long now = clock.nowMs();
         for (Request r : queue) {
             if (r.isJl1Send() && r.jl1SubOp == candidate.jl1SubOp
+                    && Arrays.equals(r.payload, candidate.payload)
+                    && SendRouter.shouldCoalesce(true, false, 0)) {
+                return r;
+            }
+        }
+        for (Request r : deferredSends) {
+            if (r.jl1SubOp == candidate.jl1SubOp
                     && Arrays.equals(r.payload, candidate.payload)
                     && SendRouter.shouldCoalesce(true, false, 0)) {
                 return r;
@@ -926,6 +1056,7 @@ public class FerriteClient {
 
     /** Caller holds the lock. */
     private void pump() {
+        promoteDeferredLocked();
         if (!connected || outstanding != null || queue.isEmpty()) return;
         Request head = queue.get(0);
         if (head.isJl1Send() && keySetPolling) {
@@ -937,14 +1068,19 @@ public class FerriteClient {
         }
         if (head.isJl1Send()) {
             long now = clock.nowMs();
-            if (now < nextSendAt) {
-                // Pacing between sends: arm one timer for this
-                // gate; a higher-priority renew enqueued meanwhile
-                // still goes first (it becomes the head).
-                if (paceTimerFor != nextSendAt) {
-                    paceTimerFor = nextSendAt;
+            // Pacing between sends, and busy parking: a send
+            // the radio answered BUSY waits in the queue until
+            // its re-offer time. Later sends stay behind it
+            // (split parts keep their order); a higher-priority
+            // renew enqueued meanwhile still goes first (it
+            // becomes the head), so the subscription never
+            // lapses while a part waits out the radio's TX.
+            long gate = Math.max(nextSendAt, head.notBeforeMs);
+            if (now < gate) {
+                if (paceTimerFor != gate) {
+                    paceTimerFor = gate;
                     final int gen = generation;
-                    timer.after(nextSendAt - now, () -> {
+                    timer.after(gate - now, () -> {
                         synchronized (lock) {
                             if (gen != generation) return;
                             paceTimerFor = -1;
@@ -961,15 +1097,50 @@ public class FerriteClient {
         notifySendQueueLocked();
     }
 
+    /**
+     * Caller holds the lock. Decide link fragmentation for
+     * a JL1 request at its first send (HELLO caps are known
+     * by then): caps bit 32 present and the whole wire
+     * frame over 40 B splits into ack-gated sub-op 6
+     * fragments, here in the common send path so directed/
+     * CQ/quick/ENC-set/BBS all fragment the same way.
+     * Anything else — old firmware, small frame, non-JL1
+     * request — goes out whole, byte-identical to before.
+     */
+    private void decideFragmentationLocked(Request request) {
+        request.fragmentDecided = true;
+        if (request.type != FerriteLink.JL1 || hello == null
+                || !FerriteLink.needsFragmentation(hello.caps,
+                        request.payload.length)) {
+            return;
+        }
+        request.fragId = nextFragId;
+        nextFragId = (nextFragId + 1) & 0xFF;
+        request.fragments = FerriteLink.fragmentPayloads(
+                request.payload, request.fragId);
+        request.fragIndex = 0;
+        request.fragTimeoutRetries = 0;
+        listener.onConsole("debug: JL1 fragmented into "
+                + request.fragments.size()
+                + " link frames (<="
+                + FerriteLink.MAX_FRAGMENT_WIRE + " B each)");
+    }
+
     /** Caller holds the lock. */
     private void send(Request request, boolean slow) {
+        if (!request.fragmentDecided) {
+            decideFragmentationLocked(request);
+        }
         request.attempts++;
         final int token = ++request.attemptToken;
         request.seq = nextSeq;
         nextSeq = (nextSeq + 1) & 0xFF;
         if (nextSeq == 0) nextSeq = 1;
         byte[] frame = FerriteLink.buildFrame(
-                request.type, request.seq, request.payload);
+                request.type, request.seq,
+                request.fragmented()
+                        ? request.fragments.get(request.fragIndex)
+                        : request.payload);
         final int gen = generation;
         final Request sent = request;
         // Arm the key-set cap and say "setting key…" BEFORE
@@ -991,16 +1162,43 @@ public class FerriteClient {
                 }
             });
         }
-        if (request.keySet) {
+        if (request.keySet && request.attempts == 1) {
+            // Once, not per link fragment / retry.
             listener.onConsole("Setting key in radio… the radio "
                     + "derives the key in chunks and reports "
                     + "progress — keep the phone close");
             listener.onStatus("🔒 Setting key in radio…");
         }
+        // No resync delimiter before HELLO: v0.2.29 sent a lone
+        // 0x00 first to flush a stale partial frame, but field
+        // 2026-12-26 the build then had trouble connecting at
+        // all, while v0.2.28 (HELLO first, retry on bad-frame)
+        // connected fine. The connect path stays exactly the
+        // proven one; a garbled first HELLO is retried bounded.
+        // When will this frame be fully out? Chunks of
+        // min(20, MTU-3) at the queue's pace (70 ms multi-
+        // chunk, 120 ms slow retry), plus grace for the last
+        // chunk's ack and the radio's parse. A bad-frame
+        // answer before this moment arrived mid-frame (field
+        // 2026-12-26: radio answered bad-frame after chunk
+        // 40/76, the retry timer fired while the original
+        // frame was still sending, duplicate retry frames
+        // piled into the write queue and every attempt
+        // garbled in cascade). onBadFrame defers its decision
+        // until frameDoneAt, so a retry can only start after
+        // the whole frame is out and the parser had quiet.
+        request.frameDoneAt = clock.nowMs()
+                + frameWriteMs(frame.length, slow);
         if (slow) transport.sendSlow(frame);
         else transport.send(frame);
-        long timeoutMs = request.type == FerriteLink.HELLO
-                ? HELLO_TIMEOUT_MS : request.timeoutMs;
+        // A link fragment waits only for its ack (or, on the
+        // final fragment, the real answer the radio returns
+        // at once): short timeout, retry that fragment alone.
+        // The key-set overall cap stays armed separately.
+        long timeoutMs = request.fragmented()
+                ? FRAGMENT_ACK_TIMEOUT_MS
+                : request.type == FerriteLink.HELLO
+                        ? HELLO_TIMEOUT_MS : request.timeoutMs;
         timer.after(timeoutMs, () -> {
             synchronized (lock) {
                 if (gen != generation || outstanding != sent
@@ -1235,8 +1433,76 @@ public class FerriteClient {
         scheduleKeySetQuietCheckLocked();
     }
 
+    /**
+     * No ack for the link fragment on the wire: retry that
+     * fragment alone, bounded like the bad-frame retries,
+     * on the slow profile (with the resync delimiter
+     * scheduleRetryLocked sends first). Safe for every
+     * fragment: a stored non-final fragment acks again, a
+     * duplicate final fragment returns the radio's cached
+     * real answer — the request itself never re-executes.
+     * That includes a fragmented key-set: non-final
+     * fragments derive nothing, and the final fragment
+     * cannot re-trigger derivation. Exhausted retries fail
+     * the whole send with a clear message; a non-final
+     * fragment never executed anything, a final one may
+     * have (answer lost), and the wording says which.
+     * Caller holds the lock.
+     */
+    private void onFragmentTimeoutLocked(Request sent) {
+        int index = sent.fragIndex;
+        int count = sent.fragments.size();
+        if (sent.fragTimeoutRetries
+                < SendRouter.badFrameMaxRetries(sent.type,
+                        sent.jl1SubOp)) {
+            long delay = SendRouter.badFrameRetryDelayMs(
+                    sent.fragTimeoutRetries);
+            sent.fragTimeoutRetries++;
+            scheduleRetryLocked(sent, delay, true,
+                    "No ack for JL1 link fragment "
+                            + (index + 1) + "/" + count
+                            + " (timeout); resending that "
+                            + "fragment only");
+            return;
+        }
+        listener.onConsole("JL1 link fragment " + (index + 1)
+                + "/" + count + " never acked after "
+                + (sent.fragTimeoutRetries + 1)
+                + " attempts — Bluetooth link is not "
+                + "carrying frames intact. Move closer or "
+                + "reconnect.");
+        if (sent.keySet && sent.finalFragment()) {
+            // The final fragment may have started the
+            // derivation and only its answer was lost: the
+            // usual interrupted key-set treatment (never
+            // resent, ENC checked once).
+            interruptKeySetRequestLocked(sent);
+            return;
+        }
+        finish(sent, -1, sent.finalFragment()
+                ? SendRouter.friendlyBtError(-1, "timeout")
+                : sent.jl1SubOp == FerriteLink.JL1_ENC
+                        ? "Key not set — Bluetooth did not "
+                                + "deliver the request to the "
+                                + "radio (link fragment "
+                                + (index + 1) + "/" + count
+                                + " unacknowledged); move "
+                                + "closer and set the key again"
+                        : "Not sent — Bluetooth did not deliver "
+                                + "the message to the radio "
+                                + "(link fragment " + (index + 1)
+                                + "/" + count
+                                + " unacknowledged); move "
+                                + "closer or reconnect, then "
+                                + "resend");
+    }
+
     /** Caller holds the lock. */
     private void onTimeoutLocked(Request sent) {
+        if (sent.fragmented()) {
+            onFragmentTimeoutLocked(sent);
+            return;
+        }
         if (sent.keySet) {
             interruptKeySetRequestLocked(sent);
             return;
@@ -1303,6 +1569,13 @@ public class FerriteClient {
                                      boolean slow, String why) {
         request.retryScheduled = true;
         request.attemptToken++; // invalidate the running timeout
+        // Never start the retry while the original frame is
+        // still being written: stretch the delay to cover the
+        // frame-write window + grace (field 2026-12-26
+        // cascade). Extra bad-frames meanwhile are counted
+        // once via retryScheduled.
+        delayMs = Math.max(delayMs,
+                request.frameDoneAt - clock.nowMs());
         final int gen = generation;
         listener.onConsole(why + " — retrying "
                 + (slow ? "slower " : "")
@@ -1312,6 +1585,19 @@ public class FerriteClient {
                 if (gen != generation || outstanding != request
                         || request.finished) return;
                 request.retryScheduled = false;
+                if (slow) {
+                    // Resync between attempts: if the garbled
+                    // frame's COBS delimiter was among the lost
+                    // bytes, the radio parser still holds a
+                    // partial frame and would glue the retry
+                    // onto it. A lone 0x00 flushes it (the
+                    // resulting bad-frame answer, if any, is
+                    // counted once and deferred like any
+                    // mid-frame one). Only here — after the
+                    // previous frame is fully out — never
+                    // before HELLO (v0.2.29 connect trouble).
+                    transport.send(new byte[]{0});
+                }
                 send(request, slow);
             }
         });
@@ -1442,6 +1728,18 @@ public class FerriteClient {
             // keep waiting for ours.
             return;
         }
+        if (frame.status() == FerriteLink.STATUS_BAD_FRAME) {
+            // Typed bad-frame answer: the radio could read type+seq
+            // of the garbled frame, so it answers e.g. 0x81/seq with
+            // status BadFrame instead of 0x80/seq 0 (firmware
+            // wire::parse error path). Same meaning — nothing was
+            // parsed or queued — so same bounded retry. Field
+            // 2026-12-26: HELLO attempt 2 got this and the client
+            // gave up as "HELLO refused (bad frame)" instead of
+            // trying attempt 3.
+            onBadFrame();
+            return;
+        }
         switch (request.type) {
             case FerriteLink.HELLO: onHelloAnswer(request, frame); break;
             case FerriteLink.AUTH: onAuthAnswer(request, frame); break;
@@ -1454,6 +1752,22 @@ public class FerriteClient {
         }
     }
 
+    /**
+     * Estimated time until a frame of {@code frameLen} bytes is
+     * fully written to the module plus grace: 20-byte chunks
+     * (MTU 23 cap) at 70 ms pace (120 ms slow retry), last
+     * chunk ack + radio parse grace included. Single-chunk
+     * frames are out almost immediately.
+     */
+    public static long frameWriteMs(int frameLen, boolean slow) {
+        if (frameLen <= GattWriteQueue.MAX_CHUNK) return 150;
+        int chunks = (frameLen + GattWriteQueue.MAX_CHUNK - 1)
+                / GattWriteQueue.MAX_CHUNK;
+        long pace = slow ? GattWriteQueue.XL_SLOW_PACE_MS
+                : GattWriteQueue.XL_PACE_MS;
+        return (chunks - 1) * pace + 300;
+    }
+
     /** Caller holds the lock. */
     private void onBadFrame() {
         Request request = outstanding;
@@ -1464,6 +1778,11 @@ public class FerriteClient {
             return;
         }
         request.badFrames++;
+        onBadFrameDecision(request);
+    }
+
+    /** Caller holds the lock; frame fully out (or no deferral). */
+    private void onBadFrameDecision(Request request) {
         if (request.retryScheduled) {
             // Extra bad-frame while a retry is already armed
             // (e.g. the resync delimiter flushing a dropped
@@ -1484,7 +1803,8 @@ public class FerriteClient {
                     + "retrying HELLO (attempt "
                     + (request.attempts + 1) + "/" + MAX_HELLO_ATTEMPTS
                     + ")…");
-            timer.after(helloRetryDelayMs(retry.attempts), () -> {
+            timer.after(Math.max(helloRetryDelayMs(retry.attempts),
+                    retry.frameDoneAt - clock.nowMs()), () -> {
                 synchronized (lock) {
                     if (gen != generation || outstanding != retry
                             || retry.finished) return;
@@ -1504,6 +1824,54 @@ public class FerriteClient {
                     + "(bad-frame) — Bluetooth write problem");
             ready = false;
             listener.onHelloFailed();
+            return;
+        }
+        if (request.fragmented()) {
+            // Bad-frame on a link fragment: the radio never
+            // parsed that fragment, so nothing was stored or
+            // executed — resend that fragment alone, slower,
+            // bounded per fragment. This also covers a
+            // fragmented key-set (the whole-frame ENC
+            // no-resend rule below is about re-triggering
+            // derivation; a garbled fragment, final included,
+            // was never parsed, so no derivation started).
+            if (request.badFrameRetries
+                    < SendRouter.badFrameMaxRetries(request.type,
+                            request.jl1SubOp)) {
+                long delay = SendRouter.badFrameRetryDelayMs(
+                        request.badFrameRetries);
+                request.badFrameRetries++;
+                scheduleRetryLocked(request, delay, true,
+                        "Radio answered bad-frame (0x80): JL1 "
+                                + "link fragment "
+                                + (request.fragIndex + 1) + "/"
+                                + request.fragments.size()
+                                + " arrived garbled over "
+                                + "Bluetooth; not stored on the "
+                                + "radio, resending that "
+                                + "fragment only");
+                return;
+            }
+            listener.onConsole("Radio keeps answering "
+                    + "bad-frame (0x80) to JL1 link fragment "
+                    + (request.fragIndex + 1) + "/"
+                    + request.fragments.size() + " after "
+                    + (request.badFrameRetries + 1)
+                    + " attempts — Bluetooth writes are not "
+                    + "arriving intact. Move closer or "
+                    + "reconnect.");
+            if (request.jl1SubOp == FerriteLink.JL1_ENC) {
+                pendingKeySetCheck = false;
+            }
+            finish(request, FerriteLink.STATUS_BAD_FRAME,
+                    request.jl1SubOp == FerriteLink.JL1_ENC
+                            ? "Key not set — Bluetooth garbled "
+                                    + "the request; move closer "
+                                    + "to the radio and set the "
+                                    + "key again"
+                            : SendRouter.friendlyBtError(
+                                    FerriteLink.STATUS_BAD_FRAME,
+                                    "bad-frame"));
             return;
         }
         if (request.jl1SubOp == FerriteLink.JL1_ENC) {
@@ -1579,7 +1947,10 @@ public class FerriteClient {
                         ? "JL1 binary send"
                         : "no JL1 binary send — update Monkey Talkie "
                                 + "firmware to send via Bluetooth; "
-                                + "receiving works") + ")");
+                                + "receiving works")
+                + (hello.hasJl1Fragment()
+                        ? ", JL1 link fragmentation" : "")
+                + ")");
         if (hello.protocol != FerriteLink.PROTOCOL) {
             listener.onConsole("Monkey Talkie link: protocol " + hello.protocol
                     + " is not v" + FerriteLink.PROTOCOL + " — stopping");
@@ -1776,7 +2147,82 @@ public class FerriteClient {
                 });
     }
 
+    /**
+     * One link-fragment ack ([0][6][frag_id][index]
+     * [frag status] — link status byte first).
+     * Stored: send the next fragment (ack-gated, retry
+     * counters reset per fragment). Error: abort the whole
+     * send with a clear message. A stale/duplicate ack
+     * (other frag_id, or an index already passed — e.g.
+     * the radio acked a fragment twice, or our retry
+     * crossed its ack) is tolerated and ignored; the
+     * running ack timeout still guards the fragment
+     * actually on the wire. Caller holds the lock.
+     */
+    private void onFragmentAckLocked(Request request,
+                                     FerriteLink.FragmentAck ack) {
+        int count = request.fragments.size();
+        if (ack.fragId != request.fragId
+                || ack.index != request.fragIndex) {
+            listener.onConsole("debug: duplicate/stale JL1 "
+                    + "link fragment ack (id " + ack.fragId
+                    + " fragment " + (ack.index + 1)
+                    + ") ignored");
+            return;
+        }
+        if (ack.status != FerriteLink.FRAG_ACK_STORED) {
+            listener.onConsole("Radio rejected JL1 link "
+                    + "fragment " + (ack.index + 1) + "/"
+                    + count + " (fragment ack status "
+                    + ack.status + ") — aborting the send");
+            if (request.jl1SubOp == FerriteLink.JL1_ENC) {
+                // Rejected before execution: no derivation
+                // started, no ENC check owed.
+                pendingKeySetCheck = false;
+            }
+            finish(request, FerriteLink.STATUS_REFUSED,
+                    request.jl1SubOp == FerriteLink.JL1_ENC
+                            ? "Key not set — radio rejected "
+                                    + "part of the request "
+                                    + "(link fragment "
+                                    + (ack.index + 1) + "/" + count
+                                    + "); set the key again"
+                            : "Not sent — radio rejected part "
+                                    + "of the message (link "
+                                    + "fragment " + (ack.index + 1)
+                                    + "/" + count + "); resend");
+            return;
+        }
+        if (request.finalFragment()) {
+            // The final fragment returns the real JL1
+            // answer, not a stored-ack; if one shows up
+            // anyway, keep waiting for the real answer
+            // (the ack timeout retries the final fragment,
+            // which returns the cached answer).
+            listener.onConsole("debug: JL1 link fragment "
+                    + count + "/" + count + " stored; "
+                    + "waiting for the real answer");
+            return;
+        }
+        request.fragIndex++;
+        request.badFrameRetries = 0;
+        request.fragTimeoutRetries = 0;
+        request.retryScheduled = false;
+        send(request, false);
+    }
+
     private void onJl1Answer(Request request, FerriteLink.Frame frame) {
+        if (request.fragmented()) {
+            FerriteLink.FragmentAck ack =
+                    FerriteLink.parseFragmentAck(frame.payload);
+            if (ack != null) {
+                onFragmentAckLocked(request, ack);
+                return;
+            }
+            // Not a fragment ack: the real JL1 answer (the
+            // final fragment's, or an early refusal). Handle
+            // exactly as an unfragmented answer below.
+        }
         if (request.jl1SubOp == FerriteLink.JL1_STATUS) {
             FerriteLink.Jl1Status status =
                     FerriteLink.parseJl1Status(frame.payload);
@@ -1905,21 +2351,81 @@ public class FerriteClient {
             return;
         }
         if (!request.retryScheduled
-                && answer.status == FerriteLink.STATUS_BUSY
-                && SendRouter.shouldRetryBusy(request.type,
-                        request.jl1SubOp, request.busyRetries)) {
-            // Busy = not queued (TX queue full / transmitting):
-            // a delayed resend cannot duplicate the message.
+                && (SendRouter.shouldRetryBusy(request.type,
+                        request.jl1SubOp, request.busyRetries)
+                        && answer.status
+                                == FerriteLink.STATUS_BUSY
+                        || SendRouter.shouldRetryTransient(
+                                request.type, request.jl1SubOp,
+                                answer.status, answer.reason,
+                                request.busyRetries))) {
+            // Busy / transient refusal = not queued (TX
+            // queue full / transmitting / ACK cycle): a
+            // delayed resend cannot duplicate the message.
+            // v0.2.39: not only the literal STATUS_BUSY —
+            // any busy-flavoured refusal parks the same way
+            // instead of falling straight to Resend.
             long delay = SendRouter.busyRetryDelayMs(
                     request.busyRetries);
             request.busyRetries++;
-            scheduleRetryLocked(request, delay, false,
-                    "Radio busy; message not queued yet");
+            if (request.fragmented()) {
+                // The busy answer is cached against this
+                // frag_id: resending the final fragment
+                // would only return it again. Restart the
+                // whole request under a fresh frag_id so
+                // the radio re-executes it.
+                request.fragId = nextFragId;
+                nextFragId = (nextFragId + 1) & 0xFF;
+                request.fragments = FerriteLink
+                        .fragmentPayloads(request.payload,
+                                request.fragId);
+                request.fragIndex = 0;
+                request.badFrameRetries = 0;
+                request.fragTimeoutRetries = 0;
+            }
+            parkBusyLocked(request, delay);
             return;
         }
         finish(request, answer.status,
                 SendRouter.friendlyBtError(answer.status,
                         answer.reason));
+    }
+
+    /**
+     * STATUS_BUSY: the radio did not queue the message (it
+     * is transmitting / waiting out its ACK cycle), so
+     * re-offering later cannot duplicate it. Park the
+     * request back in the send queue — ahead of later sends
+     * so split parts keep their order, behind session/renew
+     * traffic so the subscription never lapses while waiting
+     * (v0.2.38; before, the request stayed outstanding for
+     * the whole retry wait and the budget was only
+     * 1.5 s + 3 s, far shorter than a radio TX/ACK cycle).
+     * Caller holds the lock.
+     */
+    private void parkBusyLocked(Request request, long delayMs) {
+        if (outstanding == request) outstanding = null;
+        request.retryScheduled = false;
+        request.attemptToken++; // invalidate the running timeout
+        request.notBeforeMs = clock.nowMs() + delayMs;
+        int at = queue.size();
+        for (int i = 0; i < queue.size(); i++) {
+            if (queue.get(i).priority >= PRIO_SEND) {
+                at = i;
+                break;
+            }
+        }
+        queue.add(at, request);
+        listener.onConsole("Radio busy; message not queued yet"
+                + " — retrying automatically (busy attempt "
+                + request.busyRetries + "/"
+                + (SendRouter.isJl1ChatSendSubOp(
+                        request.jl1SubOp)
+                        ? SendRouter.BUSY_MAX_RETRIES
+                        : SendRouter.BUSY_MAX_RETRIES_OTHER)
+                + ")…");
+        notifySendQueueLocked();
+        pump();
     }
 
     private void onLogReadAnswer(Request request, FerriteLink.Frame frame) {

@@ -193,14 +193,53 @@ public final class SendRouter {
 
     /** JL1 sends (directed/CQ/quick) allowed to wait in queue. */
     public static final int MAX_QUEUED_SENDS = 8;
+    /**
+     * Further JL1 sends parked behind a full queue (v0.2.39):
+     * queue-full is transient — the radio is simply still
+     * working through earlier sends — so a split part that
+     * finds the queue full waits here and is promoted in
+     * order instead of landing on a manual Resend.
+     */
+    public static final int MAX_DEFERRED_SENDS = 16;
     /** Identical send tapped again within this window coalesces. */
     public static final long COALESCE_MS = 2500;
     /** Quiet gap between two JL1 sends to the radio. */
     public static final long SEND_PACE_MS = 350;
     /** Automatic whole-frame retries after a bad-frame answer. */
-    public static final int BAD_FRAME_MAX_RETRIES = 2;
-    /** Automatic retries after the radio answers STATUS_BUSY. */
-    public static final int BUSY_MAX_RETRIES = 2;
+    // Field 2026-12-26: multi-chunk chat frames garbled through
+    // all 3 attempts while the radio was busy pushing events;
+    // a bad-frame answer proves nothing was queued, so more
+    // bounded retries at escalating delays are safe.
+    public static final int BAD_FRAME_MAX_RETRIES = 4;
+    /**
+     * Bad-frame retries for a JL1 chat send (v0.2.39). Field
+     * 2026-12-28 (v0.2.38): part 2 of a split message still
+     * landed on a manual Resend while the radio was busy
+     * with part 1. One path there: while the radio transmits
+     * and pushes relay/ACK events over the same Bluetooth
+     * module, the next part's frame garbles and answers
+     * bad-frame — and 4 retries over ~8 s is far shorter
+     * than a TX + ACK-retry + relay cycle. A bad-frame
+     * answer proves nothing was queued, so a minutes-long
+     * bounded retry cannot duplicate the message.
+     */
+    public static final int CHAT_BAD_FRAME_MAX_RETRIES = 24;
+    /**
+     * Automatic retries after the radio answers STATUS_BUSY.
+     * Field 2026-12-28: part 2 of a split message was offered
+     * while the radio was still transmitting part 1 / waiting
+     * out its ACK-retry cycle, and the old budget (2 retries,
+     * 1.5 s + 3 s) ran out long before the radio was free —
+     * part 2 landed on a manual Resend. BUSY means "not
+     * queued", so a long bounded retry cannot duplicate the
+     * message; the request parks in the send queue between
+     * attempts (FerriteClient), so the SUBSCRIBE renew is
+     * never starved while waiting.
+     */
+    public static final int BUSY_MAX_RETRIES = 36;
+    /** Busy budget for non-chat sends (BBS frames keep the
+     *  shorter v0.2.38 budget; their ARQ has own timeouts). */
+    public static final int BUSY_MAX_RETRIES_OTHER = 10;
 
     /** True for JL1 sub-ops that put a message on air. */
     public static boolean isJl1SendSubOp(int subOp) {
@@ -222,9 +261,19 @@ public final class SendRouter {
      * user retries manually, once. Everything else — JL1 sends
      * above all — retries a bounded number of times.
      */
+    /** Bad-frame retry budget for this request kind. */
+    public static int badFrameMaxRetries(int type, int jl1SubOp) {
+        return type == FerriteLink.JL1
+                && isJl1ChatSendSubOp(jl1SubOp)
+                ? CHAT_BAD_FRAME_MAX_RETRIES
+                : BAD_FRAME_MAX_RETRIES;
+    }
+
     public static boolean shouldRetryBadFrame(int type, int jl1SubOp,
                                               int retriesUsed) {
-        if (retriesUsed >= BAD_FRAME_MAX_RETRIES) return false;
+        if (retriesUsed >= badFrameMaxRetries(type, jl1SubOp)) {
+            return false;
+        }
         if (type == FerriteLink.AUTH) return false;
         if (type == FerriteLink.HELLO) return false; // own policy
         if (type == FerriteLink.JL1
@@ -243,19 +292,145 @@ public final class SendRouter {
      * cancelled and nothing is resent.
      */
     public static long badFrameRetryDelayMs(int retryIndex) {
-        return retryIndex <= 0 ? 700 : 1400;
+        if (retryIndex <= 0) return 700;
+        if (retryIndex == 1) return 1400;
+        if (retryIndex == 2) return 2800;
+        if (retryIndex == 3) return 4000;
+        if (retryIndex == 4) return 6000;
+        if (retryIndex == 5) return 8000;
+        return 10000;
     }
 
     /** May this JL1 send be resent after a STATUS_BUSY answer? */
     public static boolean shouldRetryBusy(int type, int jl1SubOp,
                                           int retriesUsed) {
-        return type == FerriteLink.JL1 && isJl1SendSubOp(jl1SubOp)
-                && retriesUsed < BUSY_MAX_RETRIES;
+        if (type != FerriteLink.JL1
+                || !isJl1SendSubOp(jl1SubOp)) {
+            return false;
+        }
+        int budget = isJl1ChatSendSubOp(jl1SubOp)
+                ? BUSY_MAX_RETRIES : BUSY_MAX_RETRIES_OTHER;
+        return retriesUsed < budget;
     }
 
-    /** Delay before busy retry {@code retryIndex} (0-based). */
+    /**
+     * Delay before busy retry {@code retryIndex} (0-based):
+     * escalating to a 10 s cap. With BUSY_MAX_RETRIES the
+     * automatic waiting totals ~5.5 minutes (v0.2.39;
+     * v0.2.38's ~42 s still ran out in the field while the
+     * radio worked through TX + ACK retries + a repeater
+     * relay of the previous split part) — bounded so a
+     * genuinely stuck radio still surfaces a Resend
+     * instead of retrying forever, and spaced so the
+     * Bluetooth link is never flooded.
+     */
     public static long busyRetryDelayMs(int retryIndex) {
-        return retryIndex <= 0 ? 1500 : 3000;
+        if (retryIndex <= 0) return 1500;
+        if (retryIndex == 1) return 2500;
+        if (retryIndex == 2) return 3500;
+        if (retryIndex == 3) return 5000;
+        if (retryIndex == 4) return 7500;
+        return 10000;
+    }
+
+    /** Total automatic busy waiting, ms (for tests/docs). */
+    public static long busyBudgetMs() {
+        long total = 0;
+        for (int i = 0; i < BUSY_MAX_RETRIES; i++) {
+            total += busyRetryDelayMs(i);
+        }
+        return total;
+    }
+
+    /** Chat sends (directed/CQ/quick), not BBS/ENC/status. */
+    public static boolean isJl1ChatSendSubOp(int subOp) {
+        return subOp == FerriteLink.JL1_SEND
+                || subOp == FerriteLink.JL1_CQ
+                || subOp == FerriteLink.JL1_QUICK;
+    }
+
+    /**
+     * Is this radio refusal transient — the radio is busy
+     * (transmitting, TX queue full, ACK cycle running) and
+     * the message was not queued, so re-offering later is
+     * safe and cannot duplicate? STATUS_BUSY always is.
+     * Other statuses only when the reason says busy/queue/
+     * transmitting/try-again; definitive reasons (too
+     * long, ASCII gate, ENC/key, PIN, decoder off, no
+     * callsign, invalid destination) never are, whatever
+     * else the text contains (v0.2.39: v0.2.38 only
+     * auto-retried the literal STATUS_BUSY, so any other
+     * busy-flavoured refusal fell straight to Resend).
+     */
+    public static boolean isTransientRefusal(int status,
+                                             String reason) {
+        if (status == FerriteLink.STATUS_BUSY) return true;
+        if (status == FerriteLink.STATUS_NOT_AUTHORISED
+                || status == FerriteLink.STATUS_BAD_ARG
+                || status == FerriteLink.STATUS_UNKNOWN_TYPE) {
+            return false;
+        }
+        String low = reason == null ? ""
+                : reason.toLowerCase(java.util.Locale.US);
+        if (low.isEmpty()) return false;
+        String[] definitive = {
+                "too long", "too large", "exceeds",
+                "over the limit", "ascii", "encrypt",
+                "passphrase", "encryption key", "key not",
+                "pin", "authoris",
+                "authoriz", "decoder off", "decoder is off",
+                "not enabled", "disabled", "no callsign",
+                "callsign not set", "invalid", "unknown",
+                "not found", "unsupported", "update",
+                "no key", "wrong"
+        };
+        for (String d : definitive) {
+            if (low.contains(d)) return false;
+        }
+        String[] transientWords = {
+                "busy", "queue full", "queue is full",
+                "tx queue", "transmitting", "transmitter",
+                "channel busy", "try again", "in progress",
+                "occupied", "temporarily", "moment",
+                "sending", "wait"
+        };
+        for (String t : transientWords) {
+            if (low.contains(t)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * May this JL1 chat send be re-offered automatically
+     * after a transient refusal? Same busy budget/counter
+     * as STATUS_BUSY parking.
+     */
+    public static boolean shouldRetryTransient(int type,
+            int jl1SubOp, int status, String reason,
+            int retriesUsed) {
+        return type == FerriteLink.JL1
+                && isJl1ChatSendSubOp(jl1SubOp)
+                && retriesUsed < BUSY_MAX_RETRIES
+                && isTransientRefusal(status, reason);
+    }
+
+    /**
+     * Pacing before offering the next split part after the
+     * radio accepted the previous one (v0.2.39). Acceptance
+     * means queued, not transmitted: the radio then still
+     * spends seconds on air (plus ACK wait/retries and a
+     * possible repeater relay), and offering the next part
+     * 350 ms later runs straight into that busy window.
+     * Estimate from the previous part's size — a full
+     * 64-byte part gets ~7.5 s — bounded 3–12 s. Busy
+     * parking remains the safety net when the estimate is
+     * short; the STATUS tx byte only reports the last TX
+     * state, not queue depth, so it is not a reliable
+     * idle signal to gate on.
+     */
+    public static long splitPartPaceMs(int prevPartUtf8Bytes) {
+        long pace = 2500L + 80L * Math.max(0, prevPartUtf8Bytes);
+        return Math.max(3000L, Math.min(12000L, pace));
     }
 
     /**

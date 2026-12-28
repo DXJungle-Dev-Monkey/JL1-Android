@@ -6,6 +6,13 @@
 //     app/src/main/java/nl/dxjungle/jl1/Jl1Protocol.java \
 //     app/src/main/java/nl/dxjungle/jl1/PskReporter.java \
 //     app/src/main/java/nl/dxjungle/jl1/SendLocation.java \
+//     app/src/main/java/nl/dxjungle/jl1/ComposeLength.java \
+//     app/src/main/java/nl/dxjungle/jl1/ComposeSplit.java \
+//     app/src/main/java/nl/dxjungle/jl1/AvatarAssigner.java \
+//     app/src/main/java/nl/dxjungle/jl1/VuMeter.java \
+//     app/src/main/java/nl/dxjungle/jl1/PingTracker.java \
+//     app/src/main/java/nl/dxjungle/jl1/ResendState.java \
+//     app/src/main/java/nl/dxjungle/jl1/SplitSendSequencer.java \
 //     app/src/main/java/nl/dxjungle/jl1/Distance.java \
 //     app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
 //     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
@@ -76,6 +83,13 @@ import nl.dxjungle.jl1.BbsLink;
 import nl.dxjungle.jl1.BbsPublic;
 import nl.dxjungle.jl1.Distance;
 import nl.dxjungle.jl1.SendLocation;
+import nl.dxjungle.jl1.ComposeLength;
+import nl.dxjungle.jl1.ComposeSplit;
+import nl.dxjungle.jl1.AvatarAssigner;
+import nl.dxjungle.jl1.VuMeter;
+import nl.dxjungle.jl1.PingTracker;
+import nl.dxjungle.jl1.ResendState;
+import nl.dxjungle.jl1.SplitSendSequencer;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -309,6 +323,7 @@ public class Jl1Test {
         final List<String> cqs = new ArrayList<String>();
         final List<String> hellos = new ArrayList<String>();
         final List<String> encEvents = new ArrayList<String>();
+        final List<String> pongs = new ArrayList<String>();
 
         @Override
         public void onChat(String from, String dst, boolean broadcast,
@@ -341,6 +356,11 @@ public class Jl1Test {
             encEvents.add("cq|" + encrypted + "|" + decrypted
                     + "|" + prefix + "|" + text);
             onCq(from, text, snrDb);
+        }
+
+        @Override
+        public void onPong(String from, Double snrDb) {
+            pongs.add(from);
         }
 
         @Override
@@ -1824,26 +1844,26 @@ public class Jl1Test {
         check("gatt chunk capped at module 20 despite MTU 512",
                 q.chunkSize() == 20, "");
         q.setMtu(23);
-        // 45 bytes is a multi-chunk (long) frame — the size that
-        // garbled in the field 2026-12-25 (~28-33 chars of text):
-        // conservative profile 16+16+13, strictly one outstanding.
+        // 45 bytes is a multi-chunk frame — the size that garbled
+        // in the field 2026-12-25/26: module-native 20 B chunks
+        // at XL pace, strictly one outstanding.
         q.enqueue(new byte[45]);
         check("gatt one write outstanding", sent.size() == 1
-                && sent.get(0).length == 16, "sent=" + sent.size());
+                && sent.get(0).length == 20, "sent=" + sent.size());
         // Enqueueing during the pacing gap must not bypass it.
         q.onWriteComplete(true);
         q.enqueue(new byte[10]);
         check("gatt pacing gap cannot be bypassed", sent.size() == 1,
                 "sent=" + sent.size());
-        check("gatt long-frame pace is 110 ms",
-                sched.delays.contains(110L), sched.delays.toString());
+        check("gatt multi-chunk pace is 70 ms",
+                sched.delays.contains(70L), sched.delays.toString());
         sched.runNext();
         check("gatt second chunk after gap", sent.size() == 2
-                && sent.get(1).length == 16, "sent=" + sent.size());
+                && sent.get(1).length == 20, "sent=" + sent.size());
         q.onWriteComplete(true);
         sched.runNext();
-        check("gatt third chunk is the 13-byte tail", sent.size() == 3
-                && sent.get(2).length == 13, "sent=" + sent.size());
+        check("gatt 5-byte tail chunk", sent.size() == 3
+                && sent.get(2).length == 5, "sent=" + sent.size());
         q.onWriteComplete(true);
         sched.runNext();
         check("gatt queued frame follows in FIFO order",
@@ -1950,6 +1970,11 @@ public class Jl1Test {
         final java.util.List<Object[]> timers =
                 new java.util.ArrayList<>();
         final boolean[] ready = {false};
+        /** Wire length of each recorded request frame. */
+        final java.util.List<Integer> wireLens =
+                new java.util.ArrayList<>();
+        /** HELLO caps the fake radio advertises. */
+        int helloCaps = FerriteLink.CAP_JL1;
         long now;
         int nextMsgId = 100;
         Responder responder;
@@ -1961,7 +1986,7 @@ public class Jl1Test {
                     case FerriteLink.HELLO:
                         return new byte[]{0, 1, (byte) 240, 1, 6,
                                 '0', '.', '9', '.', '1', '8', 1,
-                                FerriteLink.CAP_JL1};
+                                (byte) helloCaps};
                     case FerriteLink.LOG_READ:
                         return new byte[]{0, 10, 0, 0, 0, 3, 0, 0};
                     case FerriteLink.SUBSCRIBE:
@@ -1991,6 +2016,7 @@ public class Jl1Test {
                     for (FerriteLink.Frame req : parser.feed(bytes)) {
                         requests.add(req);
                         slowFlags.add(slow);
+                        wireLens.add(bytes.length);
                         if (responder.badFrame(req)) {
                             client.feed(FerriteLink.buildFrame(
                                     FerriteLink.ANSWER, 0,
@@ -2082,6 +2108,33 @@ public class Jl1Test {
                     FerriteLink.JL1 | FerriteLink.ANSWER, req.seq,
                     new byte[]{0, (byte) id, (byte) (id >>> 8)}));
         }
+
+        /** Link-fragment frames (sub-op 6) sent so far. */
+        java.util.List<FerriteLink.Frame> fragFrames() {
+            java.util.List<FerriteLink.Frame> out =
+                    new java.util.ArrayList<>();
+            for (FerriteLink.Frame r : requests) {
+                if (r.type == FerriteLink.JL1
+                        && (r.payload[0] & 0xFF)
+                                == FerriteLink.JL1_FRAGMENT) {
+                    out.add(r);
+                }
+            }
+            return out;
+        }
+
+        /** Ack one link fragment as stored (or an error). */
+        void ackFragment(FerriteLink.Frame req, int status) {
+            client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER, req.seq,
+                    // Real wire format (firmware link.rs):
+                    // [link status 0][6][frag_id][index]
+                    // [frag status].
+                    new byte[]{0,
+                            (byte) FerriteLink.JL1_FRAGMENT,
+                            req.payload[1], req.payload[2],
+                            (byte) status}));
+        }
     }
 
     private static void btRobustnessTests() {
@@ -2100,15 +2153,22 @@ public class Jl1Test {
                                 FerriteLink.HELLO, -1, 0)
                         && !SendRouter.shouldRetryBadFrame(
                                 FerriteLink.LOG_READ, -1, 0)
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_SEND,
+                                SendRouter.BAD_FRAME_MAX_RETRIES)
                         && !SendRouter.shouldRetryBadFrame(
                                 FerriteLink.JL1,
                                 FerriteLink.JL1_SEND,
-                                SendRouter.BAD_FRAME_MAX_RETRIES));
+                                SendRouter
+                                        .CHAT_BAD_FRAME_MAX_RETRIES));
         check("policy retry delays grow",
                 SendRouter.badFrameRetryDelayMs(0) == 700
                         && SendRouter.badFrameRetryDelayMs(1) == 1400
                         && SendRouter.busyRetryDelayMs(0) == 1500
-                        && SendRouter.busyRetryDelayMs(1) == 3000
+                        && SendRouter.busyRetryDelayMs(1) == 2500
+                        && SendRouter.busyRetryDelayMs(2) == 3500
+                        && SendRouter.busyRetryDelayMs(9) == 10000
                         && SendRouter.shouldRetryBusy(FerriteLink.JL1,
                                 FerriteLink.JL1_QUICK, 0)
                         && !SendRouter.shouldRetryBusy(FerriteLink.JL1,
@@ -2146,18 +2206,47 @@ public class Jl1Test {
                         == 20
                         && GattWriteQueue.paceMsFor(10, false, false,
                                 512) == 60
+                        // Field 2026-12-26 16:22: chat-sized
+                        // multi-chunk frames use module-native
+                        // 20 B chunks at a tight XL pace (70 ms,
+                        // slow retry 120 ms) so the whole frame
+                        // lands inside the module/stack window;
+                        // 250/350 ms bad-framed every 3-chunk
+                        // frame.
+                        && GattWriteQueue.chunkSizeFor(21, false,
+                                false, 23) == 20
+                        && GattWriteQueue.paceMsFor(21, false, false,
+                                23) == 70
                         && GattWriteQueue.chunkSizeFor(45, false,
-                                false, 512) == 16
+                                false, 512) == 20
                         && GattWriteQueue.paceMsFor(45, false, false,
-                                512) == 110
+                                512) == 70
                         && GattWriteQueue.chunkSizeFor(45, true,
-                                false, 512) == 10
+                                false, 512) == 20
                         && GattWriteQueue.paceMsFor(45, true, false,
-                                512) == 170
+                                512) == 120
                         && GattWriteQueue.chunkSizeFor(45, false,
-                                false, 23) == 16
+                                false, 23) == 20
                         && GattWriteQueue.chunkSizeFor(45, true,
-                                false, 23) == 10);
+                                false, 23) == 20
+                        && GattWriteQueue.callbackGapMsFor(31)
+                                == GattWriteQueue.XL_CALLBACK_GAP_MS
+                        && GattWriteQueue.XL_CALLBACK_GAP_MS == 30
+                        && GattWriteQueue.callbackGapMsFor(31, true)
+                                == GattWriteQueue
+                                        .XL_SLOW_CALLBACK_GAP_MS
+                        && GattWriteQueue
+                                        .XL_SLOW_CALLBACK_GAP_MS == 50
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1, 2, 3)
+                        && SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1, 2, 4)
+                        && !SendRouter.shouldRetryBadFrame(
+                                FerriteLink.JL1, 2,
+                                SendRouter
+                                        .CHAT_BAD_FRAME_MAX_RETRIES)
+                        && SendRouter.badFrameRetryDelayMs(3)
+                                > SendRouter.badFrameRetryDelayMs(2));
         check("backoff jitter bounded and capped",
                 ReconnectBackoff.delayForAttempt(0) == 2000
                         && ReconnectBackoff.delayForAttempt(99)
@@ -2224,7 +2313,7 @@ public class Jl1Test {
             sched.runEarliestEarly(); // pace timer fires early
             check("gatt early scheduler cannot burst",
                     sent.size() == 1, "sent=" + sent.size());
-            sched.advance(109);
+            sched.advance(69);
             check("gatt chunk held until interval elapses",
                     sent.size() == 1, "sent=" + sent.size());
             sched.advance(1);
@@ -2239,13 +2328,76 @@ public class Jl1Test {
             sched.runLatestEarly(); // the overdue pace task
             check("gatt late scheduler sends one chunk",
                     sent.size() == 3, "sent=" + sent.size());
-            q.onWriteComplete(true); // tail done, next frame head
+            q.onWriteComplete(true);
             sched.runLatestEarly(); // its pace task, fired early
             check("gatt no catch-up burst after freeze",
                     sent.size() == 3, "sent=" + sent.size());
-            sched.advance(110);
+            sched.advance(70);
             check("gatt next frame after full interval",
                     sent.size() == 4, "sent=" + sent.size());
+        }
+
+        // ---- gatt: 47 B frame chunk starts (field 2026-12-26
+        // 16:22: 3-chunk frames bad-framed at 250 ms pace /
+        // 500 ms span; tightened pace must start chunks at
+        // 0/70/140 normal and 0/120/240 on slow retry, with
+        // instant acks — pace, not callback gap, dominates).
+        {
+            java.util.List<Long> starts =
+                    new java.util.ArrayList<>();
+            FakeScheduler sched = new FakeScheduler();
+            GattWriteQueue q = new GattWriteQueue(
+                    chunk -> { starts.add(sched.nowMs());
+                               return true; },
+                    sched, sched, line -> { });
+            q.enqueue(new byte[47]); // 20+20+7, chunk 1 at t=0
+            q.onWriteComplete(true); // instant ack
+            sched.advance(70); // chunk 2 at t=70
+            q.onWriteComplete(true);
+            sched.advance(70); // chunk 3 at t=140
+            q.onWriteComplete(true);
+            check("gatt 47 B chunk starts 0/70/140",
+                    starts.equals(java.util.Arrays.asList(
+                            0L, 70L, 140L)),
+                    "starts=" + starts);
+            starts.clear();
+            FakeScheduler schedSlow = new FakeScheduler();
+            GattWriteQueue qSlow = new GattWriteQueue(
+                    chunk -> { starts.add(schedSlow.nowMs());
+                               return true; },
+                    schedSlow, schedSlow, line -> { });
+            qSlow.enqueueSlow(new byte[47]); // chunk 1 at t=0
+            qSlow.onWriteComplete(true);
+            schedSlow.advance(120); // chunk 2 at t=120
+            qSlow.onWriteComplete(true);
+            schedSlow.advance(120); // chunk 3 at t=240
+            qSlow.onWriteComplete(true);
+            check("gatt 47 B slow chunk starts 0/120/240",
+                    starts.equals(java.util.Arrays.asList(
+                            0L, 120L, 240L)),
+                    "starts=" + starts);
+            // Realistic 40 ms ack: normal starts stay on the
+            // 70 ms grid (max(70, 40+30)), slow stays on the
+            // 120 ms grid (max(120, 40+50)).
+            starts.clear();
+            FakeScheduler schedAck = new FakeScheduler();
+            GattWriteQueue qAck = new GattWriteQueue(
+                    chunk -> { starts.add(schedAck.nowMs());
+                               return true; },
+                    schedAck, schedAck, line -> { });
+            qAck.enqueue(new byte[47]); // chunk 1 at t=0
+            schedAck.advance(40); // ack latency
+            qAck.onWriteComplete(true);
+            schedAck.advance(30); // chunk 2 at t=70
+            schedAck.advance(40);
+            qAck.onWriteComplete(true);
+            schedAck.advance(30); // chunk 3 at t=140
+            schedAck.advance(40);
+            qAck.onWriteComplete(true);
+            check("gatt 47 B starts 0/70/140 with 40 ms acks",
+                    starts.equals(java.util.Arrays.asList(
+                            0L, 70L, 140L)),
+                    "starts=" + starts);
         }
 
         // ---- gatt: write watchdog + stale callback eating
@@ -2256,14 +2408,14 @@ public class Jl1Test {
             GattWriteQueue q = new GattWriteQueue(
                     chunk -> { sent.add(chunk); return true; },
                     sched, sched, logs::add);
-            q.enqueue(new byte[30]); // 16+14
+            q.enqueue(new byte[30]); // 20+10
             sched.advance(GattWriteQueue.WRITE_TIMEOUT_MS);
             check("gatt watchdog retries wedged chunk",
                     logs.toString().contains("callback missing"),
                     logs.toString());
             sched.advance(200); // retry delay
             check("gatt wedged chunk resent", sent.size() == 2
-                    && sent.get(1).length == 16,
+                    && sent.get(1).length == 20,
                     "sent=" + sent.size());
             q.onWriteComplete(true); // stale callback of attempt 1
             sched.advance(200);
@@ -2272,10 +2424,11 @@ public class Jl1Test {
                     "sent=" + sent.size()
                             + " pending=" + q.pendingChunks());
             q.onWriteComplete(true); // real callback
-            // v0.2.28: minimum gap after the callback too.
-            sched.advance(GattWriteQueue.CALLBACK_GAP_MS);
+            // Minimum gap after the callback too (XL gap now
+            // that every multi-chunk frame is XL).
+            sched.advance(GattWriteQueue.XL_CALLBACK_GAP_MS);
             check("gatt real callback advances frame",
-                    sent.size() == 3 && sent.get(2).length == 14,
+                    sent.size() == 3 && sent.get(2).length == 10,
                     "sent=" + sent.size());
         }
 
@@ -2293,7 +2446,7 @@ public class Jl1Test {
             q.enqueue(a);
             q.enqueue(b);
             q.onWriteComplete(true); // first 16 of A out
-            sched.advance(110); // second chunk of A out
+            sched.advance(70); // second chunk of A out
             for (int i = 0; i < GattWriteQueue.MAX_ATTEMPTS; i++) {
                 q.onWriteComplete(false);
                 sched.advance(300);
@@ -2301,7 +2454,7 @@ public class Jl1Test {
             q.onWriteComplete(true); // resync delimiter done
             sched.advance(200); // B goes out
             // A dropped whole: resync delimiter, then B intact;
-            // A's 13-byte tail never went out.
+            // A's tail never went out.
             boolean sawResync = false;
             boolean sawTail = false;
             boolean bAfterResync = false;
@@ -2311,7 +2464,7 @@ public class Jl1Test {
                 } else if (sawResync && Arrays.equals(chunk, b)) {
                     bAfterResync = true;
                 }
-                if (chunk.length == 13) sawTail = true;
+                if (chunk.length == 5 && chunk[0] == (byte) 0xA1) sawTail = true;
             }
             q.onWriteComplete(true);
             sched.runAll();
@@ -2344,12 +2497,12 @@ public class Jl1Test {
                     logs.toString());
             q.clear();
             q.enqueueSlow(new byte[45]);
-            check("gatt slow profile chunks 10 B",
-                    sent.size() == 1 && sent.get(0).length == 10,
+            check("gatt slow profile chunks 20 B",
+                    sent.size() == 1 && sent.get(0).length == 20,
                     "sent=" + sent.size());
             q.onWriteComplete(true);
-            check("gatt slow profile pace 170 ms",
-                    sched.delays.contains(170L),
+            check("gatt slow profile pace 120 ms",
+                    sched.delays.contains(120L),
                     sched.delays.toString());
         }
 
@@ -2390,7 +2543,15 @@ public class Jl1Test {
                     h.console.toString());
             byte[] firstPayload = h.lastJl1Send().payload.clone();
             int firstSeq = h.lastJl1Send().seq;
-            h.advance(700); // grace period, then slow resend
+            // Mid-frame bad-frame (harness answers during
+            // send): retry waits for the frame-write window
+            // (3 chunks at 70 ms + 300 ms grace = 440 ms) and
+            // the 700 ms retry grace, whichever is later.
+            h.advance(699);
+            check("bt bad-frame retry waits for frame end",
+                    h.jl1SendFrames() == 1,
+                    "frames=" + h.jl1SendFrames());
+            h.advance(1); // grace elapsed: slow resend
             check("bt bad-frame retry resent whole frame slow",
                     h.jl1SendFrames() == 2
                             && Arrays.equals(
@@ -2451,16 +2612,81 @@ public class Jl1Test {
             h.client.jl1Send("19XX01",
                     "a longer message that keeps garbling",
                     (status, out) -> { st[0] = status; tx[0] = out; });
-            h.advance(700);
-            h.advance(1400);
+            // Each attempt: frame-write window + escalating
+            // retry delay before the next frame goes out.
+            // v0.2.39 chat budget: 24 retries over minutes
+            // (radio busy TX/relay garbles frames), then the
+            // friendly refusal surfaces.
+            for (int i = 0; i < 30; i++) h.advance(10000);
             check("bt bad-frame retries bounded, friendly bubble",
-                    h.jl1SendFrames() == 3
+                    h.jl1SendFrames() == 1
+                            + SendRouter
+                                    .CHAT_BAD_FRAME_MAX_RETRIES
                             && st[0] == FerriteLink
                                     .STATUS_BAD_FRAME
                             && tx[0].contains("Bluetooth garbled")
                             && !tx[0].contains("bad-frame")
                             && !tx[0].contains("radio refused"),
                     "frames=" + h.jl1SendFrames() + " tx=" + tx[0]);
+        }
+
+        // ---- ferrite: mid-frame bad-frames never cascade
+        {
+            // Field 2026-12-26: 76 B directed frame, radio
+            // answered bad-frame after chunk 40/76, retry
+            // started while original still sending, duplicate
+            // frames piled up and all 5 attempts garbled.
+            BtHarness h = new BtHarness();
+            BtHarness.Responder base = h.responder;
+            h.responder = new BtHarness.Responder() {
+                @Override public byte[] answer(
+                        FerriteLink.Frame req) {
+                    return base.answer(req);
+                }
+                @Override public boolean badFrame(
+                        FerriteLink.Frame req) {
+                    return req.type == FerriteLink.JL1
+                            && SendRouter.isJl1SendSubOp(
+                                    req.payload[0] & 0xFF);
+                }
+            };
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            String longText = "this directed message is seventy"
+                    + " characters long for the radio!!";
+            h.client.jl1Send("19XX01", longText,
+                    (status, out) -> { st[0] = status; tx[0] = out; });
+            check("bt mid-frame bad-frame retry armed once",
+                    h.jl1SendFrames() == 1 && st[0] == -99
+                            && h.console.toString().contains(
+                                    "retrying slower"),
+                    h.console.toString());
+            // Extra bad-frames during the same frame: still
+            // one pending decision, no extra retry frames.
+            for (int i = 0; i < 3; i++) {
+                h.client.feed(FerriteLink.buildFrame(
+                        FerriteLink.ANSWER, 0,
+                        new byte[]{FerriteLink.STATUS_BAD_FRAME}));
+            }
+            // Write window at 70 ms pace is under the 700 ms
+            // retry grace, which dominates; nothing before it.
+            h.advance(699);
+            check("bt no retry frame before frame end + grace",
+                    h.jl1SendFrames() == 1,
+                    "frames=" + h.jl1SendFrames());
+            h.advance(1); // retry delay elapsed: one resend
+            check("bt exactly one retry after mid-frame bads",
+                    h.jl1SendFrames() == 2,
+                    "frames=" + h.jl1SendFrames());
+            // frameWriteMs: 76 B = 4 chunks of 20 B.
+            check("bt frame write window by chunks",
+                    FerriteClient.frameWriteMs(76, false)
+                            == 3 * 70 + 300
+                            && FerriteClient.frameWriteMs(76, true)
+                                    == 3 * 120 + 300
+                            && FerriteClient.frameWriteMs(20, false)
+                                    == 150);
         }
 
         // ---- ferrite: radio busy retries, timeout does not
@@ -2495,6 +2721,11 @@ public class Jl1Test {
             });
             int framesBefore = h.jl1SendFrames();
             h.advance(8000);
+            // v0.2.39: chat sends wait 30 s for the radio's
+            // answer (busy TX/ACK cycle), not 8 s.
+            check("bt chat send still waiting at 8 s",
+                    st[0] == -99, tx[0]);
+            h.advance(22000);
             check("bt timeout not auto-retried, honest text",
                     st[0] == -1
                             && h.jl1SendFrames() == framesBefore
@@ -2538,9 +2769,14 @@ public class Jl1Test {
             h.client.jl1Cq("one too many", (status, out) -> {
                 st[0] = status; tx[0] = out;
             });
-            check("bt send queue full friendly refusal",
-                    st[0] == -1 && tx[0].contains("queue full"),
-                    tx[0]);
+            // v0.2.39: queue-full parks behind the queue in
+            // order instead of refusing to a manual Resend.
+            check("bt send queue full parks deferred",
+                    st[0] == -99
+                            && h.client.queuedSendCount()
+                                    == SendRouter.MAX_QUEUED_SENDS
+                                            + 1,
+                    st[0] + " " + tx[0]);
             // Answer the in-flight send: pacing holds the next
             // send, then FIFO order (second, with both merged
             // callbacks answered by the same result).
@@ -2618,6 +2854,8 @@ public class Jl1Test {
         final java.util.List<String> console = new java.util.ArrayList<>();
         final java.util.List<Object[]> timers = new java.util.ArrayList<>();
         final int[] hellos = {0};
+        final java.util.List<byte[]> rawSends =
+                new java.util.ArrayList<>();
         FerriteClient[] box = new FerriteClient[1];
         FerriteClient.Listener listener = new FerriteClient.Listener() {
             @Override public void onConsole(String line) {
@@ -2633,13 +2871,27 @@ public class Jl1Test {
         };
         FerriteClient client = new FerriteClient(
                 bytes -> {
+                    rawSends.add(bytes.clone());
                     FerriteLink.Parser p = new FerriteLink.Parser();
                     for (FerriteLink.Frame req : p.feed(bytes)) {
                         if (req.type == FerriteLink.HELLO) {
                             hellos[0]++;
-                            if (hellos[0] <= 2) {
+                            if (hellos[0] == 1) {
                                 box[0].feed(FerriteLink.buildFrame(
                                         FerriteLink.ANSWER, 0,
+                                        new byte[]{
+                                                FerriteLink.STATUS_BAD_FRAME}));
+                            } else if (hellos[0] == 2) {
+                                // Typed bad-frame: radio read
+                                // type+seq of the garbled HELLO
+                                // and answers 0x81/seq, status
+                                // BadFrame. Must retry attempt 3,
+                                // not give up as "HELLO refused"
+                                // (field 2026-12-26).
+                                box[0].feed(FerriteLink.buildFrame(
+                                        FerriteLink.HELLO
+                                                | FerriteLink.ANSWER,
+                                        req.seq,
                                         new byte[]{
                                                 FerriteLink.STATUS_BAD_FRAME}));
                             } else {
@@ -2667,6 +2919,14 @@ public class Jl1Test {
                 listener);
         box[0] = client;
         client.onTransportReady();
+        // Connect path = proven v0.2.28: first bytes out are the
+        // HELLO frame itself, no lone resync delimiter before it
+        // (v0.2.29 field regression: trouble connecting).
+        check("first send is HELLO, no resync delimiter",
+                !rawSends.isEmpty() && rawSends.get(0).length > 1,
+                "first send len="
+                        + (rawSends.isEmpty() ? -1
+                                : rawSends.get(0).length));
         check("bad-frame HELLO retry scheduled, not timeout",
                 hellos[0] == 1 && timers.stream().anyMatch(
                         t -> (Long) t[0] == 1000L),
@@ -6768,6 +7028,18 @@ public class Jl1Test {
                 gps != null && gps.hop == 2
                         && RpRepeat.matches(gps, "PD1XYZ-7",
                                 "nog een test", "nog een test"));
+        // Radio-composed CQ relay copy (field 2026-12-26):
+        // "CQ words GRID [via CALL-1 h1]" vs own bubble with
+        // the bare typed words — must merge as ↻, not land as
+        // a separate own bubble.
+        RpRepeat.Parsed cqRelay = RpRepeat.parseVia(
+                "CQ en ron met de flash tool JO22NC"
+                        + " [via PD1XYZ-1 h1]", "PD1XYZ-7");
+        check("via annotation CQ/grid merges into own original",
+                cqRelay != null
+                        && RpRepeat.matches(cqRelay, "PD1XYZ-7",
+                                "en ron met de flash tool",
+                                "en ron met de flash tool"));
         // Someone else's relayed message: origin is the
         // sender, relay only in the ↻ label.
         RpRepeat.Parsed other = RpRepeat.parseVia(
@@ -7601,21 +7873,29 @@ public class Jl1Test {
                         && BbsRadio.fragmentSizeForMtu(99) == 32
                         && BbsRadio.fragmentSizeForMtu(100) == 64
                         && BbsRadio.fragmentSizeForMtu(512) == 64);
-        check("gatt XL profile over 64 B, slow XL smaller",
+        check("gatt 20 B chunks every size, slow pace only",
+                // Field 2026-12-26: 76 B frame in 8x10 B chunks
+                // (slow retry 10x8 B) garbled through all
+                // attempts; 2-chunk 20 B frames queued fine.
+                // Shrinking chunks lengthens the half-in window.
                 GattWriteQueue.chunkSizeFor(86, false, false, 23)
-                        == GattWriteQueue.XL_CHUNK
+                        == 20
                         && GattWriteQueue.paceMsFor(86, false,
                                 false, 23)
                                 == GattWriteQueue.XL_PACE_MS
                         && GattWriteQueue.chunkSizeFor(86, true,
-                                false, 23)
-                                == GattWriteQueue.XL_SLOW_CHUNK
+                                false, 23) == 20
                         && GattWriteQueue.paceMsFor(86, true,
                                 false, 23)
                                 == GattWriteQueue.XL_SLOW_PACE_MS
+                        && GattWriteQueue.chunkSizeFor(76, false,
+                                false, 23) == 20
+                        && GattWriteQueue.chunkSizeFor(76, true,
+                                false, 23) == 20
+                        && GattWriteQueue.chunkSizeFor(240, true,
+                                true, 23) == 20
                         && GattWriteQueue.chunkSizeFor(64, false,
-                                false, 23)
-                                == GattWriteQueue.LONG_CHUNK
+                                false, 23) == 20
                         && GattWriteQueue.callbackGapMsFor(86)
                                 == GattWriteQueue
                                         .XL_CALLBACK_GAP_MS);
@@ -7738,8 +8018,9 @@ public class Jl1Test {
                         && q.pendingChunks() == 0,
                 "chunks=" + chunks.size());
 
-        // XL frame (old 86 B shape): 10 B chunks, callback
-        // gap enforced after a late callback.
+        // Large frame (86 B): 20 B chunks (field 2026-12-26,
+        // shrinking chunks lengthened the half-in window),
+        // callback gap enforced after a late callback.
         chunks.clear();
         FakeScheduler schedXl = new FakeScheduler();
         GattWriteQueue qXl = new GattWriteQueue(
@@ -7750,8 +8031,8 @@ public class Jl1Test {
         byte[] xl = new byte[86];
         for (int i = 0; i < xl.length; i++) xl[i] = (byte) i;
         qXl.enqueue(xl);
-        check("gatt XL first chunk 10 B",
-                chunks.size() == 1 && chunks.get(0).length == 10);
+        check("gatt large frame first chunk 20 B",
+                chunks.size() == 1 && chunks.get(0).length == 20);
         schedXl.advance(400); // late callback
         qXl.onWriteComplete(true);
         schedXl.advance(GattWriteQueue.XL_CALLBACK_GAP_MS - 1);
@@ -7759,7 +8040,7 @@ public class Jl1Test {
         schedXl.advance(1);
         check("gatt XL callback gap before next chunk",
                 heldForGap && chunks.size() == 2
-                        && chunks.get(1).length == 10,
+                        && chunks.get(1).length == 20,
                 "chunks=" + chunks.size());
 
         // Delivery-failed detail + ack-fragment events, and
@@ -7854,7 +8135,7 @@ public class Jl1Test {
                                 .jl1TxStatusName(3)));
 
         // BBS frame bad-frame at the link layer: bounded
-        // slow retries, exactly 3 frames (no duplicates),
+        // slow retries, exactly 5 frames (no duplicates),
         // final status STATUS_BAD_FRAME + garbled text.
         BtHarness h = new BtHarness();
         BtHarness.Responder base2 = h.responder;
@@ -7886,20 +8167,1344 @@ public class Jl1Test {
                 new byte[32],
                 (status, out) -> { st[0] = status;
                         txText[0] = out; });
-        h.advance(700);
-        h.advance(1400);
-        h.advance(5000);
+        h.advance(2000);
+        h.advance(3000);
+        h.advance(4000);
+        h.advance(6000);
         check("bbs link bad-frame bounded, no duplicates",
-                h.jl1SendFrames() == 3
+                h.jl1SendFrames() == 5
                         && st[0] == FerriteLink.STATUS_BAD_FRAME
                         && txText[0].contains("Bluetooth"
                                 + " garbled")
-                        && h.slowFlags.size() >= 3
-                        && h.slowFlags.get(
-                                h.slowFlags.size() - 1),
+                        && h.slowFlags.stream()
+                                .filter(f -> f).count() >= 4,
                 "frames=" + h.jl1SendFrames() + " st=" + st[0]
                         + " tx=" + txText[0]);
     }
+
+
+    private static void composeLengthTests() {
+        String id = "PD1XYZ-7"; // 8 bytes
+        // UTF-8 byte counting: emoji 4, accent 2.
+        check("compose utf8 emoji", ComposeLength.utf8Bytes("\uD83D\uDC12") == 4);
+        check("compose utf8 accent", ComposeLength.utf8Bytes("caf\u00E9") == 5);
+        // Directed, loc Off: identity + space + words.
+        ComposeLength.Result r = ComposeLength.radio(id, "hello", false, "", false);
+        check("compose directed off", r.composed == 14 && r.fits(), r.counter());
+        // Grid appended when it fits.
+        r = ComposeLength.radio(id, "hello", false, "JO22NC", false);
+        check("compose grid fits", r.composed == 21 && !r.locationDropped, r.counter());
+        // Grid+GPS suffix format/length.
+        // GPS only on beacons: normal messages count grid only.
+        String suffix = ComposeLength.locationSuffix(2, "JO22NC", true, 52.0907, 5.1214);
+        check("compose normal grid only, no gps", suffix.equals("JO22NC"), suffix);
+        suffix = ComposeLength.locationSuffix(2, "JO22NC", true, 52.0907, 5.1214, true);
+        check("compose beacon gps suffix", suffix.equals("JO22NC 52.0907N 5.1214E"), suffix);
+        check("compose loc off suffix",
+                ComposeLength.locationSuffix(0, "JO22NC", true, 52.0907, 5.1214).isEmpty());
+        check("compose grid no pos suffix",
+                ComposeLength.locationSuffix(2, "JO22NC", false, 0, 0).equals("JO22NC"));
+        // Boundary: 8 + 1 + 55 = 64 fits; 56 words = 65 blocked, over=1.
+        char[] w55 = new char[55]; Arrays.fill(w55, 'a');
+        char[] w56 = new char[56]; Arrays.fill(w56, 'a');
+        r = ComposeLength.radio(id, new String(w55), false, "", false);
+        check("compose 64 fits", r.composed == 64 && r.fits(), r.counter());
+        r = ComposeLength.radio(id, new String(w56), false, "", false);
+        check("compose 65 blocked", r.composed == 65 && r.over == 1
+                && r.refusal().contains("1 byte too long"), r.refusal());
+        // Location dropped whole instead of refusing: core 58 + 7 > 64.
+        char[] w49 = new char[49]; Arrays.fill(w49, 'a');
+        r = ComposeLength.radio(id, new String(w49), false, "JO22NC", false);
+        check("compose location dropped not refused",
+                r.composed == 58 && r.fits() && r.locationDropped, r.counter());
+        // Broadcast CQ token comes off; directed keeps it as words.
+        r = ComposeLength.radio(id, "CQ hello", true, "", false);
+        check("compose cq token stripped", r.composed == 14, r.counter());
+        r = ComposeLength.radio(id, "CQ hello", false, "", false);
+        check("compose directed cq kept", r.composed == 17, r.counter());
+        // Emoji/accent in words count bytes.
+        r = ComposeLength.radio(id, "caf\u00E9 \uD83D\uDC12", false, "", false);
+        check("compose emoji accent bytes", r.composed == 8 + 1 + 5 + 1 + 4, r.counter());
+        // ENC cap 120: 1 + prefix(9) + 12 + words + 16.
+        char[] w82 = new char[82]; Arrays.fill(w82, 'a');
+        r = ComposeLength.radio(id, new String(w82), false, "", true);
+        check("compose enc 120 fits", r.composed == 120 && r.fits(), r.counter());
+        char[] w83 = new char[83]; Arrays.fill(w83, 'a');
+        r = ComposeLength.radio(id, new String(w83), false, "", true);
+        check("compose enc 121 blocked", r.over == 1 && r.limit == 120, r.counter());
+        // Audio: words + location, never dropped.
+        r = ComposeLength.audio(new String(w56), "JO22NC");
+        check("compose audio loc counts", r.composed == 63 && r.fits(), r.counter());
+        r = ComposeLength.audio(new String(w55),
+                ComposeLength.locationSuffix(2, "JO22NC", true, 52.0907, 5.1214));
+        check("compose audio grid only fits", r.composed == 62 && r.fits(), r.counter());
+    }
+
+
+    // -------------------------------- monkey avatars (v0.2.36)
+    //
+    // Local library of 40 heads: a new sender gets a random
+    // unused monkey, keeps it across a reload of the
+    // persisted mapping, different senders differ until the
+    // library is exhausted, then least-used wins. SSID
+    // identities are separate stations. Fictional calls only.
+
+    private static void avatarTests() {
+        AvatarAssigner a = new AvatarAssigner(null,
+                new java.util.Random(42));
+        int first = a.avatarFor("PD1XYZ-7");
+        check("avatar in range", first >= 0
+                && first < AvatarAssigner.COUNT, "" + first);
+        check("avatar same sender same monkey",
+                a.avatarFor("PD1XYZ-7") == first);
+        check("avatar key case-insensitive",
+                a.avatarFor("pd1xyz-7") == first);
+        // Different senders, different monkeys while the
+        // library lasts.
+        java.util.Set<Integer> seen = new java.util.HashSet<>();
+        seen.add(first);
+        boolean allDifferent = true;
+        for (int i = 0; i < AvatarAssigner.COUNT - 1; i++) {
+            int idx = a.avatarFor("19XX" + (10 + i));
+            if (!seen.add(idx)) allDifferent = false;
+        }
+        check("avatar 40 senders 40 monkeys",
+                allDifferent && seen.size()
+                        == AvatarAssigner.COUNT,
+                "seen=" + seen.size());
+        // Library exhausted: the 41st sender reuses one, and
+        // with every monkey used once the spread stays even
+        // (after 80 senders each monkey is used exactly
+        // twice).
+        for (int i = 0; i < AvatarAssigner.COUNT; i++) {
+            a.avatarFor("19YY" + (10 + i));
+        }
+        int[] use = new int[AvatarAssigner.COUNT];
+        AvatarAssigner reloaded = new AvatarAssigner(
+                AvatarAssigner.decode(a.encode()),
+                new java.util.Random(7));
+        boolean even = true;
+        // Count through the reloaded mapping: every known
+        // identity must answer with its stored monkey.
+        for (int i = 0; i < AvatarAssigner.COUNT; i++) {
+            use[reloaded.avatarFor("19XX" + (10 + i))]++;
+            use[reloaded.avatarFor("19YY" + (10 + i))]++;
+        }
+        use[reloaded.avatarFor("PD1XYZ-7")]++;
+        for (int n : use) if (n < 2 || n > 3) even = false;
+        check("avatar reuse stays even", even,
+                java.util.Arrays.toString(use));
+        // Persistence: same monkey after encode/decode.
+        check("avatar survives reload",
+                reloaded.avatarFor("PD1XYZ-7") == first);
+        // SSID identities are different stations: the bare
+        // call does not inherit the handheld's monkey entry.
+        AvatarAssigner b = new AvatarAssigner(null,
+                new java.util.Random(3));
+        int handheld = b.avatarFor("PD1XYZ-7");
+        check("avatar ssid separate entry",
+                !b.contains("PD1XYZ")
+                        && b.avatarFor("PD1XYZ") != handheld);
+        // Empty identity claims nothing.
+        AvatarAssigner c = new AvatarAssigner(null,
+                new java.util.Random(1));
+        check("avatar empty identity unstored",
+                c.avatarFor("") == 0 && c.size() == 0
+                        && !c.contains(""));
+        // Corrupt persisted lines are skipped, valid kept.
+        java.util.Map<String, Integer> decoded =
+                AvatarAssigner.decode("5\tPD1XYZ-7\n"
+                        + "junk\n99\t19XX01\n-1\t19XX02\n"
+                        + "3\t\n7\t19XX03");
+        check("avatar decode skips corrupt",
+                decoded.size() == 2
+                        && decoded.get("PD1XYZ-7") == 5
+                        && decoded.get("19XX03") == 7,
+                decoded.toString());
+        // Randomness: different seeds do not all land on the
+        // same first monkey (the pick is not a fixed order).
+        java.util.Set<Integer> firsts = new java.util.HashSet<>();
+        for (int seed = 0; seed < 20; seed++) {
+            firsts.add(new AvatarAssigner(null,
+                    new java.util.Random(seed))
+                    .avatarFor("PD1XYZ-7"));
+        }
+        check("avatar first pick is random", firsts.size() > 5,
+                "distinct=" + firsts.size());
+    }
+
+    // -------------------------------- composer split (v0.2.36)
+    //
+    // Over-long composer text splits into sequential parts
+    // that each fit the word budget (prefix already counted
+    // by the caller), preferring word breaks, never cutting
+    // a character in half.
+
+    private static void composeSplitTests() {
+        check("split fits single",
+                ComposeSplit.split("hello world", 55).size() == 1);
+        check("split empty none",
+                ComposeSplit.split("   ", 55).isEmpty()
+                        && ComposeSplit.split(null, 55)
+                                .isEmpty());
+        // Word-boundary split: every part within budget, no
+        // word cut, order and content preserved.
+        String text = "the quick brown fox jumps over "
+                + "the lazy dog and runs to the jungle";
+        java.util.List<String> parts =
+                ComposeSplit.split(text, 20);
+        boolean within = parts.size() >= 3;
+        StringBuilder joined = new StringBuilder();
+        for (String part : parts) {
+            if (ComposeLength.utf8Bytes(part) > 20) {
+                within = false;
+            }
+            if (joined.length() > 0) joined.append(' ');
+            joined.append(part);
+        }
+        check("split word parts within budget", within,
+                parts.toString());
+        check("split preserves text",
+                joined.toString().equals(text),
+                joined.toString());
+        // One long word: hard cut on character boundaries.
+        parts = ComposeSplit.split(repeat('a', 130), 55);
+        check("split long word hard cut",
+                parts.size() == 3
+                        && parts.get(0).length() == 55
+                        && parts.get(1).length() == 55
+                        && parts.get(2).length() == 20,
+                parts.toString());
+        // Emoji (4 bytes, surrogate pair) never split: a
+        // budget that lands mid-emoji moves the whole emoji
+        // to the next part.
+        String monkeys = repeat('a', 53)
+                + "\uD83D\uDC12\uD83D\uDC12 tail";
+        parts = ComposeSplit.split(monkeys, 55);
+        boolean emojiSafe = parts.size() >= 2;
+        for (String part : parts) {
+            if (ComposeLength.utf8Bytes(part) > 55) {
+                emojiSafe = false;
+            }
+            for (int i = 0; i < part.length(); i++) {
+                char ch = part.charAt(i);
+                if (Character.isHighSurrogate(ch)
+                        && (i + 1 >= part.length()
+                                || !Character.isLowSurrogate(
+                                        part.charAt(i + 1)))) {
+                    emojiSafe = false;
+                }
+                if (Character.isLowSurrogate(ch)
+                        && (i == 0 || !Character
+                                .isHighSurrogate(
+                                        part.charAt(i - 1)))) {
+                    emojiSafe = false;
+                }
+            }
+        }
+        check("split emoji boundary safe", emojiSafe,
+                parts.toString());
+        // Accented letters count 2 bytes.
+        parts = ComposeSplit.split("caf\u00E9 caf\u00E9 caf\u00E9", 11);
+        check("split accent bytes",
+                parts.size() == 2
+                        && ComposeLength.utf8Bytes(parts.get(0))
+                                == 11,
+                parts.toString());
+        // Budget too small for one character: refuse (empty).
+        check("split tiny budget refuses",
+                ComposeSplit.split("\uD83D\uDC12", 3).isEmpty());
+        // Exact fit stays one part.
+        check("split exact fit",
+                ComposeSplit.split(repeat('b', 55), 55)
+                        .size() == 1);
+    }
+
+    // -------------------------------- JL1 link fragmentation (v0.2.35)
+    //
+    // Field 2026-12-26: the Bluetooth module path corrupts
+    // multi-chunk frames over 40 B on the wire (49 B failed
+    // 5/5, 2-chunk <=40 B essentially always succeeds). With
+    // HELLO caps bit 32 the app splits JL1 requests over
+    // 40 B wire into ack-gated sub-op 6 link fragments.
+    // Fictional calls only (19XX01, PD1XYZ).
+
+    private static String repeat(char c, int n) {
+        char[] out = new char[n];
+        Arrays.fill(out, c);
+        return new String(out);
+    }
+
+    private static void jl1FragmentTests() {
+        // ---- codec: caps bit, threshold, slice construction
+        FerriteLink.Hello fragHello = FerriteLink.parseHello(
+                new byte[]{0, 1, (byte) 240, 1, 1, 'x', 1, 0x38});
+        FerriteLink.Hello oldHello = FerriteLink.parseHello(
+                new byte[]{0, 1, (byte) 240, 1, 1, 'x', 1, 0x18});
+        check("fragment caps bit 32 parsed (0x38 yes, 0x18 no)",
+                fragHello != null && fragHello.hasJl1Fragment()
+                        && fragHello.hasJl1Bbs()
+                        && oldHello != null
+                        && !oldHello.hasJl1Fragment());
+        check("fragment threshold at 40 B wire",
+                // payload 34 = 40 B wire: whole; 35 = 41 B: split
+                !FerriteLink.needsFragmentation(0x38, 34)
+                        && FerriteLink.needsFragmentation(0x38, 35)
+                        && !FerriteLink.needsFragmentation(0x18, 70)
+                        && FerriteLink.frameWireLength(34) == 40);
+
+        // 49/67/76 B-wire requests (payload 43/61/70) fragment
+        // into frames all <=40 B wire, slices reassemble exact.
+        int[] wireSizes = {49, 67, 76};
+        int[] fragCounts = {2, 3, 3};
+        for (int t = 0; t < wireSizes.length; t++) {
+            byte[] payload = FerriteLink.jl1SendPayload(
+                    "19XX01", repeat('x',
+                            wireSizes[t] - 6 - 3 - 6));
+            check("fragment fixture is " + wireSizes[t] + " B wire",
+                    FerriteLink.buildFrame(FerriteLink.JL1, 1,
+                            payload).length == wireSizes[t],
+                    "payload " + payload.length);
+            java.util.List<byte[]> frags =
+                    FerriteLink.fragmentPayloads(payload, 7);
+            int maxWire = 0;
+            java.io.ByteArrayOutputStream joined =
+                    new java.io.ByteArrayOutputStream();
+            boolean headers = frags.size() == fragCounts[t];
+            for (int i = 0; i < frags.size(); i++) {
+                byte[] f = frags.get(i);
+                maxWire = Math.max(maxWire, FerriteLink
+                        .buildFrame(FerriteLink.JL1, 1, f).length);
+                headers &= (f[0] & 0xFF)
+                                == FerriteLink.JL1_FRAGMENT
+                        && f[1] == 7 && f[2] == i
+                        && f[3] == frags.size()
+                        && f.length - 4
+                                <= FerriteLink.FRAGMENT_SLICE;
+                joined.write(f, 4, f.length - 4);
+            }
+            check("fragment " + wireSizes[t] + " B wire -> "
+                            + fragCounts[t] + " frames <=40 B",
+                    headers && maxWire <= 40
+                            && Arrays.equals(joined.toByteArray(),
+                                    payload),
+                    "max fragment wire " + maxWire + " B, slice "
+                            + FerriteLink.FRAGMENT_SLICE + " B");
+        }
+        // Largest JL1 payload still fits the firmware bounds.
+        java.util.List<byte[]> maxFrags =
+                FerriteLink.fragmentPayloads(patternBytes(240), 3);
+        int maxWire240 = 0;
+        for (byte[] f : maxFrags) {
+            maxWire240 = Math.max(maxWire240, FerriteLink
+                    .buildFrame(FerriteLink.JL1, 1, f).length);
+        }
+        check("fragment 240 B payload within count/slice bounds",
+                maxFrags.size() <= FerriteLink.MAX_FRAGMENTS
+                        && maxWire240 <= 40,
+                maxFrags.size() + " fragments, max wire "
+                        + maxWire240 + " B");
+        // Real wire format (firmware 675d8d0a, link.rs
+        // jl1_fragment + JL1-TOOL.md): the ack is a normal
+        // 0xE5 answer, link status byte first:
+        // [0][6][frag_id][index][frag status], 5 bytes.
+        FerriteLink.FragmentAck ack = FerriteLink.parseFragmentAck(
+                new byte[]{0, 6, 9, 1, 0});
+        FerriteLink.FragmentAck ackErr =
+                FerriteLink.parseFragmentAck(
+                        new byte[]{0, 6, 9, 2, 2});
+        check("fragment ack parse, real answer is not an ack",
+                ack != null && ack.fragId == 9 && ack.index == 1
+                        && ack.status
+                                == FerriteLink.FRAG_ACK_STORED
+                        && ackErr != null && ackErr.index == 2
+                        && ackErr.status
+                                == FerriteLink.FRAG_ACK_ERROR
+                        // Queued real answer [0][msg_id LE],
+                        // even with msg_id low byte 6: 3 bytes.
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{0, 6, 0}) == null
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{0, 5, 0}) == null
+                        // ENC real answer: 5 bytes, but
+                        // payload[1] is enc_on (0/1), never 6.
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{0, 1, 1, 0, 100}) == null
+                        // Refusal [4][reason...] is no ack.
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{4, 'n', 'o'}) == null
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{4}) == null
+                        // The pre-fix assumed format (no link
+                        // status byte) must not parse.
+                        && FerriteLink.parseFragmentAck(
+                                new byte[]{6, 9, 1, 0}) == null);
+
+        // ---- client happy path: 49 B wire directed, ack-gated,
+        // final answer parsed as queued; frag_id increments.
+        BtHarness h = new BtHarness();
+        h.helloCaps = 0x38;
+        h.connect();
+        int[] doneStatus = {-99};
+        String[] doneText = {""};
+        h.client.jl1Send("19XX01", repeat('a', 34),
+                (status, text) -> {
+                    doneStatus[0] = status;
+                    doneText[0] = text;
+                });
+        java.util.List<FerriteLink.Frame> frags = h.fragFrames();
+        check("fragmented send starts with fragment 0 only",
+                frags.size() == 1 && frags.get(0).payload[2] == 0
+                        && frags.get(0).payload[3] == 2
+                        && h.console.toString().contains(
+                                "debug: JL1 fragmented into 2 "
+                                        + "link frames (<=40 B each)"),
+                h.console.toString());
+        int firstFragId = frags.get(0).payload[1] & 0xFF;
+        h.ackFragment(frags.get(0), FerriteLink.FRAG_ACK_STORED);
+        frags = h.fragFrames();
+        check("fragment ack releases final fragment",
+                frags.size() == 2 && frags.get(1).payload[2] == 1);
+        h.nextMsgId = 777;
+        h.answerQueued(frags.get(1));
+        check("fragment final answer parsed as queued msg id",
+                doneStatus[0] == FerriteLink.STATUS_OK
+                        && doneText[0].contains("777"),
+                doneText[0]);
+        boolean allWireOk = true;
+        for (int i = 0; i < h.requests.size(); i++) {
+            FerriteLink.Frame r = h.requests.get(i);
+            if (r.type == FerriteLink.JL1
+                    && (r.payload[0] & 0xFF)
+                            == FerriteLink.JL1_FRAGMENT) {
+                allWireOk &= h.wireLens.get(i) <= 40;
+            }
+        }
+        check("fragmented send wire frames all <=40 B", allWireOk);
+
+        h.advance(1000); // send pacing gate
+        h.client.jl1Send("19XX01", repeat('b', 34),
+                (status, text) -> { });
+        frags = h.fragFrames();
+        check("frag_id increments per fragmented request",
+                frags.size() == 3
+                        && (frags.get(2).payload[1] & 0xFF)
+                                == ((firstFragId + 1) & 0xFF),
+                "first " + firstFragId + ", next "
+                        + (frags.get(2).payload[1] & 0xFF));
+        h.ackFragment(frags.get(2), FerriteLink.FRAG_ACK_STORED);
+        h.answerQueued(h.fragFrames().get(3));
+
+        // Small request under caps 0x38 stays whole.
+        h.advance(1000);
+        int fragsBefore = h.fragFrames().size();
+        h.client.jl1Send("19XX01", "hi", (status, text) -> { });
+        FerriteLink.Frame small = h.lastJl1Send();
+        check("small JL1 request not fragmented under caps 0x38",
+                h.fragFrames().size() == fragsBefore
+                        && small != null
+                        && (small.payload[0] & 0xFF)
+                                == FerriteLink.JL1_SEND);
+        h.answerQueued(small);
+
+        // ---- middle fragment bad-frame: retried alone (76 B wire)
+        BtHarness hb = new BtHarness();
+        hb.helloCaps = 0x38;
+        hb.connect();
+        int[] hbStatus = {-99};
+        hb.client.jl1Send("19XX01", repeat('c', 61),
+                (status, text) -> hbStatus[0] = status);
+        hb.ackFragment(hb.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_STORED);
+        check("bad-frame fixture reached middle fragment",
+                hb.fragFrames().size() == 2
+                        && hb.fragFrames().get(1).payload[3] == 3);
+        hb.client.feed(FerriteLink.buildFrame(FerriteLink.ANSWER,
+                0, new byte[]{FerriteLink.STATUS_BAD_FRAME}));
+        hb.advance(2000); // retry delay + frame-write window
+        java.util.List<FerriteLink.Frame> bf = hb.fragFrames();
+        check("middle fragment bad-frame retried alone, slow",
+                bf.size() == 3
+                        && bf.get(0).payload[2] == 0
+                        && bf.get(1).payload[2] == 1
+                        && bf.get(2).payload[2] == 1
+                        && bf.get(2).payload[1] == bf.get(1).payload[1],
+                "indices " + bf.get(0).payload[2] + ","
+                        + bf.get(1).payload[2] + ","
+                        + bf.get(2).payload[2]);
+        int retryAt = hb.requests.indexOf(bf.get(2));
+        check("middle fragment retry on slow profile",
+                hb.slowFlags.get(retryAt));
+        hb.ackFragment(bf.get(2), FerriteLink.FRAG_ACK_STORED);
+        hb.answerQueued(hb.fragFrames().get(3));
+        check("bad-frame fragment retry completes queued",
+                hbStatus[0] == FerriteLink.STATUS_OK);
+
+        // ---- middle fragment ack timeout: retried alone (67 B)
+        BtHarness ht = new BtHarness();
+        ht.helloCaps = 0x38;
+        ht.connect();
+        int[] htStatus = {-99};
+        ht.client.jl1Send("19XX01", repeat('d', 52),
+                (status, text) -> htStatus[0] = status);
+        ht.ackFragment(ht.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_STORED);
+        ht.advance(FerriteClient.FRAGMENT_ACK_TIMEOUT_MS + 2000);
+        java.util.List<FerriteLink.Frame> tf = ht.fragFrames();
+        check("middle fragment ack-timeout retried alone",
+                tf.size() == 3
+                        && tf.get(0).payload[2] == 0
+                        && tf.get(1).payload[2] == 1
+                        && tf.get(2).payload[2] == 1
+                        && tf.get(2).payload[1] == tf.get(1).payload[1],
+                "frames " + tf.size());
+        ht.ackFragment(tf.get(2), FerriteLink.FRAG_ACK_STORED);
+        ht.answerQueued(ht.fragFrames().get(3));
+        check("ack-timeout fragment retry completes queued",
+                htStatus[0] == FerriteLink.STATUS_OK);
+
+        // ---- duplicate ack tolerated (old seq and stale index)
+        BtHarness hd = new BtHarness();
+        hd.helloCaps = 0x38;
+        hd.connect();
+        int[] hdStatus = {-99};
+        int[] hdCalls = {0};
+        hd.client.jl1Cq(repeat('e', 60), (status, text) -> {
+            hdStatus[0] = status;
+            hdCalls[0]++;
+        });
+        FerriteLink.Frame d0 = hd.fragFrames().get(0);
+        hd.ackFragment(d0, FerriteLink.FRAG_ACK_STORED);
+        FerriteLink.Frame d1 = hd.fragFrames().get(1);
+        hd.ackFragment(d0, FerriteLink.FRAG_ACK_STORED); // old seq
+        // Stale index 0 ack carrying the current seq.
+        hd.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, d1.seq,
+                new byte[]{0,
+                        (byte) FerriteLink.JL1_FRAGMENT,
+                        d1.payload[1], 0,
+                        (byte) FerriteLink.FRAG_ACK_STORED}));
+        check("duplicate fragment acks tolerated, no resend",
+                hd.fragFrames().size() == 2 && hdCalls[0] == 0);
+        hd.ackFragment(d1, FerriteLink.FRAG_ACK_STORED);
+        hd.answerQueued(hd.fragFrames().get(2));
+        check("send completes after duplicate acks",
+                hdStatus[0] == FerriteLink.STATUS_OK
+                        && hdCalls[0] == 1);
+
+        // ---- final fragment timeout: same frag_id resent,
+        // cached real answer completes it (no re-execute).
+        BtHarness hf = new BtHarness();
+        hf.helloCaps = 0x38;
+        hf.connect();
+        int[] hfStatus = {-99};
+        String[] hfText = {""};
+        hf.client.jl1Send("19XX01", repeat('f', 34),
+                (status, text) -> {
+                    hfStatus[0] = status;
+                    hfText[0] = text;
+                });
+        hf.ackFragment(hf.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_STORED);
+        hf.advance(FerriteClient.FRAGMENT_ACK_TIMEOUT_MS + 2000);
+        java.util.List<FerriteLink.Frame> ff = hf.fragFrames();
+        check("final fragment timeout resends same fragment",
+                ff.size() == 3
+                        && ff.get(2).payload[2] == 1
+                        && ff.get(2).payload[1] == ff.get(1).payload[1]);
+        hf.nextMsgId = 4242;
+        hf.answerQueued(ff.get(2)); // cached answer, same msg id
+        check("cached final answer parsed as queued",
+                hfStatus[0] == FerriteLink.STATUS_OK
+                        && hfText[0].contains("4242"), hfText[0]);
+
+        // ---- final fragment real refusal [4][reason] is
+        // handled as a refusal, never as a fragment ack.
+        BtHarness hr = new BtHarness();
+        hr.helloCaps = 0x38;
+        hr.connect();
+        int[] hrStatus = {-99};
+        String[] hrText = {""};
+        hr.client.jl1Send("19XX01", repeat('h', 34),
+                (status, text) -> {
+                    hrStatus[0] = status;
+                    hrText[0] = text;
+                });
+        hr.ackFragment(hr.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_STORED);
+        FerriteLink.Frame hrFinal = hr.fragFrames().get(1);
+        byte[] refusal = "decoder off"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] refusalPayload = new byte[1 + refusal.length];
+        refusalPayload[0] = FerriteLink.STATUS_REFUSED;
+        System.arraycopy(refusal, 0, refusalPayload, 1,
+                refusal.length);
+        hr.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, hrFinal.seq,
+                refusalPayload));
+        check("fragment final refusal parsed as refusal",
+                hrStatus[0] == FerriteLink.STATUS_REFUSED
+                        && hrText[0].contains("decoder off"),
+                hrText[0]);
+
+        // ---- fragment ack error aborts with a clear message
+        BtHarness he = new BtHarness();
+        he.helloCaps = 0x38;
+        he.connect();
+        int[] heStatus = {-99};
+        String[] heText = {""};
+        he.client.jl1Send("19XX01", repeat('g', 34),
+                (status, text) -> {
+                    heStatus[0] = status;
+                    heText[0] = text;
+                });
+        he.ackFragment(he.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_ERROR);
+        check("fragment ack error aborts, nothing more sent",
+                heStatus[0] == FerriteLink.STATUS_REFUSED
+                        && heText[0].contains("fragment")
+                        && he.fragFrames().size() == 1,
+                heText[0]);
+
+        // ---- old caps (0x18): whole frame, byte-identical path
+        BtHarness ho = new BtHarness();
+        ho.helloCaps = 0x18;
+        ho.connect();
+        int[] hoStatus = {-99};
+        ho.client.jl1Send("19XX01", repeat('a', 34),
+                (status, text) -> hoStatus[0] = status);
+        FerriteLink.Frame whole = ho.lastJl1Send();
+        int wholeAt = ho.requests.indexOf(whole);
+        check("old caps fallback sends whole 49 B frame",
+                ho.fragFrames().isEmpty()
+                        && whole != null
+                        && (whole.payload[0] & 0xFF)
+                                == FerriteLink.JL1_SEND
+                        && ho.wireLens.get(wholeAt) == 49
+                        && !ho.console.toString()
+                                .contains("fragmented"),
+                "wire " + ho.wireLens.get(wholeAt));
+        ho.answerQueued(whole);
+        check("old caps whole send queued as before",
+                hoStatus[0] == FerriteLink.STATUS_OK);
+
+        // ---- ENC-set fragments too; bad-frame fragment retried
+        // (whole-frame ENC never auto-resends, a garbled
+        // fragment was never parsed so nothing derived).
+        BtHarness hk = new BtHarness();
+        hk.helloCaps = 0x38;
+        hk.connect();
+        int[] hkStatus = {-99};
+        String[] hkText = {""};
+        hk.client.jl1SetEncryption(true, repeat('k', 40),
+                (status, text) -> {
+                    hkStatus[0] = status;
+                    hkText[0] = text;
+                });
+        check("ENC-set fragmented into link frames",
+                hk.fragFrames().size() == 1
+                        && hk.fragFrames().get(0).payload[3] == 2);
+        hk.client.feed(FerriteLink.buildFrame(FerriteLink.ANSWER,
+                0, new byte[]{FerriteLink.STATUS_BAD_FRAME}));
+        hk.advance(2000);
+        check("ENC fragment bad-frame retried alone",
+                hk.fragFrames().size() == 2
+                        && hk.fragFrames().get(1).payload[2] == 0);
+        hk.ackFragment(hk.fragFrames().get(1),
+                FerriteLink.FRAG_ACK_STORED);
+        FerriteLink.Frame hkFinal = hk.fragFrames().get(2);
+        hk.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, hkFinal.seq,
+                new byte[]{0, 1, 1, 0, 100}));
+        check("ENC-set final answer completes as before",
+                hkStatus[0] == FerriteLink.STATUS_OK
+                        && hkText[0].contains("encryption"),
+                hkText[0]);
+
+        // ---- BBS frame fragments through the common path
+        BtHarness hbbs = new BtHarness();
+        hbbs.helloCaps = 0x38;
+        hbbs.connect();
+        int[] hbbsStatus = {-99};
+        hbbs.client.jl1BbsFrame(BbsRadio.TYPE_REQUEST,
+                "19XX01-1", 5, 0, 3, 0, patternBytes(32),
+                (status, text) -> hbbsStatus[0] = status);
+        check("BBS frame fragmented into link frames",
+                hbbs.fragFrames().size() == 1
+                        && hbbs.fragFrames().get(0).payload[3] == 2);
+        hbbs.ackFragment(hbbs.fragFrames().get(0),
+                FerriteLink.FRAG_ACK_STORED);
+        hbbs.answerQueued(hbbs.fragFrames().get(1));
+        check("BBS fragmented frame queued as before",
+                hbbsStatus[0] == FerriteLink.STATUS_OK);
+    }
+
+    // -------------------------------- v0.2.37: VU, ping, resend, dedupe audit
+    private static void v0237Tests() {
+        // VU mapping: green normal, yellow hot, red clipping.
+        check("vu fraction floor/ceil",
+                VuMeter.fraction(-60) == 0.0
+                        && VuMeter.fraction(0) == 1.0
+                        && Math.abs(VuMeter.fraction(-30) - 0.5) < 0.001);
+        check("vu zones",
+                VuMeter.zone(-20, 0) == VuMeter.Zone.GREEN
+                        && VuMeter.zone(-6, 0) == VuMeter.Zone.YELLOW
+                        && VuMeter.zone(-3, 0) == VuMeter.Zone.YELLOW
+                        && VuMeter.zone(-1, 0) == VuMeter.Zone.RED
+                        && VuMeter.zone(-20, 5) == VuMeter.Zone.RED);
+        VuMeter.State vu = new VuMeter.State();
+        vu.update(AudioLevels.analyze(
+                new float[]{0.1f, -0.1f}, 2), 1000);
+        double peakAfterSignal = vu.peakDb();
+        vu.decayTo(2000); // inside peak hold
+        check("vu peak holds", vu.peakDb() == peakAfterSignal
+                && vu.fillDb() < peakAfterSignal);
+        vu.decayTo(10000);
+        check("vu decays to floor", vu.peakFraction() < 0.05
+                && !vu.clipping());
+        VuMeter.State vuClip = new VuMeter.State();
+        vuClip.update(AudioLevels.analyze(
+                new float[]{1f, -1f, 1f}, 3), 0);
+        check("vu clipping red", vuClip.clipping()
+                && vuClip.zone() == VuMeter.Zone.RED);
+
+        // Ping tracker: one at a time, RTT from TX, timeout.
+        PingTracker ping = new PingTracker();
+        check("ping start", ping.start("PD1XYZ-7", 1000));
+        check("ping double start refused",
+                !ping.start("PD1XYZ-7", 1100)
+                        && ping.isPending("pd1xyz-7"));
+        ping.markTransmitted("PD1XYZ-7", 3000);
+        check("ping pong rtt from tx",
+                ping.onPong("PD1XYZ-7", 5500) == 2500
+                        && !ping.isPending("PD1XYZ-7"));
+        check("ping unsolicited pong ignored",
+                ping.onPong("PD1XYZ-7", 6000) == -1);
+        ping.start("19XX01", 0);
+        check("ping timeout expires",
+                ping.expire(PingTracker.TIMEOUT_MS - 1).isEmpty()
+                        && ping.expire(PingTracker.TIMEOUT_MS)
+                                .contains("19XX01"));
+
+        // Protocol PONG event: ping answered, onPong fires,
+        // no chat bubble on either side.
+        RecordingEvents pingEventsA = new RecordingEvents();
+        RecordingEvents pingEventsB = new RecordingEvents();
+        Capture pingTxA = new Capture();
+        Capture pingTxB = new Capture();
+        Jl1Protocol.Session pingA = new Jl1Protocol.Session(
+                "PD1XYZ", pingTxA, pingEventsA);
+        Jl1Protocol.Session pingB = new Jl1Protocol.Session(
+                "19XX01-7", pingTxB, pingEventsB);
+        pingA.ping("19XX01-7");
+        check("ping frame sent", pingTxA.frames.size() == 1);
+        pingB.receive(pingTxA.frames.get(0), 9.0);
+        check("ping answered with pong", pingTxB.frames.size() == 1);
+        pingA.receive(pingTxB.frames.get(0), 9.0);
+        check("pong event, no bubbles",
+                pingEventsA.pongs.size() == 1
+                        && pingEventsA.pongs.get(0).equals("19XX01-7")
+                        && pingEventsA.chats.isEmpty()
+                        && pingEventsB.chats.isEmpty());
+
+        // Resend state machine.
+        ResendState rs = new ResendState();
+        check("resend not offered when sent",
+                !rs.canResend(true, true));
+        rs.markNotSent();
+        check("resend offered when not sent",
+                rs.canResend(true, true)
+                        && !rs.canResend(false, true)
+                        && !rs.canResend(true, false));
+        check("resend begins once",
+                rs.beginResend(true, true)
+                        && !rs.beginResend(true, true)
+                        && !rs.canResend(true, true));
+        rs.resendFailed();
+        check("resend offered again after failure",
+                rs.canResend(true, true));
+        rs.beginResend(true, true);
+        rs.markSent();
+        check("resend gone once radio accepts",
+                !rs.canResend(true, true));
+        rs.markNotSent();
+        rs.markAcked();
+        check("acked never resends", !rs.canResend(true, true));
+        ResendState restored = new ResendState();
+        restored.restore(
+                "not sent — Monkey Talkie not connected", false);
+        check("resend survives restart via fail reason",
+                restored.canResend(true, true));
+        ResendState restoredSent = new ResendState();
+        restoredSent.restore("radio refused: busy", false);
+        check("non-not-sent failure does not restore resend",
+                !restoredSent.canResend(true, true));
+        ResendState part1 = new ResendState();
+        ResendState part2 = new ResendState();
+        ResendState part3 = new ResendState();
+        part2.markNotSent();
+        java.util.List<ResendState> parts =
+                java.util.Arrays.asList(part1, part2, part3);
+        check("split resend only failed parts",
+                ResendState.failedParts(parts).size() == 1
+                        && ResendState.failedParts(parts)
+                                .get(0) == 1);
+
+        // Repeat finder: exact id beats newer same-text.
+        long now = 10000000L;
+        java.util.List<RpRepeat.Candidate> bubbles =
+                new ArrayList<RpRepeat.Candidate>();
+        bubbles.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                "73", null, 7, now - 60000));
+        bubbles.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                "73", null, 8, now - 30000));
+        RpRepeat.Parsed repeat73 = new RpRepeat.Parsed();
+        repeat73.origin = "PD1XYZ-7";
+        repeat73.dst = "*";
+        repeat73.text = "73";
+        check("repeat exact id wins over newer text",
+                RpRepeat.findIndex(bubbles, repeat73, now, 7) == 0);
+        check("repeat text newest without id",
+                RpRepeat.findIndex(bubbles, repeat73, now, -1) == 1);
+        // Destination discrimination.
+        java.util.List<RpRepeat.Candidate> dstBubbles =
+                new ArrayList<RpRepeat.Candidate>();
+        dstBubbles.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                "73", null, -1, now - 60000));
+        dstBubbles.add(new RpRepeat.Candidate("PD1XYZ-7",
+                "19XX01", "73", null, -1, now - 30000));
+        check("repeat broadcast merges broadcast bubble",
+                RpRepeat.findIndex(dstBubbles, repeat73, now, -1) == 0);
+        RpRepeat.Parsed repeatDirected = new RpRepeat.Parsed();
+        repeatDirected.origin = "PD1XYZ-7";
+        repeatDirected.dst = "19XX01";
+        repeatDirected.text = "73";
+        check("repeat directed merges directed bubble",
+                RpRepeat.findIndex(dstBubbles, repeatDirected,
+                        now, -1) == 1);
+        // Window: days-old bubble never merges.
+        java.util.List<RpRepeat.Candidate> oldBubbles =
+                new ArrayList<RpRepeat.Candidate>();
+        oldBubbles.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                "73", null, -1, now - 2 * 24 * 3600 * 1000L));
+        check("repeat window excludes old bubble",
+                RpRepeat.findIndex(oldBubbles, repeat73, now, -1)
+                        == -1);
+        // Id collision with different text does not merge.
+        check("repeat id collision different text refused",
+                RpRepeat.findIndex(bubbles,
+                        parsedRepeat("PD1XYZ-7", "*", "hello"),
+                        now, 7) == -1);
+
+        // alsoChannel unread counts + markRead via Channel.
+        MessageHistory hist = new MessageHistory();
+        MessageHistory.Record overheard =
+                new MessageHistory.Record();
+        overheard.chatKey = "PD1XYZ-7";
+        overheard.alsoChannel = true;
+        overheard.unread = true;
+        hist.add(overheard);
+        java.util.Map<String, Integer> counts =
+                hist.unreadCounts();
+        check("alsoChannel unread counts channel",
+                counts.containsKey("*") && counts.get("*") == 1
+                        && counts.get("PD1XYZ-7") == 1);
+        hist.markRead("*");
+        check("markRead channel clears alsoChannel",
+                hist.unreadCounts().isEmpty());
+
+        // ACK log parse: chat starting with ACK is chat;
+        // real ACK with via annotation still parses.
+        FerriteLink.Jl1Log ackChat = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(logRecordBytes(50,
+                        FerriteLink.SRC_JL1, 0, "19XX01",
+                        "ACK QSL, thanks"), 0));
+        check("broadcast ACK text is not an ACK",
+                ackChat != null && !ackChat.ack
+                        && ackChat.text.equals("ACK QSL, thanks"));
+        FerriteLink.Jl1Log ackVia = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(logRecordBytes(51,
+                        FerriteLink.SRC_JL1, 0, "19XX01",
+                        "ACK 19XX01 > PD1XYZ msg 7 [via 19XX02 h1]"),
+                        0));
+        check("ack via repeater parses id",
+                ackVia != null && ackVia.ack
+                        && ackVia.ackMsgId == 7
+                        && ackVia.dst.equals("PD1XYZ"));
+    }
+
+    private static void v0238Tests() {
+        // ---- split sequencer: strict order, no overtake
+        SplitSendSequencer seq = new SplitSendSequencer(3);
+        check("split offers part 1 first", seq.offerNext() == 0);
+        check("split part 2 waits for acceptance",
+                seq.offerNext() == -1 && seq.isAwaiting());
+        check("split accepted offers part 2",
+                seq.onOutcome(0, SplitSendSequencer.Outcome.ACCEPTED)
+                        == SplitSendSequencer.Action.OFFER
+                        && seq.offerNext() == 1);
+        check("split duplicate acceptance ignored",
+                seq.onOutcome(0, SplitSendSequencer.Outcome.ACCEPTED)
+                        == SplitSendSequencer.Action.IGNORE
+                        && seq.current() == 1 && seq.isAwaiting());
+        // Middle part transiently refused: same part retries,
+        // part 3 never jumps ahead.
+        check("split transient retries same part",
+                seq.onOutcome(1, SplitSendSequencer.Outcome.TRANSIENT)
+                        == SplitSendSequencer.Action.RETRY_SAME
+                        && seq.offerNext() == 1);
+        check("split middle recovers then part 3",
+                seq.onOutcome(1, SplitSendSequencer.Outcome.ACCEPTED)
+                        == SplitSendSequencer.Action.OFFER
+                        && seq.offerNext() == 2);
+        check("split done after last part",
+                seq.onOutcome(2, SplitSendSequencer.Outcome.ACCEPTED)
+                        == SplitSendSequencer.Action.DONE
+                        && seq.offerNext() == -1);
+
+        // Definitive failure stops the chain; only the failed
+        // part may be manually resent, waiting parts cannot.
+        SplitSendSequencer stopped = new SplitSendSequencer(3);
+        stopped.offerNext();
+        stopped.onOutcome(0, SplitSendSequencer.Outcome.ACCEPTED);
+        stopped.offerNext();
+        check("split definitive stops chain",
+                stopped.onOutcome(1,
+                        SplitSendSequencer.Outcome.DEFINITIVE)
+                        == SplitSendSequencer.Action.STOP
+                        && stopped.offerNext() == -1);
+        check("split waiting part cannot overtake",
+                !stopped.beginManualRetry(2)
+                        && stopped.beginManualRetry(1));
+        check("split resend acceptance resumes chain",
+                stopped.onOutcome(1,
+                        SplitSendSequencer.Outcome.ACCEPTED)
+                        == SplitSendSequencer.Action.OFFER
+                        && stopped.offerNext() == 2);
+
+        // Waiting split part: no Resend live, Resend after
+        // restart (chain gone) via the persisted reason.
+        ResendState waiting = new ResendState();
+        waiting.markWaiting();
+        check("waiting part has no resend button",
+                !waiting.canResend(true, true)
+                        && !waiting.beginResend(true, true));
+        ResendState waitingRestored = new ResendState();
+        waitingRestored.restore(
+                "not sent — waiting for part 2/3", false);
+        check("waiting part restores as resendable",
+                waitingRestored.canResend(true, true));
+
+        // ---- FerriteClient busy parking (field 2026-12-28):
+        // part 2 offered while the radio still transmits
+        // part 1 gets BUSY for far longer than the old
+        // 1.5 s + 3 s budget; it must retry automatically,
+        // keep part 3 behind it, and never fail to Resend.
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            java.util.List<String> results =
+                    new java.util.ArrayList<>();
+            FerriteClient.CommandCallback cb = (status, out) ->
+                    results.add(status + ":" + out);
+            h.client.jl1Cq("split part one", cb);
+            h.answerQueued(h.lastJl1Send());
+            h.advance(SendRouter.SEND_PACE_MS);
+            h.client.jl1Cq("split part two", cb);
+            h.client.jl1Cq("split part three", cb);
+            // Radio busy through four answers (~12 s of TX /
+            // ACK cycle): no failure callback, part 3 held.
+            for (int i = 0; i < 4; i++) {
+                FerriteLink.Frame sent = h.lastJl1Send();
+                h.client.feed(FerriteLink.buildFrame(
+                        FerriteLink.JL1 | FerriteLink.ANSWER,
+                        sent.seq,
+                        new byte[]{(byte) FerriteLink.STATUS_BUSY}));
+                check("busy part not failed attempt " + i,
+                        results.size() == 1
+                                && h.client.queuedSendCount() == 2,
+                        results.toString());
+                h.advance(SendRouter.busyRetryDelayMs(i));
+            }
+            FerriteLink.Frame retry = h.lastJl1Send();
+            check("busy part retried automatically in order",
+                    new String(retry.payload,
+                            java.nio.charset.StandardCharsets.UTF_8)
+                            .contains("split part two"),
+                    "last send is not part two");
+            h.answerQueued(retry);
+            check("busy part accepted without resend",
+                    results.size() == 2
+                            && results.get(1).startsWith("0:"),
+                    results.toString());
+            h.advance(SendRouter.SEND_PACE_MS);
+            check("part three only after part two accepted",
+                    new String(h.lastJl1Send().payload,
+                            java.nio.charset.StandardCharsets.UTF_8)
+                            .contains("split part three"));
+        }
+
+        // Renew jumps ahead of a busy-parked send: the
+        // subscription must not lapse while a part waits.
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            h.advance(7000);
+            int[] st = {-99};
+            h.client.jl1Cq("busy renew test",
+                    (status, out) -> st[0] = status);
+            FerriteLink.Frame sent = h.lastJl1Send();
+            h.client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER, sent.seq,
+                    new byte[]{(byte) FerriteLink.STATUS_BUSY}));
+            int requestsBefore = h.requests.size();
+            h.advance(1000); // renew due at 8000, retry at 8500
+            check("renew goes before busy retry",
+                    h.requests.size() > requestsBefore
+                            && h.requests.get(requestsBefore).type
+                                    == FerriteLink.SUBSCRIBE,
+                    "requests=" + h.requests.size());
+            h.advance(500);
+            check("busy retry after renew",
+                    h.jl1SendFrames() == 2 && st[0] == -99);
+            h.answerQueued(h.lastJl1Send());
+            check("busy renew test queued", st[0] == 0);
+        }
+
+        // Busy budget is bounded: after all automatic retries
+        // the failure surfaces (Resend territory), not forever.
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Cq("busy forever",
+                    (status, out) -> { st[0] = status; tx[0] = out; });
+            for (int i = 0; i <= SendRouter.BUSY_MAX_RETRIES; i++) {
+                FerriteLink.Frame sent = h.lastJl1Send();
+                h.client.feed(FerriteLink.buildFrame(
+                        FerriteLink.JL1 | FerriteLink.ANSWER,
+                        sent.seq,
+                        new byte[]{(byte) FerriteLink.STATUS_BUSY}));
+                if (i < SendRouter.BUSY_MAX_RETRIES) {
+                    h.advance(SendRouter.busyRetryDelayMs(i));
+                }
+            }
+            check("busy budget bounded then refused",
+                    st[0] == FerriteLink.STATUS_BUSY
+                            && tx[0].contains("busy")
+                            && h.jl1SendFrames()
+                                    == 1 + SendRouter.BUSY_MAX_RETRIES,
+                    st[0] + " " + tx[0]
+                            + " frames=" + h.jl1SendFrames());
+        }
+
+        // ---- dedupe field matrix (screenshot 2026-12-28):
+        // own split part returns via repeater with grid +
+        // "[via CALL h1]" appended; it must merge into the
+        // original row, in every annotation combination.
+        long now = 20000000L;
+        String part1 = "nee eerst kijken wat hij doet als bericht te";
+        String part2 = "lang is en of hij idd 2x doet";
+        java.util.List<RpRepeat.Candidate> rows =
+                new ArrayList<RpRepeat.Candidate>();
+        rows.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                part1, part1, -1, now - 60000));       // original 1
+        rows.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                part2, part2, -1, now - 55000));       // original 2
+        // The long-log head row that already became a bubble
+        // before its continuation part completed the text.
+        rows.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                part1 + " JO22NC [via 19XX02 h1]",
+                null, -1, now - 5000));                // head row
+        RpRepeat.Parsed viaCopy = RpRepeat.parseVia(
+                part1 + " JO22NC [via 19XX02 h1]", "PD1XYZ-7");
+        check("field via copy parses",
+                viaCopy != null && viaCopy.via.equals("19XX02")
+                        && viaCopy.hop == 1);
+        check("field via copy merges original not head row",
+                RpRepeat.findIndex(rows, viaCopy, now, -1, 2) == 0);
+        // Variants: no grid, no via (plain echo probe),
+        // identity prefix, RP wrapper — all same original.
+        check("via copy without grid merges",
+                RpRepeat.findIndex(rows, RpRepeat.parseVia(
+                        part1 + " [via 19XX02 h1]", "PD1XYZ-7"),
+                        now, -1, 2) == 0);
+        check("echo with grid only merges",
+                RpRepeat.findIndex(rows,
+                        parsedRepeat("PD1XYZ-7", "*",
+                                part1 + " JO22NC"),
+                        now, -1, 2) == 0);
+        check("echo with identity prefix merges",
+                RpRepeat.findIndex(rows,
+                        parsedRepeat("PD1XYZ-7", "*",
+                                "PD1XYZ-7 " + part1 + " JO22NC"),
+                        now, -1, 2) == 0);
+        check("rp wrapper copy merges",
+                RpRepeat.findIndex(rows, RpRepeat.parse(
+                        "RP -- PD1XYZ-7: " + part1 + " JO22NC",
+                        "19XX02"), now, -1, 2) == 0);
+        check("split part two merges its own row",
+                RpRepeat.findIndex(rows, RpRepeat.parseVia(
+                        part2 + " JO22NC [via 19XX02 h1]",
+                        "PD1XYZ-7"), now, -1, 2) == 1);
+        // Non-own incoming relay copy, same annotation shape.
+        java.util.List<RpRepeat.Candidate> otherRows =
+                new ArrayList<RpRepeat.Candidate>();
+        otherRows.add(new RpRepeat.Candidate("19XX01-7", "*",
+                "avond test vanaf de heuvel",
+                null, -1, now - 60000));
+        check("incoming relay copy merges original",
+                RpRepeat.findIndex(otherRows, RpRepeat.parseVia(
+                        "avond test vanaf de heuvel JO22NC"
+                                + " [via 19XX02 h1]", "19XX01-7"),
+                        now, -1) == 0);
+        // Same text genuinely sent again later: newest row
+        // wins, so the repeat merges there, not into history.
+        rows.add(new RpRepeat.Candidate("PD1XYZ-7", "*",
+                part1, part1, -1, now - 10000));
+        check("resent same text repeat merges newest row",
+                RpRepeat.findIndex(rows, viaCopy, now, -1, 2) == 3);
+        // Display: grid + via annotation never raw in the row.
+        check("display strips grid and via annotation",
+                MessageDisplay.cleanText(
+                        part1 + " JO22NC [via 19XX02 h1]",
+                        "PD1XYZ-7", false).equals(part1),
+                MessageDisplay.cleanText(
+                        part1 + " JO22NC [via 19XX02 h1]",
+                        "PD1XYZ-7", false));
+        check("normalize field variants equal",
+                RpRepeat.normalize(part1 + " JO22NC [via 19XX02 h1]",
+                        "PD1XYZ-7")
+                        .equals(RpRepeat.normalize(part1,
+                                "PD1XYZ-7")));
+    }
+
+
+    private static void v0239Tests() {
+        // ---- policy: minutes-long automatic budgets
+        check("busy budget is minutes not seconds",
+                SendRouter.busyBudgetMs() > 5 * 60 * 1000
+                        && SendRouter.busyRetryDelayMs(35)
+                                == 10000,
+                "budget=" + SendRouter.busyBudgetMs());
+        check("chat bad-frame budget longer than other",
+                SendRouter.badFrameMaxRetries(FerriteLink.JL1,
+                        FerriteLink.JL1_SEND)
+                        == SendRouter.CHAT_BAD_FRAME_MAX_RETRIES
+                        && SendRouter.badFrameMaxRetries(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_ENC)
+                        == SendRouter.BAD_FRAME_MAX_RETRIES
+                        && SendRouter.badFrameRetryDelayMs(10)
+                                == 10000);
+        // ---- transient refusal classification
+        check("transient refusal busy flavours",
+                SendRouter.isTransientRefusal(
+                        FerriteLink.STATUS_BUSY, "")
+                        && SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED,
+                                "tx queue full")
+                        && SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED,
+                                "radio busy transmitting")
+                        && SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_CANCELLED,
+                                "channel busy, try again")
+                        && SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED,
+                                "monkey talkie busy"));
+        check("definitive refusal never transient",
+                !SendRouter.isTransientRefusal(
+                        FerriteLink.STATUS_REFUSED,
+                        "message too long, try again shorter")
+                        && !SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED,
+                                "decoder off")
+                        && !SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED,
+                                "no encryption key set")
+                        && !SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_NOT_AUTHORISED,
+                                "busy")
+                        && !SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_REFUSED, "")
+                        && !SendRouter.isTransientRefusal(
+                                FerriteLink.STATUS_BAD_ARG,
+                                "busy"));
+        check("transient retry only chat sends in budget",
+                SendRouter.shouldRetryTransient(FerriteLink.JL1,
+                        FerriteLink.JL1_CQ,
+                        FerriteLink.STATUS_REFUSED,
+                        "queue full", 0)
+                        && !SendRouter.shouldRetryTransient(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_ENC,
+                                FerriteLink.STATUS_REFUSED,
+                                "queue full", 0)
+                        && !SendRouter.shouldRetryTransient(
+                                FerriteLink.JL1,
+                                FerriteLink.JL1_SEND,
+                                FerriteLink.STATUS_REFUSED,
+                                "queue full",
+                                SendRouter.BUSY_MAX_RETRIES));
+        // ---- split pacing on estimated airtime
+        check("split pace bounded and grows with part size",
+                SendRouter.splitPartPaceMs(0) == 3000
+                        && SendRouter.splitPartPaceMs(55) == 6900
+                        && SendRouter.splitPartPaceMs(64)
+                                > SendRouter.splitPartPaceMs(20)
+                        && SendRouter.splitPartPaceMs(10000)
+                                == 12000);
+        // Waiting part: no Resend while it waits for radio.
+        ResendState waiting = new ResendState();
+        waiting.markWaiting();
+        check("waiting for radio part has no resend",
+                !waiting.canResend(true, true));
+
+        // ---- non-BUSY transient refusal parks + retries
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            int[] st = {-99};
+            h.client.jl1Cq("split part two",
+                    (status, out) -> st[0] = status);
+            FerriteLink.Frame sent = h.lastJl1Send();
+            byte[] reason = "tx queue full".getBytes(UTF8);
+            byte[] payload = new byte[1 + reason.length];
+            payload[0] = (byte) FerriteLink.STATUS_REFUSED;
+            System.arraycopy(reason, 0, payload, 1,
+                    reason.length);
+            h.client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER,
+                    sent.seq, payload));
+            check("transient refusal not failed to resend",
+                    st[0] == -99
+                            && h.client.queuedSendCount() == 1,
+                    "st=" + st[0]);
+            h.advance(SendRouter.busyRetryDelayMs(0));
+            check("transient refusal retried automatically",
+                    h.jl1SendFrames() == 2 && st[0] == -99);
+            h.answerQueued(h.lastJl1Send());
+            check("transient refusal eventually queued",
+                    st[0] == 0);
+        }
+
+        // ---- definitive refusal still fails at once
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            int[] st = {-99};
+            String[] tx = {""};
+            h.client.jl1Cq("too long part",
+                    (status, out) -> {
+                        st[0] = status; tx[0] = out;
+                    });
+            FerriteLink.Frame sent = h.lastJl1Send();
+            byte[] reason = "message too long".getBytes(UTF8);
+            byte[] payload = new byte[1 + reason.length];
+            payload[0] = (byte) FerriteLink.STATUS_REFUSED;
+            System.arraycopy(reason, 0, payload, 1,
+                    reason.length);
+            h.client.feed(FerriteLink.buildFrame(
+                    FerriteLink.JL1 | FerriteLink.ANSWER,
+                    sent.seq, payload));
+            check("definitive refusal fails for resend",
+                    st[0] == FerriteLink.STATUS_REFUSED
+                            && tx[0].contains("too long")
+                            && h.jl1SendFrames() == 1,
+                    st[0] + " " + tx[0]);
+        }
+
+        // ---- busy far beyond the old ~42 s budget: part 2
+        // keeps retrying automatically, part 3 stays behind
+        // it, no failure callback (no Resend) meanwhile.
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            java.util.List<String> results =
+                    new java.util.ArrayList<>();
+            FerriteClient.CommandCallback cb = (status, out) ->
+                    results.add(status + ":" + out);
+            h.client.jl1Cq("long part one", cb);
+            h.answerQueued(h.lastJl1Send());
+            h.advance(SendRouter.SEND_PACE_MS);
+            h.client.jl1Cq("long part two", cb);
+            h.client.jl1Cq("long part three", cb);
+            long waited = 0;
+            for (int i = 0; i < 12; i++) {
+                FerriteLink.Frame sent = h.lastJl1Send();
+                h.client.feed(FerriteLink.buildFrame(
+                        FerriteLink.JL1 | FerriteLink.ANSWER,
+                        sent.seq,
+                        new byte[]{(byte)
+                                FerriteLink.STATUS_BUSY}));
+                waited += SendRouter.busyRetryDelayMs(i);
+                h.advance(SendRouter.busyRetryDelayMs(i));
+            }
+            check("busy beyond old budget still automatic",
+                    waited > 42000 && results.size() == 1
+                            && h.client.queuedSendCount() == 1
+                            && h.client.inFlightSendCount()
+                                    == 1,
+                    "waited=" + waited + " " + results);
+            h.answerQueued(h.lastJl1Send());
+            check("busy part two queued without resend",
+                    results.size() == 2
+                            && results.get(1).startsWith("0:"),
+                    results.toString());
+            h.advance(SendRouter.SEND_PACE_MS);
+            check("part three after part two, order kept",
+                    new String(h.lastJl1Send().payload, UTF8)
+                            .contains("long part three"));
+        }
+
+        // ---- queue-full deferred send promotes in order
+        {
+            BtHarness h = new BtHarness();
+            h.connect();
+            java.util.List<String> results =
+                    new java.util.ArrayList<>();
+            FerriteClient.CommandCallback cb = (status, out) ->
+                    results.add(status + ":" + out);
+            h.client.jl1Cq("in flight", cb);
+            for (int i = 0; i < SendRouter.MAX_QUEUED_SENDS;
+                    i++) {
+                h.client.jl1Cq("queued " + i, cb);
+            }
+            int[] st = {-99};
+            h.client.jl1Cq("deferred part",
+                    (status, out) -> st[0] = status);
+            check("queue full defers instead of refusing",
+                    st[0] == -99
+                            && h.client.queuedSendCount()
+                                    == SendRouter.MAX_QUEUED_SENDS
+                                            + 1);
+            // Drain everything; deferred part goes last.
+            for (int i = 0;
+                    i < SendRouter.MAX_QUEUED_SENDS + 2; i++) {
+                h.answerQueued(h.lastJl1Send());
+                h.advance(SendRouter.SEND_PACE_MS);
+            }
+            check("deferred part promoted and sent last",
+                    st[0] == 0
+                            && new String(
+                                    h.lastJl1Send().payload, UTF8)
+                                    .contains("deferred part"),
+                    "st=" + st[0]);
+        }
+    }
+
+    private static RpRepeat.Parsed parsedRepeat(String origin,
+                                                String dst,
+                                                String text) {
+        RpRepeat.Parsed p = new RpRepeat.Parsed();
+        p.origin = origin;
+        p.dst = dst;
+        p.text = text;
+        return p;
+    }
+
 
     public static void main(String[] args) {
         protocolTests();
@@ -7950,6 +9555,13 @@ public class Jl1Test {
         bbsTxHonestyTests();
         ssidTests();
         originatorTests();
+        composeLengthTests();
+        avatarTests();
+        composeSplitTests();
+        jl1FragmentTests();
+        v0237Tests();
+        v0238Tests();
+        v0239Tests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

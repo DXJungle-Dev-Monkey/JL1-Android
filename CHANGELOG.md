@@ -3,50 +3,180 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
-## v0.2.35 — 2026-12-26
+## v0.2.39 (2026-12-28)
 
-Bluetooth link-fragmentation release — **update both** JL1 Chat
-and the Monkey Talkie to the matching JL1 Chat Edition firmware
-(HELLO caps bit 32); with older firmware the app keeps sending
-whole frames exactly as before. Everything from the
-v0.2.32–v0.2.35 testbuilds ships in this release (they were
-never published as releases). (versionCode 39.)
+Released to the test group; ships the v0.2.36–v0.2.38
+test rounds below (new DX Jungle look, monkey avatars,
+Stations colours, station Ping, analogue VU bars +
+waterfall overlay, Resend + auto-reconnect, dedupe
+fixes) plus:
 
-- **JL1 link fragmentation** — any JL1 request over 40 B on the
-  wire (directed/CQ/quick/ENC-set/BBS frame, through the common
-  send path) is split into ack-gated sub-op 6 link fragments
-  (28 B slices, 38 B wire frames), because the Bluetooth module
-  path probabilistically corrupts multi-chunk frames over 40 B.
+- Split parts in Monkey Talkie mode now keep flowing
+  automatically while the radio is merely busy (field
+  report after v0.2.38: order was right, part 2 was
+  ready, but still landed on a manual Resend). Busy
+  parking budget grows from ~42 s to ~5.5 minutes with a
+  10 s backoff cap; busy-flavoured refusals other than
+  the literal STATUS_BUSY (queue full / transmitting /
+  try again) park and retry the same way instead of
+  failing definitively; bad-frame retries for chat sends
+  grow from 4 (~8 s) to 24 with escalating delays, since
+  frames garble while the radio transmits and pushes
+  relay/ACK events over the same Bluetooth module; a
+  full app send queue parks further sends in order
+  instead of refusing them; the chat-send answer timeout
+  grows 8 s → 30 s so a busy radio can answer honestly;
+  and the next split part is paced on the previous
+  part's estimated airtime ("waiting for radio — sends
+  automatically", no Resend while it waits). Resend now
+  only appears on a genuinely dropped connection, a
+  definitive refusal (too long / ASCII gate / ENC-key /
+  PIN / decoder off), or after the full automatic
+  budget. Nothing that the radio may already have queued
+  is ever re-offered, so no duplicates.
+
+## v0.2.38 — testbuild, shipped in v0.2.39 (2026-12-28)
+
+- Split long messages in Monkey Talkie mode now send strictly
+  sequentially and automatically: part N+1 is only offered
+  after the radio accepted part N, and a BUSY answer (radio
+  still transmitting / in its ACK cycle) parks the part in
+  the send queue with automatic retries for ~42 s instead of
+  exhausting a 1.5 s + 3 s budget and landing on a manual
+  Resend (field bug: "it wants to send the last part first,
+  that one gets a Resend, then part 1 goes"). Parked parts
+  keep their order and never starve the subscribe renew.
+  Resend only appears on a definitive failure; parts behind
+  it wait and continue automatically after that Resend.
+- Own (and other) relay copies that arrive as a long log
+  message (head + continuation part, "[via CALL h1]" in the
+  part) now merge into the original row with ↻ via detail
+  instead of becoming a duplicate row with raw grid/via text
+  (field screenshot 2026-12-28). The via annotation is also
+  stripped from display text generally.
+- Status strip is one line with ellipsis; it no longer wraps
+  to two lines and clips.
+
+## v0.2.37 — testbuild, shipped in v0.2.39 (2026-12-28)
+
+- Stations (and Quick Send) in the same cream colour setting
+  as the chat: light surface, dark text, yellow accents,
+  monkey avatar per station.
+- Station popup gains **Ping**: a directed PING to the full
+  station identity with PONG feedback (round-trip time) and
+  a timeout message, one ping at a time per station. Audio
+  mode only — the Monkey Talkie Bluetooth link has no ping
+  operation, so in BT mode the popup says so and disables it
+  instead of inventing protocol.
+- Analogue audio: RX and TX VU bars in the status strip
+  (real levels, green normal, yellow towards too loud, red
+  + TOO LOUD at clipping, peak hold). Tapping the strip
+  opens the full scope+waterfall overlay; tapping beside it
+  (or Back) closes it, chat untouched underneath. The old
+  permanent scope panel is gone, so the chat gets the space.
+- Not-sent messages (Monkey Talkie not connected, link
+  dropped, refusal) are marked on the row with a **Resend**
+  action on the message itself; resend reuses the same row
+  (split parts resend individually, no duplicates, text kept
+  across restarts). Auto-reconnect now also keeps retrying
+  the remembered radio when it was ready before but this
+  session never got ready (radio off at app start), with
+  backoff+jitter and a tappable status strip; reconnecting
+  never retransmits by itself.
+- Dedupe audit fixes: repeat matching is exact-id first with
+  destination discrimination and one 30-minute window for
+  legacy RP/via/trailer; a direct copy arriving after its
+  repeat copy merges instead of duplicating; repeated repeat
+  frames no longer inflate ↻; dedupe caches prune oldest
+  instead of clearing; overheard-directed unread counts and
+  clears via Channel; a chat starting with "ACK " is no
+  longer swallowed as an ACK (real ACKs via a repeater still
+  parse); own station is not plotted as heard and own
+  repeats do not beep.
+- App-only: no protocol or radio changes, works with Monkey
+  Talkie firmware v1.0.18 as-is. (versionCode 41.)
+
+## v0.2.36 — testbuild, shipped in v0.2.39 (2026-12-28)
+
+- New look after the operator's mockup: jungle banner header
+  (DX Jungle logo + ape), dark status strip with real state
+  only (link/RX dot, status line, radio-reported frequency
+  or modem speed — no invented signal bars), light cream
+  chat surface, yellow accents, dark bottom bar
+  (Chat/Stations/BBS/Settings). Quick Send moved to the
+  composer's **+**; its template page (edit/favourite/reset)
+  opens from the chooser's Edit button.
+- Group-chat message rows: monkey avatar, sender identity in
+  colour + time, text underneath — in Channel every message
+  now shows who sent it. Own messages keep the ACK check /
+  retry state / RP-↻ on the row; tap for details as before.
+- Monkey avatars: 40 bundled DX Jungle monkey heads, fully
+  offline. A new sender gets a random monkey (unused ones
+  first, then least-used), fixed for that full identity
+  including SSID and kept across restarts (local mapping
+  only — nothing about avatars goes over the radio, and
+  another phone may show a different monkey).
+- Composer over the byte limit turns clearly red and Send
+  splits the text into sequential messages that each fit
+  (own prefix counted per part, character-boundary safe,
+  in order through the existing send queues, own ACK state
+  per part). Text that cannot be split safely is refused
+  with the typed text kept.
+- App-only: no protocol or radio changes, works with Monkey
+  Talkie firmware v1.0.18 as-is. (versionCode 40.)
+
+## v0.2.35 — testbuild only (2026-12-26)
+
+- JL1 link fragmentation (HELLO caps bit 32): the Bluetooth
+  module path probabilistically corrupts multi-chunk frames
+  over 40 B on the wire (2-chunk ≤40 B essentially always
+  succeeds; a 49 B 3-chunk frame failed 5/5 at pace
+  70/120 ms), so with caps bit 32 the app splits any JL1
+  request over 40 B wire — directed/CQ/quick/ENC-set/BBS
+  frame, through the common send path — into ack-gated
+  sub-op 6 link fragments (28 B slices, 38 B wire frames).
   Each fragment retries alone on bad-frame/ack timeout
-  (bounded, slow profile, 20 B chunks and pace unchanged); the
-  final fragment returns the real JL1 answer, and a duplicate
-  final returns the radio's cached answer. Fragment-ack error
-  aborts with a clear message; a busy answer restarts under a
-  fresh frag_id. Console:
+  (bounded, slow profile, 20 B chunks and pace unchanged);
+  the final fragment returns the real JL1 answer, and a
+  duplicate final returns the radio's cached answer.
+  Fragment-ack error aborts with a clear message; a busy
+  answer restarts under a fresh frag_id. Old firmware
+  without the bit gets whole frames, unchanged. Console:
   `debug: JL1 fragmented into N link frames (<=40 B each)`.
-- **Bluetooth pace & retry** — multi-chunk pace 250 → 70 ms,
-  slow retry 350 → 120 ms, callback gap 150 → 30 ms (slow
-  50 ms), so a 3-chunk frame spans ~140 ms instead of 500 ms;
-  and the retry-interleaving fix: the retry delay always covers
-  the frame-write window plus grace, extra bad-frames during
-  one frame count once, and a lone resync delimiter goes out
-  between attempts. 20-byte chunks, frame-atomic retry +
-  resync, one write outstanding, ack-gated — unchanged.
-- **Composer length counter** — live byte counter above the
-  composer mirroring the radio compose path (identity/grid/
-  loc-mode from STATUS in Monkey Talkie mode, app compose in
-  Audio mode): `composed/limit`, red over the limit, amber
-  "location dropped (no room)", and a clear refusal before
-  sending instead of a radio refusal. UTF-8 bytes: an emoji
-  counts 4, an accented letter 2. Plain cap 64, ENC payload
-  cap 120.
-- **GPS on beacons only** — in Grid+GPS mode GPS coordinates
-  ride on beacons only; normal chat/directed/CQ count and
-  carry identity+words+grid, saving bytes in the 64-byte
-  fragment.
-- **Fictional example callsigns** — examples in app and docs
-  use clearly fictional calls (`PD1XYZ`, `19XX01`,
-  `login@19XX01-1`).
+  Needs matching Monkey Talkie firmware with caps bit 32.
+  (versionCode 39.)
+
+## v0.2.33 — testbuild only (2026-12-26)
+
+- Bluetooth chunk pace tightened (field log 2026-12-26
+  16:22, v0.2.32 + firmware v1.0.17): every 2-chunk frame
+  (22–40 B) queued, every 3-chunk frame (44/45/47 B)
+  bad-framed on all 5 attempts, and the 350 ms slow retry
+  was worse. The firmware parser has no partial-frame
+  timeout, so the expiry sits in the BT module / phone
+  stack path after ~250–500 ms of frame time. Multi-chunk
+  pace 250 → 70 ms, slow retry 350 → 120 ms, callback gap
+  150 → 30 ms (slow 50 ms): a 3-chunk frame now spans
+  ~140 ms instead of 500 ms. 20-byte chunks, frame-atomic
+  retry + resync, one write outstanding, ack-gated — all
+  unchanged. (versionCode 37.)
+
+## v0.2.32 — testbuild only (2026-12-26)
+
+- Bluetooth retry interleaving fix (field log 2026-12-26): a
+  bad-frame answer arriving mid-frame (radio answered after
+  chunk 40/76) started the retry while the original frame was
+  still sending; duplicate retry frames piled into the write
+  queue and every attempt garbled in cascade, SUBSCRIBE renew
+  included. The retry delay now always covers the frame-write
+  window plus grace, extra bad-frames during one frame count
+  once, and a lone resync delimiter goes out between attempts
+  (after the previous frame is fully out, never before HELLO).
+- All frames now use module-native 20-byte chunks
+  (min(20, MTU-3)), including frames over 64 B and slow
+  retries — shrinking to 10/8-byte chunks lengthened the
+  half-in window. Slow retry only stretches pace (350 ms).
+  (versionCode 36.)
 
 ## v0.2.31 — 2026-12-26
 

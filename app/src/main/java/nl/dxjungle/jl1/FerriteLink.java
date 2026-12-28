@@ -104,6 +104,18 @@ public final class FerriteLink {
      * radio, and never sends sub-op 5.
      */
     public static final int CAP_JL1_BBS = 16;
+    /**
+     * HELLO caps bit: JL1 link fragmentation (sub-op 6,
+     * v0.2.35). The Bluetooth module path probabilistically
+     * corrupts multi-chunk frames over 40 B on the wire
+     * (field 2026-12-26: 2-chunk frames up to 40 B succeed,
+     * a 49 B 3-chunk frame failed 5/5), so with this bit the
+     * app splits any JL1 request whose wire frame would
+     * exceed 40 B into ack-gated link fragments of at most
+     * 40 B each. Absent on older firmware: requests go out
+     * whole, exactly as before.
+     */
+    public static final int CAP_JL1_FRAGMENT = 32;
 
     // SUBSCRIBE mask bits.
     public static final int SUB_HEARD = 1;
@@ -481,6 +493,139 @@ public final class FerriteLink {
      * itself ACKs directed 0xC with 0xD.
      */
     public static final int JL1_BBS = 5;
+    /**
+     * One link fragment of a JL1 request (v0.2.35,
+     * CAP_JL1_FRAGMENT): [6][frag_id u8][index u8]
+     * [count u8][slice...]. The slices of one frag_id
+     * concatenate to the original JL1 request payload
+     * ([sub_op][body...]); the radio executes it only when
+     * the final fragment arrives. Each non-final fragment
+     * is answered in the normal JL1 answer format —
+     * [link status 0][6][frag_id][index][frag status]
+     * with frag status 0 = stored, 2 = error (firmware
+     * link.rs jl1_fragment: the status byte is payload[0]
+     * of every 0xE5 answer, the [6]... body follows it);
+     * the final fragment returns
+     * the real JL1 answer in the normal format, and a
+     * duplicate final fragment returns that cached answer
+     * (so retrying the final fragment cannot re-execute).
+     * Firmware bounds: count 2..16, slice at most 64 B,
+     * reassembled total at most 240 B.
+     */
+    public static final int JL1_FRAGMENT = 6;
+
+    /** Fragment-ack status: slice stored, send the next. */
+    public static final int FRAG_ACK_STORED = 0;
+    /** Fragment-ack status: radio rejected the fragment. */
+    public static final int FRAG_ACK_ERROR = 2;
+
+    /**
+     * Largest wire frame the Bluetooth path carries
+     * reliably (2 GATT chunks of 20 B). JL1 requests whose
+     * wire frame would exceed this are link-fragmented
+     * when the radio advertises CAP_JL1_FRAGMENT.
+     */
+    public static final int MAX_FRAGMENT_WIRE = 40;
+    /**
+     * Slice size per link fragment. A fragment payload is
+     * the 4-byte header plus the slice, and the wire frame
+     * adds type/seq/CRC/COBS/delimiter
+     * ({@link #frameWireLength}: payload + 6), so a 28 B
+     * slice makes a 38 B wire frame — inside the 40 B cap
+     * with 2 B of margin. Verified by construction in the
+     * tests (every fragment frame built and measured).
+     */
+    public static final int FRAGMENT_SLICE = 28;
+    /** Firmware bound on fragments per request. */
+    public static final int MAX_FRAGMENTS = 16;
+
+    /**
+     * True when a JL1 request payload must be link-
+     * fragmented: radio supports it (caps bit 32) and the
+     * whole request would exceed the reliable wire size.
+     * Old firmware (no bit) never fragments.
+     */
+    public static boolean needsFragmentation(int caps,
+                                             int payloadLen) {
+        return (caps & CAP_JL1_FRAGMENT) != 0
+                && frameWireLength(payloadLen)
+                        > MAX_FRAGMENT_WIRE;
+    }
+
+    /** Fragment count for a payload of this length. */
+    public static int fragmentCount(int payloadLen) {
+        return (payloadLen + FRAGMENT_SLICE - 1)
+                / FRAGMENT_SLICE;
+    }
+
+    /**
+     * Split one JL1 request payload into link-fragment
+     * payloads ([6][frag_id][index][count][slice...]),
+     * in send order. Every fragment's wire frame is at
+     * most {@link #MAX_FRAGMENT_WIRE} bytes by
+     * construction (full slices make 38 B frames).
+     */
+    public static List<byte[]> fragmentPayloads(byte[] payload,
+                                                int fragId) {
+        int count = fragmentCount(payload.length);
+        if (count < 2 || count > MAX_FRAGMENTS
+                || payload.length > MAX_PAYLOAD) {
+            throw new IllegalArgumentException(
+                    "cannot fragment " + payload.length
+                            + " B JL1 payload into " + count
+                            + " link fragments");
+        }
+        List<byte[]> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            int off = i * FRAGMENT_SLICE;
+            int len = Math.min(FRAGMENT_SLICE,
+                    payload.length - off);
+            byte[] p = new byte[4 + len];
+            p[0] = (byte) JL1_FRAGMENT;
+            p[1] = (byte) fragId;
+            p[2] = (byte) i;
+            p[3] = (byte) count;
+            System.arraycopy(payload, off, p, 4, len);
+            out.add(p);
+        }
+        return out;
+    }
+
+    /**
+     * Per-fragment ack answer payload:
+     * [link status 0][6][frag_id][index][frag status].
+     */
+    public static final class FragmentAck {
+        public int fragId;
+        public int index;
+        /** FRAG_ACK_STORED (0) or FRAG_ACK_ERROR (2). */
+        public int status;
+    }
+
+    /**
+     * Parse a fragment ack from a JL1 answer payload, or
+     * null when it is a real JL1 answer instead. A
+     * fragment ack is exactly [0][6][frag_id][index]
+     * [frag status] (5 bytes): the link status byte
+     * comes first, as in every 0xE5 answer, then the
+     * sub-op echo 6. No real answer collides: a queued
+     * answer is [0][msg_id u16 LE] (3 bytes), the ENC
+     * answer is 5 bytes but payload[1] is enc_on (0/1),
+     * the STATUS answer is at least 9 bytes with state
+     * 0-2 at payload[1], and a refusal is [4][reason...].
+     */
+    public static FragmentAck parseFragmentAck(byte[] payload) {
+        if (payload == null || payload.length != 5
+                || (payload[0] & 0xFF) != STATUS_OK
+                || (payload[1] & 0xFF) != JL1_FRAGMENT) {
+            return null;
+        }
+        FragmentAck ack = new FragmentAck();
+        ack.fragId = payload[2] & 0xFF;
+        ack.index = payload[3] & 0xFF;
+        ack.status = payload[4] & 0xFF;
+        return ack;
+    }
 
     /** JL1 status request payload: sub-op only, no more bytes. */
     public static byte[] jl1StatusPayload() {
@@ -966,6 +1111,10 @@ public final class FerriteLink {
         public boolean hasJl1Bbs() {
             return (caps & CAP_JL1_BBS) != 0;
         }
+        /** JL1 link fragmentation (sub-op 6) supported. */
+        public boolean hasJl1Fragment() {
+            return (caps & CAP_JL1_FRAGMENT) != 0;
+        }
     }
 
     /**
@@ -1175,29 +1324,38 @@ public final class FerriteLink {
                 && text.charAt(12) == ' ') {
             text = text.substring(13);
         }
-        // ACK first: "ACK SRC > DST msg N" also matches the directed
-        // shape below, and its SRC/DST are worth keeping.
+        // ACK first, but only the real ACK shape
+        // "ACK SRC > DST msg N" (optionally relay-annotated
+        // "[via X h1]"): a broadcast chat that merely starts
+        // with "ACK " is a message, not an ACK (v0.2.37
+        // audit — it used to be swallowed whole).
         if (text.startsWith("ACK ")) {
-            j.ack = true;
-            j.text = text;
-            String[] route = splitRoute(text.substring(4));
-            if (route != null) {
+            String core = text;
+            int viaAt = core.lastIndexOf(" [via ");
+            if (viaAt > 0 && core.endsWith("]")) {
+                core = core.substring(0, viaAt);
+            }
+            String[] route = splitRoute(core.substring(4));
+            int msgAt = core.lastIndexOf(" msg ");
+            int ackId = -1;
+            if (msgAt >= 0) {
+                try {
+                    ackId = Integer.parseInt(
+                            core.substring(msgAt + 5).trim());
+                } catch (NumberFormatException ignored) {
+                    ackId = -1;
+                }
+            }
+            if (route != null && ackId >= 0) {
+                j.ack = true;
+                j.text = text;
                 if (j.from.isEmpty()) j.from = route[0];
                 j.dst = canonicalIdentity(route[1]);
                 j.broadcast = false;
+                j.ackMsgId = ackId;
+                return j;
             }
-            // Trailing "msg N": the id the ACK confirms, used to
-            // put the green check on exactly that sent bubble.
-            int msgAt = text.lastIndexOf(" msg ");
-            if (msgAt >= 0) {
-                try {
-                    j.ackMsgId = Integer.parseInt(
-                            text.substring(msgAt + 5).trim());
-                } catch (NumberFormatException ignored) {
-                    j.ackMsgId = -1;
-                }
-            }
-            return j;
+            // Not the ACK shape: fall through as chat text.
         }
         // Directed: "SRC > DST: text". Do not require SRC to equal
         // the record name byte-for-byte (case, identity@grid suffix

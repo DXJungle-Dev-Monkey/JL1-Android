@@ -273,8 +273,14 @@ public final class RpRepeat {
                 stripVia(text == null ? "" : text), origin, false);
         String s = clean.trim().toLowerCase(Locale.ROOT)
                 .replaceAll("\\s+", " ");
-        // "CQ: ..." acoustic wrapper vs plain "CQ ..." inner.
+        // "CQ: ..." acoustic wrapper vs plain "CQ ..." inner,
+        // and the radio-composed CQ frame text ("CQ CALL words
+        // GRID") vs the own bubble's bare typed words: field
+        // 2026-12-26, relay copy "CQ words GRID [via CALL-1 h1]"
+        // landed as a separate own bubble instead of ↻ on the
+        // original. Strip the CQ marker on both sides alike.
         if (s.startsWith("cq: ")) s = "cq " + s.substring(4);
+        if (s.startsWith("cq ")) s = s.substring(3);
         int start = 0;
         int end = s.length();
         while (start < end
@@ -326,5 +332,105 @@ public final class RpRepeat {
         return bubbleRawText != null && !bubbleRawText.isEmpty()
                 && wanted.equals(normalize(bubbleRawText,
                         parsed.origin));
+    }
+
+    /** One existing bubble as a repeat-match candidate. */
+    public static final class Candidate {
+        public String from = "";
+        public String dst = "";
+        public String text = "";
+        public String rawText;
+        public int msgId = -1;
+        public long at;
+
+        public Candidate(String from, String dst, String text,
+                         String rawText, int msgId, long at) {
+            this.from = from == null ? "" : from;
+            this.dst = dst == null ? "" : dst;
+            this.text = text == null ? "" : text;
+            this.rawText = rawText;
+            this.msgId = msgId;
+            this.at = at;
+        }
+    }
+
+    /** Repeat window: same for legacy RP, via and trailer. */
+    public static final long REPEAT_WINDOW_MS = 30 * 60 * 1000L;
+
+    /**
+     * Destination compatibility for a repeat match
+     * (v0.2.37 audit): a repeat that names a directed
+     * destination must not merge into a broadcast bubble
+     * with the same text, or the other way round. Unknown
+     * destination on either side stays compatible (legacy
+     * RP often carries none).
+     */
+    public static boolean dstCompatible(String repeatDst,
+                                        String bubbleDst) {
+        String r = repeatDst == null ? "" : repeatDst.trim();
+        String b = bubbleDst == null ? "" : bubbleDst.trim();
+        if (r.isEmpty() || b.isEmpty()) return true;
+        boolean rBroadcast = "*".equals(r) || r.startsWith("@");
+        boolean bBroadcast = "*".equals(b) || b.startsWith("@");
+        if (rBroadcast || bBroadcast) {
+            return rBroadcast && bBroadcast;
+        }
+        return ChatRouting.sameOperator(r, b);
+    }
+
+    /**
+     * Index of the bubble a repeat belongs to, or -1
+     * (v0.2.37): exact msgId wins over any text match —
+     * two passes, so a newer same-text bubble cannot steal
+     * the repeat of an older exact-id bubble — and the id
+     * pass still requires origin, destination and text to
+     * agree, so an id collision cannot merge unrelated
+     * bubbles. Text pass: newest origin+text+dst match
+     * inside the window, so a genuinely re-sent identical
+     * text keeps its own bubble and its repeat merges
+     * there; a repeat older than the window is a new
+     * message, not a merge into history.
+     */
+    public static int findIndex(java.util.List<Candidate> bubbles,
+                                Parsed parsed, long now,
+                                int msgId) {
+        return findIndex(bubbles, parsed, now, msgId, -1);
+    }
+
+    /**
+     * As {@link #findIndex(List, Parsed, long, int)}, but
+     * never matching the bubble at {@code excludeIndex}:
+     * a long log message whose head already became a bubble
+     * and whose continuation part completes the relay text
+     * must merge into the original, not into itself
+     * (field 2026-12-28).
+     */
+    public static int findIndex(java.util.List<Candidate> bubbles,
+                                Parsed parsed, long now,
+                                int msgId, int excludeIndex) {
+        if (bubbles == null || parsed == null) return -1;
+        if (msgId > 0) {
+            for (int i = bubbles.size() - 1; i >= 0; i--) {
+                if (i == excludeIndex) continue;
+                Candidate c = bubbles.get(i);
+                if (c.msgId == msgId
+                        && dstCompatible(parsed.dst, c.dst)
+                        && matches(parsed, c.from, c.text,
+                                c.rawText)) {
+                    return i;
+                }
+            }
+        }
+        for (int i = bubbles.size() - 1; i >= 0; i--) {
+            if (i == excludeIndex) continue;
+            Candidate c = bubbles.get(i);
+            if (now - c.at <= REPEAT_WINDOW_MS
+                    && dstCompatible(parsed.dst, c.dst)
+                    && matches(parsed, c.from, c.text,
+                            c.rawText)) {
+                return i;
+            }
+        }
+        return -1;
     }
 }
