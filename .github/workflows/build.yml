@@ -73,7 +73,14 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/Jl1Ext.java \
             app/src/main/java/nl/dxjungle/jl1/RpRepeat.java \
             app/src/main/java/nl/dxjungle/jl1/BbsLink.java \
-          app/src/main/java/nl/dxjungle/jl1/BbsPublic.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsPublic.java \
+            app/src/main/java/nl/dxjungle/jl1/AvatarAssigner.java \
+            app/src/main/java/nl/dxjungle/jl1/ComposeLength.java \
+            app/src/main/java/nl/dxjungle/jl1/ComposeSplit.java \
+            app/src/main/java/nl/dxjungle/jl1/PingTracker.java \
+            app/src/main/java/nl/dxjungle/jl1/ResendState.java \
+            app/src/main/java/nl/dxjungle/jl1/SplitSendSequencer.java \
+            app/src/main/java/nl/dxjungle/jl1/VuMeter.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
