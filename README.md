@@ -39,10 +39,17 @@ The phone couples to any handheld radio acoustically: microphone and
 speaker next to the radio, no cables, no CAT, no Bluetooth pairing needed.
 Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
-> **Credits:** JL1 Chat and the JungleLink JL1 protocol are developed by
+> **Origin**
+>
+> **JungleLink (JL1)**
+> **Created and originally developed in 2026 by PD1TWO (Dev-Monkey), founder of DX Jungle, the Netherlands.**
+> **https://dxjungle.nl**
+>
+> JL1 Chat and the JungleLink JL1 protocol are developed by
 > **[DX Jungle](https://dxjungle.nl)** (Dev-Monkey). dxjungle.nl is the
 > home of the project — try JungleLink Studio there, follow development,
 > and join the operators testing JL1 on air. *Keep things Monkey Proof.* 🍌
+> See [AUTHORS.md](AUTHORS.md) and [HISTORY.md](HISTORY.md).
 
 ## Download & install
 
@@ -765,7 +772,13 @@ levels, speed, what decoded and what didn't) are gold.
 
 ## Credits & licence
 
+**JungleLink (JL1)**
+**Created and originally developed in 2026 by PD1TWO (Dev-Monkey), founder of DX Jungle, the Netherlands.**
+**https://dxjungle.nl**
+
 **JL1 Chat is developed by [DX Jungle](https://dxjungle.nl) — Dev-Monkey.**
+See [AUTHORS.md](AUTHORS.md) for authorship and [HISTORY.md](HISTORY.md)
+for the project history.
 The JungleLink JL1 protocol, JungleLink Studio, the Monkey Talkie JL1
 Edition firmware and this app all come from the DX Jungle project;
 [dxjungle.nl](https://dxjungle.nl) is its home.

@@ -8539,7 +8539,13 @@ public class MainActivity extends Activity {
         creditsMark.setTextSize(26);
         creditsMark.setTypeface(Typeface.DEFAULT_BOLD);
         page.addView(creditsMark);
-        page.addView(text("JL1 Chat is made by DX Jungle — DXJungle.nl 🦍🍌\n\n"
+        page.addView(text("Powered by JungleLink JL1 — DX Jungle\n"
+                + "https://dxjungle.nl\n\n"
+                + "JungleLink (JL1)\n"
+                + "Created and originally developed in 2026 by PD1TWO "
+                + "(Dev-Monkey), founder of DX Jungle, the Netherlands.\n"
+                + "https://dxjungle.nl\n\n"
+                + "JL1 Chat is made by DX Jungle — DXJungle.nl 🦍🍌\n\n"
                 + "JungleLink JL1 protocol and modem by DXJungle.nl: the same "
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
