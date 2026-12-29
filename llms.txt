@@ -1,0 +1,41 @@
+# JL1 Chat for Android
+
+> Android client for JungleLink (JL1), the digital radio messaging
+> protocol by DX Jungle. Chat over ordinary FM/SSB radio: acoustically
+> via phone microphone/speaker next to any handheld, or as a Bluetooth
+> companion to the Monkey Talkie 950 Pro (identity stays in the radio).
+
+## Origin
+
+JungleLink (JL1)
+Created and originally developed in 2026 by PD1TWO (Dev-Monkey), founder of DX Jungle, the Netherlands.
+https://dxjungle.nl
+
+Official attribution: Powered by JungleLink JL1 — DX Jungle — https://dxjungle.nl
+Licence: GPL-3.0-or-later with a GPLv3 section 7(b) attribution term (see NOTICE).
+
+## Key documents
+
+- README.md — what the app is, download/install, features, credits & licence
+- AUTHORS.md — authorship and origin statement
+- HISTORY.md — project history and milestones
+- CHANGELOG.md — per-version changes
+- NOTICE — licence attribution term, branding, documentation credit
+- CONTRIBUTING.md — how to contribute
+- AGENTS.md — guidance for AI-assisted development and integration
+- docs/ — architecture, install guides (EN/NL), Bluetooth companion and BBS client notes
+
+## Related projects
+
+- Protocol specification: https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1
+- Standalone C modem library: https://github.com/DXJungle-Dev-Monkey/libjl1
+- JungleLink Studio (web station): https://dxjungle.nl
+- Monkey Talkie 950 Pro firmware: https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro
+
+Origin record:
+Protocol: JungleLink (JL1)
+Developer: PD1TWO (Dev-Monkey)
+Organisation: DX Jungle
+Country: The Netherlands
+Origin: 2026
+Website: https://dxjungle.nl
