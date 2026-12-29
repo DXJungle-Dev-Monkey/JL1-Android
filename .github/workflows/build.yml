@@ -81,10 +81,12 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/ResendState.java \
             app/src/main/java/nl/dxjungle/jl1/SplitSendSequencer.java \
             app/src/main/java/nl/dxjungle/jl1/VuMeter.java \
+            app/src/main/java/nl/dxjungle/jl1/ReadSync.java \
             tests/Jl1Test.java
           java -cp /tmp/jl1test Jl1Test
 
       - name: Build APK (debug-signed CI artifact, not a release)
+        
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
         run: bash scripts/build-apk.sh
