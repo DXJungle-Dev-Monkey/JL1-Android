@@ -14,14 +14,14 @@ the Monkey Talkie 950 Pro.
 ## What you need
 
 - An Android phone with **Android 7.0 or newer**
-- About 1 MB of free space (the app is 738 KB)
+- About 2 MB of free space (the app is 1.7 MB)
 - For your first test: a second phone with JL1 Chat, JungleLink Studio on
   dxjungle.nl, or a handheld radio on 434.750 FM
 
 ## Step 1 — Download
 
 Download the latest version:
-**[JL1Chat-v0.2.24.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.24.apk)**
+**[JL1Chat-v0.2.40.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.40.apk)**
 
 All versions are on the
 [releases page](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -29,14 +29,14 @@ The download page to share with testers, in English and Dutch:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
 ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)).
 
-Check (optional, for peace of mind): the SHA-256 of v0.2.24 is
-`618b5825cd500d7cca6b45f864e5dd5080c16c24c7e93c90cd55f44520c85fec`.
+Check (optional, for peace of mind): the SHA-256 of v0.2.40 is
+`c7dab89f5cb3b8ff7d7f97fb5eb87b824eec5ae547c83ac8dabbf54607e9589d`.
 
 ## Step 2 — Open the file
 
 - Tap the download notification in your browser, **or**
 - open the **Files** app (or "My Files") → **Downloads** and tap
-  `JL1Chat-v0.2.24.apk`.
+  `JL1Chat-v0.2.40.apk`.
 
 No install prompt? See [Troubleshooting](#troubleshooting).
 
@@ -264,7 +264,7 @@ old version first; there is no need.
 **No install prompt appears when I tap the file**
 Open the file via **Files → Downloads** instead of via a chat app or
 e-mail; some apps do not open APKs properly. Also check that the file is
-really called `JL1Chat-v0.2.24.apk` and downloaded completely (738 KB) —
+really called `JL1Chat-v0.2.40.apk` and downloaded completely (1.7 MB) —
 download it again if it is smaller.
 
 **"App not installed"**
@@ -303,7 +303,7 @@ though — history comes back after a restart.
 - Source code and releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
 - The JL1 protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
 - Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
-- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.14): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
+- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.20): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
 
 JL1 Chat is developed by **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌
