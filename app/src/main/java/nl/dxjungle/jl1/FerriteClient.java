@@ -158,6 +158,32 @@ public class FerriteClient {
          * (CAP_JL1_BBS firmware). Never a chat bubble.
          */
         default void onBbsFrame(byte[] frame) { }
+        /**
+         * A JL1 log record that was NOT delivered as a new
+         * message (already shown, seed history, poll overlap):
+         * its LOG_UNREAD flag is the reverse read-sync source
+         * — read on the radio means the app badge clears.
+         * Never a new bubble, never sound.
+         */
+        default void onLogRecordSeen(FerriteLink.LogRecord record) { }
+        /**
+         * The log cursor (highest processed seq) after seed /
+         * catch-up, for exact persistence — including a
+         * decrease after a radio log reset.
+         */
+        default void onLogCursor(long cursor) { }
+        /**
+         * The radio log went backwards (cleared/reset, or
+         * another radio): seqs may be reused from here, so
+         * stale pending read-sync seqs must be dropped.
+         * {@code topSeq} is the new next-seq.
+         */
+        default void onLogReset(long topSeq) { }
+    }
+
+    /** READ_SYNC completion: answer null unless status ok. */
+    public interface ReadSyncCallback {
+        void onDone(int status, FerriteLink.ReadSyncAnswer answer);
     }
 
     public interface CommandCallback {
@@ -267,6 +293,10 @@ public class FerriteClient {
     private static final int PRIO_SEND = 2; // JL1 send/CQ/quick
     private static final int PRIO_NORMAL = 3; // CMD, JL1 status
     private static final int PRIO_POLL = 4; // LOG_READ poll
+    // Read-sync yields to everything, sends and renew
+    // included: it is bookkeeping, never worth delaying a
+    // message or lapsing the subscription for.
+    private static final int PRIO_READ_SYNC = 5;
 
     private final Object lock = new Object();
     private final Transport transport;
@@ -332,6 +362,14 @@ public class FerriteClient {
     private int keySetProgress = -1; // last reported %, -1 none
     private int nextKeySetId;
     private int activeKeySetId; // enc config sent/polling, 0 none
+    // Catch-up paging (v0.2.40): when more was missed
+    // while disconnected than the seed window holds, older
+    // LOG_READ pages are collected here (newest first) and
+    // delivered oldest-first once paging ends, bounded by
+    // ReadSync.MAX_CATCHUP. Null = not paging.
+    private List<FerriteLink.LogRecord> catchUpBuffer;
+    private long catchUpCursor; // cursor at connect
+    private long catchUpTopSeq; // radio top at seed time
 
     private static final class Request {
         int type;
@@ -378,6 +416,15 @@ public class FerriteClient {
         int fragId;
         int fragIndex; // fragment currently on the wire
         int fragTimeoutRetries; // ack-timeout retries, this fragment
+        // READ_SYNC (sub-op 7): dedicated completion, fired
+        // exactly once from finish()/failAllLocked().
+        ReadSyncCallback readSyncCallback;
+        FerriteLink.ReadSyncAnswer readSyncAnswer;
+        boolean readSyncCallbackDone;
+        // Catch-up LOG_READ page (older than the seed
+        // window): its answer continues the paging instead
+        // of the plain poll delivery.
+        boolean logPage;
 
         boolean fragmented() { return fragments != null; }
         boolean finalFragment() {
@@ -523,6 +570,7 @@ public class FerriteClient {
             logTopSeq = -1;
             seedTopSeq = -1;
             seenLogSeq.clear();
+            catchUpBuffer = null;
             parser.reset();
             jl1StatusShown = false;
             lastJl1Status = null;
@@ -546,6 +594,7 @@ public class FerriteClient {
             authNeeded = false;
             keyCheckInFlight = false;
             keySetQuietUntilMs = 0;
+            catchUpBuffer = null;
             generation++;
             parser.reset();
             // Outstanding AND queued: every bubble gets its
@@ -637,6 +686,9 @@ public class FerriteClient {
                 }
             }
             r.callbacks.clear();
+            // Read-sync caught in the drop: pending seqs stay
+            // pending caller-side and go out after reconnect.
+            fireReadSyncCallbackLocked(r, -1);
         }
         activeKeySetId = 0; // no enc config survives the drop
         if (!doomed.isEmpty()) notifySendQueueLocked();
@@ -852,6 +904,63 @@ public class FerriteClient {
         }
     }
 
+    /** True when the radio supports read-sync (caps bit 64). */
+    public boolean hasReadSync() {
+        synchronized (lock) {
+            return hello != null && hello.hasJl1ReadSync();
+        }
+    }
+
+    /**
+     * Mark event-log seqs read on the radio (sub-op 7,
+     * v0.2.40): the operator really saw them in the
+     * app, so the radio's unread lamp clears. Lowest queue
+     * priority — never displaces a send or the subscribe
+     * renew. A 16-seq batch is 66 payload bytes and rides
+     * the normal link fragmentation (caps bit 32) like
+     * every JL1 request; without fragmentation the caller
+     * batches at ReadSync.BATCH_NO_FRAGMENT so the wire
+     * frame stays reliable-sized. Old firmware (no caps
+     * bit 64) is never sent the sub-op: the callback gets
+     * STATUS_REFUSED and nothing goes on the wire.
+     * Idempotent on the radio, so a lost answer may safely
+     * be resent by the caller later (bounded, no storm).
+     */
+    public void jl1ReadSync(long[] seqs, ReadSyncCallback callback) {
+        synchronized (lock) {
+            if (!connected || hello == null
+                    || !hello.hasJl1ReadSync()) {
+                if (callback != null) {
+                    callback.onDone(
+                            FerriteLink.STATUS_REFUSED, null);
+                }
+                return;
+            }
+            final long[] batch = seqs == null
+                    ? new long[0] : seqs.clone();
+            // The dedicated callback fires exactly once:
+            // early refusal above/in jl1Request, finish() on
+            // an answer, or failAllLocked() on a drop.
+            jl1Request(FerriteLink.JL1_READ_SYNC,
+                    () -> FerriteLink.jl1ReadSyncPayload(batch),
+                    null, false, false, PRIO_READ_SYNC, callback);
+        }
+    }
+
+    /** Caller holds the lock; fires at most once per request. */
+    private void fireReadSyncCallbackLocked(Request request,
+                                            int status) {
+        if (request.readSyncCallback == null
+                || request.readSyncCallbackDone) {
+            return;
+        }
+        request.readSyncCallbackDone = true;
+        ReadSyncCallback cb = request.readSyncCallback;
+        request.readSyncCallback = null;
+        cb.onDone(status, status == FerriteLink.STATUS_OK
+                ? request.readSyncAnswer : null);
+    }
+
     private interface PayloadFactory { byte[] build(); }
 
     /** Caller holds the lock. */
@@ -870,10 +979,22 @@ public class FerriteClient {
                             CommandCallback callback,
                             boolean keySet, boolean encDesiredOn,
                             int priorityOverride) {
+        jl1Request(subOp, factory, callback, keySet,
+                encDesiredOn, priorityOverride, null);
+    }
+
+    private void jl1Request(int subOp, PayloadFactory factory,
+                            CommandCallback callback,
+                            boolean keySet, boolean encDesiredOn,
+                            int priorityOverride,
+                            ReadSyncCallback readSyncCallback) {
         if (!connected) {
             if (callback != null) {
                 callback.onDone(-1, SendRouter.friendlyBtError(-1,
                         "Not connected"));
+            }
+            if (readSyncCallback != null) {
+                readSyncCallback.onDone(-1, null);
             }
             return;
         }
@@ -886,6 +1007,9 @@ public class FerriteClient {
                 callback.onDone(-1, "Not sent — still connecting "
                         + "to Monkey Talkie; try again in a moment");
             }
+            if (readSyncCallback != null) {
+                readSyncCallback.onDone(-1, null);
+            }
             return;
         }
         if (!hello.hasJl1()) {
@@ -894,6 +1018,10 @@ public class FerriteClient {
             if (callback != null) {
                 callback.onDone(FerriteLink.STATUS_REFUSED,
                         UPDATE_FIRMWARE_MSG);
+            }
+            if (readSyncCallback != null) {
+                readSyncCallback.onDone(
+                        FerriteLink.STATUS_REFUSED, null);
             }
             return;
         }
@@ -909,10 +1037,15 @@ public class FerriteClient {
                                 FerriteLink.STATUS_BAD_ARG,
                                 e.getMessage()));
             }
+            if (readSyncCallback != null) {
+                readSyncCallback.onDone(
+                        FerriteLink.STATUS_BAD_ARG, null);
+            }
             return;
         }
         Request request = new Request(FerriteLink.JL1, payload, callback);
         request.jl1SubOp = subOp;
+        request.readSyncCallback = readSyncCallback;
         request.keySet = keySet;
         request.encDesiredOn = encDesiredOn;
         if (subOp == FerriteLink.JL1_ENC) {
@@ -1028,8 +1161,13 @@ public class FerriteClient {
         // Periodic keepalive/poll requests must not pile up behind a
         // slow Bluetooth link: one copy (queued or outstanding) is
         // enough, extra copies only produce stale answers.
+        // Catch-up pages are the exception: each page asks for
+        // older records than the last, so a queued poll must
+        // never coalesce a page away (paging would stall with
+        // the buffered records undelivered).
         if (request.type == FerriteLink.SUBSCRIBE
-                || request.type == FerriteLink.LOG_READ) {
+                || (request.type == FerriteLink.LOG_READ
+                        && !request.logPage)) {
             if (outstanding != null
                     && outstanding.type == request.type) return;
             for (Request queued : queue) {
@@ -1655,10 +1793,23 @@ public class FerriteClient {
                 });
             }
         }
+        if (request.logPage && status != FerriteLink.STATUS_OK
+                && catchUpBuffer != null) {
+            // A catch-up page failed/timed out: deliver what
+            // was collected instead of holding it hostage.
+            // The gap older than the buffer stays on the
+            // radio log (cursor moves past it with delivery).
+            listener.onConsole("Event log catch-up page "
+                    + "failed — delivering the "
+                    + catchUpBuffer.size()
+                    + " entries already collected");
+            flushCatchUpBufferLocked();
+        }
         List<CommandCallback> callbacks =
                 new ArrayList<>(request.callbacks);
         request.callbacks.clear();
         for (CommandCallback cb : callbacks) cb.onDone(status, text);
+        fireReadSyncCallbackLocked(request, status);
         notifySendQueueLocked();
         pump();
     }
@@ -1950,6 +2101,8 @@ public class FerriteClient {
                                 + "receiving works")
                 + (hello.hasJl1Fragment()
                         ? ", JL1 link fragmentation" : "")
+                + (hello.hasJl1ReadSync()
+                        ? ", JL1 read-sync" : "")
                 + ")");
         if (hello.protocol != FerriteLink.PROTOCOL) {
             listener.onConsole("Monkey Talkie link: protocol " + hello.protocol
@@ -2329,6 +2482,29 @@ public class FerriteClient {
             }
             return;
         }
+        if (request.jl1SubOp == FerriteLink.JL1_READ_SYNC) {
+            // Read-sync answer: [0][marked][unseen][top], or
+            // a refusal. Bad-frame answers never reach here
+            // (handle() retries them bounded, like every JL1
+            // request); busy/refused finish here and the
+            // caller retries later, bounded — pending seqs
+            // stay pending, no UI error.
+            FerriteLink.ReadSyncAnswer sync =
+                    FerriteLink.parseReadSyncAnswer(frame.payload);
+            request.readSyncAnswer = sync;
+            if (sync.status == FerriteLink.STATUS_OK) {
+                listener.onConsole(sync.describe());
+                finish(request, FerriteLink.STATUS_OK,
+                        sync.describe());
+            } else {
+                listener.onConsole(sync.describe()
+                        + " — will retry later");
+                finish(request, sync.status,
+                        SendRouter.friendlyBtError(sync.status,
+                                sync.reason));
+            }
+            return;
+        }
         FerriteLink.Jl1Answer answer =
                 FerriteLink.parseJl1Answer(frame.payload);
         if (answer.status == FerriteLink.STATUS_OK) {
@@ -2439,80 +2615,258 @@ public class FerriteClient {
             }
             return;
         }
+        if (request.logPage) {
+            onCatchUpPage(read);
+            return;
+        }
         if (seeding) {
-            logTopSeq = read.topSeq;
-            if (lastDeliveredSeq >= 0
-                    && read.topSeq <= lastDeliveredSeq) {
-                // Log cleared on the radio (or another radio): the
-                // resume position is meaningless, seed fresh.
-                lastDeliveredSeq = read.topSeq - 1;
-                seedTopSeq = read.topSeq;
-                for (FerriteLink.LogRecord r : read.records) {
-                    seenLogSeq.add(r.seq);
-                }
-                listener.onConsole("Event log: " + read.kept
-                        + " entries on the radio, next seq "
-                        + read.topSeq + " (log was cleared or another "
-                        + "radio — old entries not replayed)");
-                return;
-            }
-            if (lastDeliveredSeq < 0) {
-                // First connect ever: history stays on the radio.
-                seedTopSeq = read.topSeq;
-                lastDeliveredSeq = read.topSeq - 1;
-                for (FerriteLink.LogRecord r : read.records) {
-                    seenLogSeq.add(r.seq);
-                }
-                listener.onConsole("Event log: " + read.kept
-                        + " entries on the radio, next seq "
-                        + read.topSeq + " (old entries not replayed)");
-                return;
-            }
-            // Reconnect: deliver what was logged while away (the
-            // seed window, oldest first) instead of seeding past it.
-            seedTopSeq = lastDeliveredSeq + 1;
-            long missedFrom = lastDeliveredSeq + 1;
-            int before = (int) Math.max(0,
-                    read.topSeq - missedFrom);
-            for (int i = read.records.size() - 1; i >= 0; i--) {
-                deliverLog(read.records.get(i), false);
-            }
-            if (before > 0) {
-                listener.onConsole("Event log: caught up on "
-                        + Math.min(before, read.records.size())
-                        + " entr" + (before == 1 ? "y" : "ies")
-                        + " logged while disconnected"
-                        + (before > read.records.size()
-                                ? " (older ones are beyond the catch-up "
-                                        + "window, see the radio log)"
-                                : ""));
-            } else {
-                listener.onConsole("Event log: up to date, next seq "
-                        + read.topSeq);
-            }
+            onSeedAnswer(read);
+            return;
+        }
+        if (read.topSeq < logTopSeq) {
+            // Log cleared/reset while connected (or another
+            // radio): seqs may be reused from here. Same
+            // treatment as a reset seed, or every new record
+            // would fall under the stale seed floor and vanish
+            // until the next reconnect.
+            onLogResetWindow(read, true);
             return;
         }
         // Poll: records are newest first; deliver the new ones oldest
-        // first so Chats stay in order.
+        // first so Chats stay in order. Already-shown records
+        // still report their unread flag (reverse read-sync).
         for (int i = read.records.size() - 1; i >= 0; i--) {
             deliverLog(read.records.get(i), true);
         }
         if (read.topSeq > logTopSeq) logTopSeq = read.topSeq;
     }
 
-    private void deliverLog(FerriteLink.LogRecord record, boolean live) {
-        if (record.seq <= lastDeliveredSeq) {
-            // Already shown in an earlier session/push: never twice.
-            seenLogSeq.add(record.seq);
+    /**
+     * The seed LOG_READ answer at session start. Order is
+     * unchanged (HELLO, seed, subscribe — connecting must
+     * never move the radio's decoder slot); only what the
+     * seed window means grew: first connect seeds past
+     * history, a reconnect delivers what was missed (paging
+     * older pages when more than one window was missed, up
+     * to ReadSync.MAX_CATCHUP records), and a log that went
+     * backwards is a reset whose newest window goes through
+     * the normal dedupe so a reused seq carrying a new
+     * message still shows. Caller holds the lock.
+     */
+    private void onSeedAnswer(FerriteLink.LogRead read) {
+        logTopSeq = read.topSeq;
+        long cursor = lastDeliveredSeq;
+        long oldest = read.records.isEmpty() ? read.topSeq
+                : read.records.get(read.records.size() - 1).seq;
+        ReadSync.Seed seed = ReadSync.decideSeed(cursor,
+                read.topSeq, read.kept, oldest);
+        switch (seed) {
+            case FIRST:
+                // First connect ever: history stays on the radio.
+                seedTopSeq = read.topSeq;
+                lastDeliveredSeq = read.topSeq - 1;
+                for (FerriteLink.LogRecord r : read.records) {
+                    seenLogSeq.add(r.seq);
+                    notifyLogSeen(r);
+                }
+                listener.onConsole("Event log: " + read.kept
+                        + " entries on the radio, next seq "
+                        + read.topSeq + " (old entries not replayed)");
+                listener.onLogCursor(lastDeliveredSeq);
+                return;
+            case RESET:
+                onLogResetWindow(read, false);
+                return;
+            case UP_TO_DATE:
+                seedTopSeq = cursor + 1;
+                // Nothing missed, but the window's unread
+                // flags still reconcile (read on the radio
+                // while the app was away clears the badge).
+                for (FerriteLink.LogRecord r : read.records) {
+                    seenLogSeq.add(r.seq);
+                    notifyLogSeen(r);
+                }
+                listener.onConsole("Event log: up to date, next seq "
+                        + read.topSeq);
+                listener.onLogCursor(lastDeliveredSeq);
+                return;
+            case DELIVER_WINDOW: {
+                seedTopSeq = cursor + 1;
+                long missed = read.topSeq - cursor - 1;
+                for (int i = read.records.size() - 1; i >= 0; i--) {
+                    deliverLog(read.records.get(i), false);
+                }
+                listener.onConsole("Event log: caught up on "
+                        + missed + " entr"
+                        + (missed == 1 ? "y" : "ies")
+                        + " logged while disconnected");
+                listener.onLogCursor(lastDeliveredSeq);
+                return;
+            }
+            case PAGE_OLDER:
+            default: {
+                // More missed than one window: collect older
+                // pages, then deliver the whole batch oldest
+                // first. The subscribe queued behind the seed
+                // goes out before the first page (renew
+                // priority), so pushes keep flowing meanwhile;
+                // a live push of a buffered record dedupes by
+                // seq at delivery time.
+                seedTopSeq = cursor + 1;
+                catchUpCursor = cursor;
+                catchUpTopSeq = read.topSeq;
+                catchUpBuffer = new ArrayList<>(read.records);
+                listener.onConsole("Event log: "
+                        + (read.topSeq - cursor - 1)
+                        + " entries logged while disconnected — "
+                        + "catching up (newest "
+                        + ReadSync.MAX_CATCHUP + " at most)");
+                enqueueCatchUpPage(oldest);
+                return;
+            }
+        }
+    }
+
+    /** Caller holds the lock. */
+    private void enqueueCatchUpPage(long beforeSeq) {
+        Request page = new Request(FerriteLink.LOG_READ,
+                FerriteLink.logReadPayload(beforeSeq,
+                        ReadSync.PAGE), null);
+        page.logPage = true;
+        // Behind renew and user sends, ahead of the poll:
+        // catch-up is wanted soon, never at a send's expense.
+        page.priority = PRIO_NORMAL;
+        enqueue(page);
+    }
+
+    /** One older catch-up page answered. Caller holds the lock. */
+    private void onCatchUpPage(FerriteLink.LogRead read) {
+        if (catchUpBuffer == null) {
+            // Session dropped/reset while paging: the cursor
+            // never moved, the next reconnect retries.
             return;
+        }
+        long previousOldest = Long.MAX_VALUE;
+        for (FerriteLink.LogRecord r : catchUpBuffer) {
+            previousOldest = Math.min(previousOldest, r.seq);
+        }
+        catchUpBuffer.addAll(read.records);
+        long oldest = Long.MAX_VALUE;
+        for (FerriteLink.LogRecord r : catchUpBuffer) {
+            oldest = Math.min(oldest, r.seq);
+        }
+        // No progress (radio returned the same window):
+        // stop instead of paging forever.
+        boolean progressed = oldest < previousOldest;
+        if (progressed && ReadSync.fetchOlderPage(catchUpCursor,
+                oldest, catchUpBuffer.size(),
+                read.records.size(),
+                catchUpTopSeq - read.kept)) {
+            enqueueCatchUpPage(oldest);
+            return;
+        }
+        flushCatchUpBufferLocked();
+    }
+
+    /**
+     * Deliver the collected catch-up batch oldest first.
+     * Bounded at ReadSync.MAX_CATCHUP newest records;
+     * anything older (or already pruned from the radio log)
+     * is gone — the radio log is the source. Caller holds
+     * the lock.
+     */
+    private void flushCatchUpBufferLocked() {
+        List<FerriteLink.LogRecord> batch = catchUpBuffer;
+        catchUpBuffer = null;
+        if (batch == null) return;
+        batch.sort((a, b) -> Long.compare(a.seq, b.seq));
+        int skip = Math.max(0, batch.size()
+                - ReadSync.MAX_CATCHUP);
+        if (skip > 0) {
+            listener.onConsole("Event log catch-up: "
+                    + skip + " oldest missed entr"
+                    + (skip == 1 ? "y is" : "ies are")
+                    + " beyond the " + ReadSync.MAX_CATCHUP
+                    + "-entry catch-up bound — see the radio log");
+        }
+        int delivered = 0;
+        for (int i = skip; i < batch.size(); i++) {
+            if (deliverLog(batch.get(i), false)) delivered++;
+        }
+        listener.onConsole("Event log: caught up on "
+                + delivered + " entr"
+                + (delivered == 1 ? "y" : "ies")
+                + " logged while disconnected");
+        listener.onLogCursor(lastDeliveredSeq);
+    }
+
+    /**
+     * Log went backwards: cleared/reset on the radio, or a
+     * different radio. Pending read-sync seqs no longer name
+     * the same records (listener drops them), the cursor
+     * resets to the new top, and the newest window is
+     * delivered through the normal path — seq+sender+text
+     * dedupe in the UI keeps known messages single while a
+     * reused seq carrying a different message shows as new.
+     * Caller holds the lock.
+     */
+    private void onLogResetWindow(FerriteLink.LogRead read,
+                                  boolean live) {
+        catchUpBuffer = null;
+        seenLogSeq.clear();
+        logTopSeq = read.topSeq;
+        lastDeliveredSeq = read.topSeq - 1;
+        seedTopSeq = read.records.isEmpty() ? read.topSeq
+                : read.records.get(read.records.size() - 1).seq;
+        listener.onLogReset(read.topSeq);
+        for (int i = read.records.size() - 1; i >= 0; i--) {
+            deliverLog(read.records.get(i), live);
+        }
+        listener.onConsole("Event log: " + read.kept
+                + " entries on the radio, next seq "
+                + read.topSeq + " (log was cleared or another "
+                + "radio — newest entries reconciled, read "
+                + "state kept)");
+        listener.onLogCursor(lastDeliveredSeq);
+    }
+
+    /** Reverse read-sync source; caller holds the lock. */
+    private void notifyLogSeen(FerriteLink.LogRecord record) {
+        FerriteLink.Jl1Log jl1 = FerriteLink.parseJl1Log(record);
+        if (jl1 != null && !jl1.ack) {
+            listener.onLogRecordSeen(record);
+        }
+    }
+
+    /**
+     * Deliver one log record as a new message, or report it
+     * as already-known (its unread flag still reconciles).
+     * Returns true when delivered as new. Caller holds the
+     * lock.
+     */
+    private boolean deliverLog(FerriteLink.LogRecord record,
+                               boolean live) {
+        if (seenLogSeq.contains(record.seq)) {
+            // Duplicate (event + poll, or a live push of a
+            // record the catch-up buffer also holds).
+            notifyLogSeen(record);
+            return false;
         }
         if (seedTopSeq >= 0 && record.seq < seedTopSeq) {
-            // History from before we connected (poll window overlaps
-            // it): never replay old entries into Chats.
+            // History from before we connected / at-or-below
+            // the cursor: never replayed as new, but its
+            // unread flag reconciles the badge.
             seenLogSeq.add(record.seq);
-            return;
+            notifyLogSeen(record);
+            return false;
         }
-        if (!seenLogSeq.add(record.seq)) return; // duplicate (event + poll)
+        if (seedTopSeq < 0 && record.seq <= lastDeliveredSeq) {
+            // Stale push before the seed answer landed.
+            seenLogSeq.add(record.seq);
+            notifyLogSeen(record);
+            return false;
+        }
+        seenLogSeq.add(record.seq);
         if (record.seq >= logTopSeq) logTopSeq = record.seq + 1;
         if (record.seq > lastDeliveredSeq) {
             lastDeliveredSeq = record.seq;
@@ -2520,6 +2874,7 @@ public class FerriteClient {
         FerriteLink.Jl1Log jl1 = FerriteLink.parseJl1Log(record);
         if (jl1 != null) listener.onJl1Log(record, jl1, live);
         else listener.onOtherLog(record);
+        return true;
     }
 
     private void onCmdAnswer(Request request, FerriteLink.Frame frame) {

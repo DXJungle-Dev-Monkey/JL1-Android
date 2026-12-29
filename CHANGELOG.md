@@ -3,6 +3,52 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.40 (2026-12-29)
+
+Read-state sync between app and radio. This release pairs
+with Monkey Talkie JL1 Chat Edition firmware v1.0.20
+(HELLO caps bit 64, plus listen-before-talk / Air Busy
+repeat on the radio side) — update both together. On older
+firmware nothing is sent and read state stays local, exactly
+as v0.2.39; an older app on v1.0.20 firmware likewise just
+does not use read-sync. Hardware-verified by the maintainer
+before release.
+
+- Seen means really seen: BLE delivery alone never makes a
+  message read. A message counts as seen when it is on
+  screen in the app (foreground, Chats tab, its chat / All
+  messages / Channel open — including arriving while that
+  chat is already open); only then does the app tell the
+  radio (JL1 sub-op 7 READ_SYNC, batches of up to 16 log
+  seqs at the lowest queue priority, link-fragmented like
+  every JL1 request, 7 per batch without fragmentation) so
+  the radio's red unread lamp goes out. The console logs
+  `read-sync ok · marked N · M unseen on radio · log top T`.
+- The other way round: a message read in the radio's event
+  log comes back with its LOG_UNREAD flag cleared (seed,
+  catch-up, poll, duplicate push) and the app badge clears.
+  A locally seen message is never resurrected by a flag
+  that still says unread; own messages, ACKs and relay/RP
+  duplicates never become unread.
+- Persistent across both restarts: per-message unread flags
+  + log seqs in the history, pending-seen seqs in prefs
+  (bounded 256, flushed on reconnect, bounded retry, no UI
+  error), and the log cursor. A radio log reset (top seq
+  backwards) drops stale pending seqs and reconciles the
+  newest window through seq+sender+text dedupe, so a reused
+  seq carrying a new message shows as new and unread while
+  old read messages stay read.
+- Catch-up after disconnect pages older LOG_READ windows
+  when more than one window was missed, delivering oldest
+  first, bounded at 128 records (older than that, or than
+  the radio log's retention, is gone — the radio log is the
+  source). Connecting/subscribing/renewing unchanged.
+- Honest limit: history lines now carry a 26th field (log
+  seqs); v0.2.39 and older do not load those lines, so
+  downgrading shows an empty history there and can
+  overwrite the history file. Settings are unaffected.
+  (versionCode 46.)
+
 ## v0.2.39 (2026-12-28)
 
 Released to the test group; ships the v0.2.36–v0.2.38

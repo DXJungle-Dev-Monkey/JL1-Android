@@ -116,6 +116,17 @@ public final class FerriteLink {
      * whole, exactly as before.
      */
     public static final int CAP_JL1_FRAGMENT = 32;
+    /**
+     * HELLO caps bit: JL1 read-state sync (sub-op 7,
+     * v0.2.40). The app tells the radio which event-log
+     * records the operator has really seen in the app, so the
+     * radio's unread lamp clears; records read on the radio
+     * itself come back with the LOG_UNREAD flag cleared in
+     * LOG_READ/EVENT records. Absent on older firmware: the
+     * app never sends sub-op 7 and read state stays local,
+     * exactly as before.
+     */
+    public static final int CAP_JL1_READ_SYNC = 64;
 
     // SUBSCRIBE mask bits.
     public static final int SUB_HEARD = 1;
@@ -513,6 +524,20 @@ public final class FerriteLink {
      * reassembled total at most 240 B.
      */
     public static final int JL1_FRAGMENT = 6;
+    /**
+     * Read-state sync (v0.2.40, CAP_JL1_READ_SYNC):
+     * [7][count u8 0..16][seq u32 LE x count] — the
+     * event-log seqs (LogRecord.seq) the operator has seen
+     * in the app; count 0 is a pure query. Answer after the
+     * status byte: [marked u8][jl1_unseen u16 LE]
+     * [log_top_seq u32 LE]. Idempotent: marking an already
+     * read or unknown seq is a no-op on the radio, so the
+     * app may safely resend a batch whose answer was lost.
+     * Only ever sent when HELLO caps bit 64 is set.
+     */
+    public static final int JL1_READ_SYNC = 7;
+    /** Max seqs per READ_SYNC request (wire spec). */
+    public static final int READ_SYNC_MAX = 16;
 
     /** Fragment-ack status: slice stored, send the next. */
     public static final int FRAG_ACK_STORED = 0;
@@ -725,6 +750,84 @@ public final class FerriteLink {
         p[at + 5] = (byte) body.length;
         System.arraycopy(body, 0, p, at + 6, body.length);
         return checkedJl1(p);
+    }
+
+    /**
+     * JL1 read-sync payload (sub-op 7):
+     * [7][count u8][seq u32 LE x count], count 0..16
+     * (0 = query: how many JL1 records are still unseen on
+     * the radio, and where the log top is).
+     */
+    public static byte[] jl1ReadSyncPayload(long[] seqs) {
+        int count = seqs == null ? 0 : seqs.length;
+        if (count > READ_SYNC_MAX) {
+            throw new IllegalArgumentException(
+                    "READ_SYNC takes at most " + READ_SYNC_MAX
+                            + " seqs, got " + count);
+        }
+        byte[] p = new byte[2 + 4 * count];
+        p[0] = (byte) JL1_READ_SYNC;
+        p[1] = (byte) count;
+        for (int i = 0; i < count; i++) {
+            long seq = seqs[i];
+            int at = 2 + 4 * i;
+            p[at] = (byte) seq;
+            p[at + 1] = (byte) (seq >>> 8);
+            p[at + 2] = (byte) (seq >>> 16);
+            p[at + 3] = (byte) (seq >>> 24);
+        }
+        return checkedJl1(p);
+    }
+
+    /** JL1 read-sync answer (sub-op 7). */
+    public static final class ReadSyncAnswer {
+        public int status = -1;
+        /** Records this request newly marked read. */
+        public int marked = -1;
+        /** JL1 records still unseen on the radio. */
+        public int unseen = -1;
+        /** Next log seq on the radio (newest + 1). */
+        public long topSeq = -1;
+        /** Refusal reason (UTF-8) when the radio sent one. */
+        public String reason = "";
+
+        public String describe() {
+            if (status != STATUS_OK) {
+                return "read-sync " + statusName(status)
+                        + (reason.isEmpty() ? "" : " — " + reason);
+            }
+            return "read-sync ok · marked " + marked
+                    + " · " + unseen + " unseen on radio"
+                    + " · log top " + topSeq;
+        }
+    }
+
+    /**
+     * Parse a read-sync answer payload (status byte first):
+     * [0][marked u8][jl1_unseen u16 LE][log_top_seq u32 LE],
+     * or [status][reason] on refusal. A truncated success
+     * keeps status ok but leaves the fields -1 — the caller
+     * treats the batch as confirmed either way (the radio
+     * answered ok), never guesses numbers.
+     */
+    public static ReadSyncAnswer parseReadSyncAnswer(byte[] payload) {
+        ReadSyncAnswer a = new ReadSyncAnswer();
+        if (payload == null || payload.length == 0) return a;
+        a.status = payload[0] & 0xFF;
+        if (a.status != STATUS_OK) {
+            if (payload.length > 1) {
+                a.reason = new String(payload, 1,
+                        payload.length - 1,
+                        StandardCharsets.UTF_8).trim();
+            }
+            return a;
+        }
+        if (payload.length >= 8) {
+            a.marked = payload[1] & 0xFF;
+            a.unseen = u16(payload, 2);
+            a.topSeq = u32(payload, 4);
+        }
+        return a;
     }
 
     /**
@@ -1115,6 +1218,10 @@ public final class FerriteLink {
         public boolean hasJl1Fragment() {
             return (caps & CAP_JL1_FRAGMENT) != 0;
         }
+        /** JL1 read-state sync (sub-op 7) supported. */
+        public boolean hasJl1ReadSync() {
+            return (caps & CAP_JL1_READ_SYNC) != 0;
+        }
     }
 
     /**
@@ -1191,6 +1298,10 @@ public final class FerriteLink {
         public int nextOffset;
 
         public boolean isJl1() { return src == SRC_JL1; }
+        /** Still unseen on the radio (red lamp / event log). */
+        public boolean isUnread() {
+            return (flags & LOG_UNREAD) != 0;
+        }
         public boolean isLongHead() { return (flags & LOG_LONG) != 0; }
         public boolean isPart() { return (flags & LOG_PART) != 0; }
         public int partNumber() { return (flags >>> LOG_PART_SHIFT) & 3; }

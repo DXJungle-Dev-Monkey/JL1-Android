@@ -180,6 +180,13 @@ public class MainActivity extends Activity {
         String lastRelaySig = "";
         String relayVia = "";
         String relayDetail = "";
+        /** Radio event-log seqs of this message (head +
+         *  continuation parts, v0.2.40 read-sync);
+         *  empty for audio mode / pre-sync history. */
+        final java.util.List<Long> logSeqs = new ArrayList<>();
+        /** Operator really saw this in the app (or read it
+         *  on the radio): never resurrect to unread. */
+        boolean locallySeen;
         /** Split-message chain this part belongs to
          *  (v0.2.38, BT only); null for a single message. */
         SplitChain splitChain;
@@ -277,6 +284,23 @@ public class MainActivity extends Activity {
     private String btStatusText = "Not connected";
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
     private Runnable reconnectRunnable;
+    /**
+     * Read-sync (v0.2.40): log seqs seen in the app but
+     * not yet confirmed by the radio. Persisted in prefs
+     * (btPendingSeenSeqs), so app restart and disconnect
+     * lose nothing; flushed at lowest priority when the
+     * radio advertises caps bit 64, silently kept otherwise.
+     */
+    private ReadSync.PendingSeen pendingSeen =
+            new ReadSync.PendingSeen();
+    private boolean readSyncInFlight;
+    private boolean readSyncFlushScheduled;
+    private int readSyncFailures;
+    /** Log seq/flag of the BT record being added, for
+     *  addIncoming (recursion shares it); -1/false = none. */
+    private long btIncomingSeq = -1;
+    private boolean btIncomingRadioUnreadKnown;
+    private boolean btIncomingRadioUnread;
     private final Map<String, Msg> btLongMessages = new java.util.HashMap<>();
     /** Long-message heads that were retransmissions: skip their parts. */
     private final java.util.Set<String> btDupLongHeads =
@@ -527,6 +551,10 @@ public class MainActivity extends Activity {
             encEnabled = false; // on without a key cannot send
         }
         btPin = prefs.getString("btPin", "");
+        // Pending read-sync seqs survive the restart; they go
+        // out on the next ready session with caps bit 64.
+        pendingSeen = ReadSync.PendingSeen.decode(
+                prefs.getString("btPendingSeenSeqs", ""));
         btAddress = prefs.getString("btAddress", "");
         btName = prefs.getString("btName", "");
         btReadyAddress = prefs.getString("btReadyAddress", "");
@@ -2391,6 +2419,10 @@ public class MainActivity extends Activity {
                             btReadyAddress).apply();
                 }
                 persistLogSeq(ferrite.lastDeliveredSeq());
+                // Seen-before-disconnect/restart seqs go out
+                // now (lowest priority, caps bit 64 only).
+                readSyncFailures = 0;
+                scheduleReadSyncFlush();
                 // Not reset(): a session that dies seconds later
                 // (radio resetting during a key-set) must keep
                 // climbing the backoff ladder, not reconnect
@@ -2497,6 +2529,32 @@ public class MainActivity extends Activity {
                 btConsole("[log] " + record.name + ": " + record.text);
             });
         }
+        @Override public void onLogRecordSeen(
+                FerriteLink.LogRecord record) {
+            ui.post(() -> handleLogRecordSeen(record));
+        }
+        @Override public void onLogCursor(long cursor) {
+            // Exact persist, decrease included (radio log
+            // reset): the cursor must match the radio log
+            // or every reconnect re-detects the reset.
+            ui.post(() -> prefs.edit()
+                    .putLong("btLastLogSeq", cursor).apply());
+        }
+        @Override public void onLogReset(long topSeq) {
+            ui.post(() -> {
+                // Seqs may be reused from here: stale pending
+                // seqs must never mark a different record
+                // read. Local read state itself is kept.
+                if (!pendingSeen.isEmpty()) {
+                    pendingSeen.clear();
+                    persistPendingSeen();
+                }
+                readSyncFailures = 0;
+                btConsole("Radio log reset (next seq " + topSeq
+                        + ") — pending read-sync cleared, "
+                        + "local read state kept");
+            });
+        }
     };
 
     /** A JL1 message the radio decoded, from its event log. */
@@ -2512,6 +2570,35 @@ public class MainActivity extends Activity {
             handleAck(jl1.from, jl1.dst, jl1.ackMsgId);
             return;
         }
+        if (!record.isPart()) {
+            // Seq-dedupe (v0.2.40): the same log record
+            // fetched again (catch-up overlap, cursor persist
+            // race, reset window) never becomes a second
+            // bubble. Keyed on seq + sender + text, not seq
+            // alone: after a radio log reset a reused seq
+            // carrying a different message is genuinely new,
+            // and the stale seq leaves the old bubble and the
+            // pending set so it cannot mark the new record
+            // read by mistake.
+            String key = logMessageKey(jl1);
+            for (Msg known : bubblesByLogSeq(record.seq)) {
+                if (bubbleMatchesLogKey(known, key)) {
+                    handleLogRecordSeen(record);
+                    btConsole("debug: log seq " + record.seq
+                            + " already shown — deduped");
+                    return;
+                }
+                known.logSeqs.remove(
+                        Long.valueOf(record.seq));
+                syncMessage(known);
+                if (pendingSeen.remove(record.seq)) {
+                    persistPendingSeen();
+                }
+                btConsole("debug: log seq " + record.seq
+                        + " reused for a different message "
+                        + "(radio log reset?) — showing as new");
+            }
+        }
         if (record.isPart()) {
             if (btDupLongHeads.contains(jl1.from + "/" + record.id)) {
                 // Continuation of a retransmitted long message:
@@ -2520,6 +2607,9 @@ public class MainActivity extends Activity {
             }
             Msg head = btLongMessages.get(jl1.from + "/" + record.id);
             if (head != null) {
+                // Part records belong to the head bubble for
+                // read-sync (head seq + part seqs).
+                attachLogSeq(head, record.seq);
                 head.text = head.text + jl1.text;
                 // The completed text may only now reveal a
                 // relay annotation / match the original
@@ -2544,9 +2634,21 @@ public class MainActivity extends Activity {
                 && !jl1.text.contains("Encrypted message");
         String btText = btEncrypted && !jl1.text.contains("🔒")
                 ? "🔒 " + jl1.text : jl1.text;
-        Incoming in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
-                btText, null, null, false, -1,
-                btEncrypted, btDecrypted, "", null, "");
+        // Read-sync context for addIncoming: this record's
+        // seq and radio unread flag decide badge vs seen.
+        btIncomingSeq = record.seq;
+        btIncomingRadioUnreadKnown = true;
+        btIncomingRadioUnread = record.isUnread();
+        Incoming in;
+        try {
+            in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
+                    btText, null, null, false, -1,
+                    btEncrypted, btDecrypted, "", null, "");
+        } finally {
+            btIncomingSeq = -1;
+            btIncomingRadioUnreadKnown = false;
+            btIncomingRadioUnread = false;
+        }
         if (record.isLongHead()) {
             if (in.duplicate) {
                 btDupLongHeads.add(jl1.from + "/" + record.id);
@@ -2687,6 +2789,10 @@ public class MainActivity extends Activity {
         m.encrypted = (r.status != null && r.status.contains("🔒"))
                 || Jl1Crypto.PLACEHOLDER.equals(r.text);
         m.unread = r.unread;
+        m.logSeqs.addAll(r.logSeqList());
+        // A restored read message was seen (app or radio):
+        // a stale radio flag must never resurrect it.
+        m.locallySeen = !r.unread && !r.mine;
         m.at = r.at;
         m.msgId = r.msgId;
         m.repeatCount = r.repeatCount;
@@ -2736,6 +2842,7 @@ public class MainActivity extends Activity {
         r.relayCount = Math.max(0, m.relayCount);
         r.relayVia = m.relayVia == null ? "" : m.relayVia;
         r.relayDetail = m.relayDetail == null ? "" : m.relayDetail;
+        r.setLogSeqs(m.logSeqs);
         r.hasSnr = m.snr != null;
         r.snr = m.snr == null ? 0 : m.snr;
         if (m.ackEntry == null) {
@@ -2844,19 +2951,206 @@ public class MainActivity extends Activity {
      */
     private void markChatRead(String key) {
         if (key == null) return;
-        int changed = history.markRead(key);
-        if (changed > 0) {
-            boolean all = UnreadChats.ALL.equals(key);
-            for (Msg m : allMessages) {
-                if (m.unread && (all || key.equals(m.chatKey)
-                        || (BROADCAST.equals(key)
-                                && m.alsoChannel))) {
+        // The operator really sees this chat now (foreground
+        // + Chats tab at every call site): unread clears
+        // here and the log seqs queue for read-sync, so the
+        // radio lamp goes out too. BLE delivery alone never
+        // reaches this — only opening/foregrounding does.
+        java.util.List<MessageHistory.Record> changed =
+                history.markReadCollect(key);
+        if (!changed.isEmpty()) {
+            for (MessageHistory.Record r : changed) {
+                Msg m = bubbleByHistoryId(r.id);
+                if (m != null) {
                     m.unread = false;
+                    m.locallySeen = true;
                 }
+                pendingSeen.addAll(r.logSeqList());
             }
             persistHistory();
+            persistPendingSeen();
+            scheduleReadSyncFlush();
         }
         syncUnread();
+    }
+
+    // ------------------------------------------------- read-sync
+    // Seen in the app -> READ_SYNC to the radio (caps bit
+    // 64); read on the radio -> LOG_UNREAD flag clears the
+    // badge here. Pending seqs, history unread flags and
+    // the log cursor all persist, so both restarts
+    // reconcile without resurrecting or losing unread.
+    // Old firmware: nothing is sent, no error shown, read
+    // state stays local exactly as before.
+
+    private void persistPendingSeen() {
+        prefs.edit().putString("btPendingSeenSeqs",
+                pendingSeen.encode()).apply();
+    }
+
+    /** Coalesced flush: a catch-up batch seen at once goes
+     *  out as full batches, not one request per message. */
+    private void scheduleReadSyncFlush() {
+        if (readSyncFlushScheduled) return;
+        readSyncFlushScheduled = true;
+        ui.postDelayed(() -> {
+            readSyncFlushScheduled = false;
+            flushReadSync();
+        }, 300);
+    }
+
+    private void flushReadSync() {
+        if (readSyncInFlight || pendingSeen.isEmpty()
+                || ferrite == null || !ferrite.isReady()
+                || !ferrite.hasReadSync()
+                || ferrite.hello() == null) {
+            return;
+        }
+        long[] batch = ReadSync.nextBatch(pendingSeen,
+                ferrite.hello().caps);
+        if (batch.length == 0) return;
+        readSyncInFlight = true;
+        java.util.List<Long> sent = new ArrayList<>();
+        for (long seq : batch) sent.add(seq);
+        ferrite.jl1ReadSync(batch, (status, answer) ->
+                ui.post(() -> {
+                    readSyncInFlight = false;
+                    if (status == FerriteLink.STATUS_OK) {
+                        // Confirmed: these seqs are read on
+                        // the radio (unknown/already-read
+                        // seqs are no-ops there, also done).
+                        pendingSeen.removeAll(sent);
+                        persistPendingSeen();
+                        readSyncFailures = 0;
+                        if (!pendingSeen.isEmpty()) {
+                            scheduleReadSyncFlush();
+                        }
+                    } else if (status
+                            == FerriteLink.STATUS_REFUSED
+                            && (ferrite == null
+                                    || !ferrite.hasReadSync())) {
+                        // Old firmware: keep pending silently,
+                        // local behaviour unchanged.
+                    } else {
+                        // Busy/timeout/drop: seqs stay pending,
+                        // bounded retry, never a storm and
+                        // never a UI error. A reconnect flushes
+                        // again via onReady.
+                        readSyncFailures++;
+                        if (readSyncFailures <= 5) {
+                            ui.postDelayed(
+                                    this::scheduleReadSyncFlush,
+                                    30_000);
+                        }
+                    }
+                }));
+    }
+
+    /** Bubbles carrying this log seq (usually zero or one;
+     *  seq reuse after a radio reset can make it two). */
+    private java.util.List<Msg> bubblesByLogSeq(long seq) {
+        java.util.List<Msg> out = new ArrayList<>();
+        for (Msg m : allMessages) {
+            if (m.logSeqs.contains(seq)) out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * Identity key of a log message: RP/via repeats key on
+     * the origin + inner text, like the bubble they merge
+     * into; everything else on sender + text.
+     */
+    private static String logMessageKey(FerriteLink.Jl1Log jl1) {
+        RpRepeat.Parsed rp = RpRepeat.parse(jl1.text, jl1.from);
+        if (rp != null) {
+            return ReadSync.messageKey(rp.origin, rp.text);
+        }
+        RpRepeat.Parsed via =
+                RpRepeat.parseVia(jl1.text, jl1.from);
+        if (via != null) {
+            return ReadSync.messageKey(via.origin, via.text);
+        }
+        return ReadSync.messageKey(jl1.from, jl1.text);
+    }
+
+    private static boolean bubbleMatchesLogKey(Msg m,
+                                               String key) {
+        if (ReadSync.keysMatch(
+                ReadSync.messageKey(m.from, m.text), key)) {
+            return true;
+        }
+        return m.rawText != null && !m.rawText.isEmpty()
+                && ReadSync.keysMatch(ReadSync.messageKey(
+                        m.from, m.rawText), key);
+    }
+
+    /**
+     * Attach a log seq to an existing bubble (duplicate,
+     * relay copy, continuation part). A bubble already seen
+     * queues the new seq for read-sync at once, so the
+     * radio lamp does not come back for the copy.
+     */
+    private void attachLogSeq(Msg m, long seq) {
+        if (m == null || seq < 0 || m.mine) return;
+        if (m.logSeqs.contains(seq)) return;
+        m.logSeqs.add(seq);
+        // This copy was already read on the radio: the
+        // badge follows, same rule as reverse sync.
+        if (btIncomingRadioUnreadKnown
+                && ReadSync.clearUnreadFromRadioFlag(m.unread,
+                        m.locallySeen, btIncomingRadioUnread)) {
+            m.unread = false;
+            m.locallySeen = true;
+            MessageHistory.Record r = history.byId(m.historyId);
+            if (r != null) r.unread = false;
+            persistHistory();
+            syncUnread();
+        }
+        syncMessage(m);
+        if (!m.unread) {
+            m.locallySeen = true;
+            if (pendingSeen.add(seq)) {
+                persistPendingSeen();
+                scheduleReadSyncFlush();
+            }
+        }
+    }
+
+    /**
+     * Reverse sync: a known record came back with its
+     * unread flag (seed/catch-up/poll/duplicate push). Read
+     * on the radio clears the badge; locally seen wins over
+     * a still-set flag (never resurrect). Part records are
+     * skipped: the head record's flag is authoritative.
+     */
+    private void handleLogRecordSeen(
+            FerriteLink.LogRecord record) {
+        if (record.isPart()) return;
+        FerriteLink.Jl1Log jl1 =
+                FerriteLink.parseJl1Log(record);
+        if (jl1 == null || jl1.ack) return;
+        String key = logMessageKey(jl1);
+        for (Msg m : bubblesByLogSeq(record.seq)) {
+            if (!bubbleMatchesLogKey(m, key)) {
+                // Seq reused for another message: this flag
+                // says nothing about the old bubble.
+                continue;
+            }
+            if (ReadSync.clearUnreadFromRadioFlag(m.unread,
+                    m.locallySeen, record.isUnread())) {
+                m.unread = false;
+                m.locallySeen = true;
+                MessageHistory.Record r =
+                        history.byId(m.historyId);
+                if (r != null) r.unread = false;
+                persistHistory();
+                syncUnread();
+                if (currentTab == 0) refreshChat();
+                btConsole("Read on radio: " + jl1.from
+                        + " (badge cleared)");
+            }
+        }
     }
 
     /**
@@ -3315,6 +3609,12 @@ public class MainActivity extends Activity {
                             + ", origin " + parsed.origin);
             noteStationRelayed(parsed.origin, parsed.via,
                     heardGrid(parsed.text, ""));
+            // The head row goes, its log seqs move to the
+            // original: read-sync and seq-dedupe keep working
+            // on the merged bubble, no unread confusion.
+            for (Long seq : new ArrayList<>(head.logSeqs)) {
+                attachLogSeq(original, seq);
+            }
             history.delete(head.historyId);
             removeBubble(head);
             syncUnread();
@@ -3464,6 +3764,7 @@ public class MainActivity extends Activity {
                 // originator's direct SNR.
                 noteStationRelayed(rp.origin, rp.via,
                         heardGrid(rp.text, prefix));
+                attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = original;
                 in.duplicate = true;
@@ -3523,6 +3824,7 @@ public class MainActivity extends Activity {
                                 snr));
                 noteStationRelayed(viaAnn.origin, viaAnn.via,
                         heardGrid(viaAnn.text, prefix));
+                attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = original;
                 in.duplicate = true;
@@ -3601,6 +3903,7 @@ public class MainActivity extends Activity {
                                     ? relay.lastRelay : relayVia,
                             heardGrid(text, prefix));
                 }
+                attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = original;
                 in.duplicate = true;
@@ -3625,6 +3928,7 @@ public class MainActivity extends Activity {
             if (repeatBubble != null
                     && repeatBubble.relayCount > 0
                     && !repeatBubble.mine) {
+                attachLogSeq(repeatBubble, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = repeatBubble;
                 in.duplicate = true;
@@ -3655,6 +3959,7 @@ public class MainActivity extends Activity {
                 } else {
                     syncMessage(existing);
                 }
+                attachLogSeq(existing, btIncomingSeq);
                 in.msg = existing;
                 in.duplicate = true;
                 // Still heard: keep the originator station
@@ -3725,15 +4030,33 @@ public class MainActivity extends Activity {
             it.next();
             it.remove();
         }
-        boolean visible = activityResumed && currentTab == 0
-                && (route.chatKey.equals(currentChat)
-                        || UnreadChats.ALL.equals(currentChat)
-                        || (route.alsoChannel
-                                && BROADCAST.equals(currentChat)));
+        // Seen = really seen (v0.2.40): foreground +
+        // Chats tab + this chat/All/Channel open. BLE
+        // delivery alone never makes a message read; a
+        // record already read on the radio arrives without
+        // a badge; own echo/ACK never unread.
+        boolean visible = ReadSync.isVisible(activityResumed,
+                currentTab == TAB_CHATS, route.chatKey,
+                route.alsoChannel, currentChat);
+        ReadSync.Arrival arrival = ReadSync.decideArrival(
+                visible, ownEcho || ack,
+                btIncomingRadioUnreadKnown,
+                btIncomingRadioUnread);
         // Unread is a flag on the stored record (v0.2.17), so
         // the badge survives a restart and deletes stay exact.
-        m.unread = !visible && !ownEcho;
+        m.unread = arrival == ReadSync.Arrival.UNREAD;
+        m.locallySeen = arrival == ReadSync.Arrival.SEEN_SYNC
+                || arrival == ReadSync.Arrival.READ_ON_RADIO;
+        if (btIncomingSeq >= 0 && !m.mine) {
+            m.logSeqs.add(btIncomingSeq);
+        }
         registerHistory(m);
+        if (arrival == ReadSync.Arrival.SEEN_SYNC
+                && btIncomingSeq >= 0 && !m.mine
+                && pendingSeen.add(btIncomingSeq)) {
+            persistPendingSeen();
+            scheduleReadSyncFlush();
+        }
         ensureChatChip(route.chatKey);
         syncUnread();
         // A grid sent with the message also places the station (and
@@ -8221,7 +8544,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.39 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.40 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -8271,7 +8594,10 @@ public class MainActivity extends Activity {
                 btReadyAddress = "";
                 prefs.edit().remove("btName").remove("btAddress")
                         .remove("btReadyAddress")
-                        .remove("btLastLogSeq").apply();
+                        .remove("btLastLogSeq")
+                        .remove("btPendingSeenSeqs").apply();
+                pendingSeen.clear();
+                readSyncFailures = 0;
                 ferrite.setResumeLogSeq(-1);
                 btStatusText = "Not connected — scan below and tap "
                         + "your Monkey Talkie";
@@ -8646,7 +8972,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.39\n"
+                + "App: v0.2.40\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

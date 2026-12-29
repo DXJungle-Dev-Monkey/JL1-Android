@@ -57,7 +57,8 @@ Session flow in JL1 Chat (`FerriteLink.java` codec +
    bytes, client name (`JL1 Chat`). Answer: protocol, max payload,
    may-go-on flag, firmware version (length-prefixed), build byte,
    capability byte (bit 2 = terminal line commands, bench builds
-   only; bit 3, value 8 = binary JL1 request below). The console
+   only; bit 3, value 8 = binary JL1 request below; value 16 =
+   BBS frames, 32 = link fragmentation, 64 = read-state sync). The console
    shows both, and HELLO is retried a bounded number of times
    (max 4 attempts) when the radio answers bad-frame **or does not
    answer at all** (second-connect timeout, field log 2026-12-24) —
@@ -186,13 +187,24 @@ radio. Scanning and connecting another radio replaces it (and
 resets the catch-up position below, since another radio's log
 sequence means nothing here).
 
-Catch-up: the app persists the newest event-log seq it showed.
-On reconnect, the LOG_READ seed window (newest 8 entries) delivers
+Catch-up: the app persists the newest event-log seq it processed
+(the log cursor). On reconnect, the LOG_READ seed window delivers
 entries newer than that, oldest first, instead of seeding past
-them — messages logged while disconnected land in Chats. On the
-very first connect there is no resume position and history is not
-replayed. If the log was cleared on the radio (top seq went
-backwards), the position resets and history is not replayed either.
+them — messages logged while disconnected land in Chats. Since
+v0.2.40, when more was missed than one window holds, the app
+pages older LOG_READ windows (`before` = oldest seq collected)
+and delivers the batch oldest first, bounded at 128 records;
+records older than that bound or than the radio log's own
+retention are gone (the radio log is the source). LOG_READ
+answers are payload-bounded (240 B), so a page of long records
+holds fewer than 8 — paging therefore stops on the cursor, the
+bound, or the oldest record the log still holds (`topSeq - kept`),
+never on a short page alone. On the very first connect there is
+no resume position and history is not replayed. If the log was
+cleared on the radio (top seq went backwards), the cursor resets
+to the new top and the newest window is reconciled through the
+normal dedupe (see read-state sync below) instead of being
+seeded past.
 
 Two protocol details matter here (regression in v0.2.9, fixed in
 v0.2.10): the 8 s SUBSCRIBE renew must carry the RENEW flag
@@ -376,7 +388,7 @@ still waiting for its ACK when the app stopped returns as
 message id still turns it into the green check.
 
 The matching Monkey Talkie firmware is JL1 Chat Edition
-v1.0.14, in the web flash tool:
+v1.0.20, in the web flash tool:
 https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 
 ## Encryption: key in the radio (v0.2.24, hardware-verified)
@@ -610,6 +622,76 @@ Honest limit: over Bluetooth the event log carries rendered
 text, so ext-trailer hop detail for chat is only as rich as
 what the firmware renders (RP text included); the raw-frame
 path (audio decoder, BBS EVENT kind 9) carries full headers.
+
+## Read-state sync (v0.2.40, caps bit 64, firmware v1.0.20)
+
+Seen means really seen: BLE delivery alone never makes a message
+read. A message is seen when the operator sees it in the app —
+app in the foreground, Chats tab, and the chat it belongs to
+(All messages, its directed chat, or Channel for overheard
+directed traffic) open; a message arriving while that chat is
+already open is seen at once. Only then does the app tell the
+radio, so the radio's red unread lamp goes out. The other way
+round, a record read in the radio's event log comes back with
+the LOG_UNREAD flag (record flags bit 1) cleared — in EVENT
+pushes, the seed/catch-up windows and the 15 s LOG_READ poll —
+and the app badge clears. Own sent messages, ACK records and
+relay/RP duplicates never become unread.
+
+Wire spec (shared with the Monkey Talkie firmware):
+
+- HELLO caps bit **64** (`CAP_JL1_READ_SYNC`) advertises support.
+  Without it the app never sends sub-op 7, shows no error, and
+  read state stays local exactly as before.
+- Binary JL1 **sub-op 7**: `[7][count u8 0..16][seq u32 LE x
+  count]`, seq = event-log seq (`LogRecord.seq`; a long message
+  queues its head + continuation part seqs). Count 0 is a query.
+- Answer after the status byte: `[marked u8][jl1_unseen u16 LE]
+  [log_top_seq u32 LE]`, logged in the console as
+  `read-sync ok · marked N · M unseen on radio · log top T`.
+- Batches ride the normal JL1 queue at the lowest priority
+  (behind session, subscribe renew, sends, CMD/status and the
+  log poll — bookkeeping never displaces a message or lapses
+  the subscription). A full 16-seq batch is 66 payload bytes
+  and link-fragments (caps bit 32) like every JL1 request;
+  without fragmentation batches cap at 7 seqs so the wire
+  frame stays inside the reliable 40 B size. Marking is
+  idempotent, so a lost answer is resent later: bounded
+  retries (30 s spacing, at most 5, then the next
+  seen/reconnect trigger), never a storm, never a UI error.
+
+Persistence and reconciliation (both restarts):
+
+- Per-message unread flags live in the persistent history
+  (with the message's log seqs), pending-seen seqs persist in
+  prefs (bounded at 256, oldest dropped), and the log cursor
+  persists as before — an app restart keeps badge, pending
+  sync and cursor, and the next ready session flushes pending
+  and catches up without duplicates.
+- Locally seen (pending or confirmed) always wins over a radio
+  flag that still says unread: a seen message is never
+  resurrected. Radio flag cleared wins over a local unread.
+  Radio flag set + locally unknown/unseen = unread.
+- Radio log reset (top seq went backwards, or another radio):
+  seqs may be reused for other messages, so dedupe keys on
+  seq + sender + normalised text, never seq alone — a reused
+  seq carrying a different message shows as new and unread,
+  the stale seq leaves the old bubble and the pending set, and
+  all pending seqs are dropped at the reset signal so they can
+  never mark the wrong record read. Local read state itself is
+  kept. An exact-wrap reset (top seq lands exactly where the
+  cursor expects) is undetectable from seqs alone.
+- Connecting, subscribing and renewing are unchanged (HELLO,
+  seed, subscribe, RENEW flag): read-sync never retunes the
+  radio or moves its decoder slot.
+
+Honest limits: reverse sync sees flag changes only for records
+that come back through a window (seed/catch-up/poll newest
+entries, duplicate pushes) — reading a much older message on
+the radio clears the app badge only once that record is in a
+window again. Whether the firmware counts unseen per record
+(head + parts) or per message shows in the console's
+marked/unseen numbers during the hardware round.
 
 ## Honest limits
 

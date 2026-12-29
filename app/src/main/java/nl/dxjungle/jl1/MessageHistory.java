@@ -98,6 +98,42 @@ public final class MessageHistory {
         public String relayVia = "";
         /** Relay hop/path detail for the tap view. */
         public String relayDetail = "";
+        /**
+         * Radio event-log seqs of this message (v0.2.40
+         * read-sync): head record first, then continuation
+         * part records, comma-separated; "" when unknown
+         * (audio mode, or history from before read-sync).
+         * This is what READ_SYNC marks read on the radio and
+         * what seq-dedupe keys on after a reconnect.
+         */
+        public String logSeqs = "";
+
+        /** The log seqs as numbers (empty when unknown). */
+        public List<Long> logSeqList() {
+            List<Long> out = new ArrayList<>();
+            if (logSeqs == null || logSeqs.isEmpty()) return out;
+            for (String token : logSeqs.split(",", -1)) {
+                try {
+                    long seq = Long.parseLong(token.trim());
+                    if (seq >= 0 && !out.contains(seq)) out.add(seq);
+                } catch (NumberFormatException ignored) {
+                    // Corrupt token: skip, keep the rest.
+                }
+            }
+            return out;
+        }
+
+        public void setLogSeqs(List<Long> seqs) {
+            StringBuilder sb = new StringBuilder();
+            if (seqs != null) {
+                for (Long seq : seqs) {
+                    if (seq == null || seq < 0) continue;
+                    if (sb.length() > 0) sb.append(',');
+                    sb.append(seq.longValue());
+                }
+            }
+            logSeqs = sb.toString();
+        }
 
         public Record copy() {
             Record r = new Record();
@@ -126,6 +162,7 @@ public final class MessageHistory {
             r.relayCount = relayCount;
             r.relayVia = relayVia;
             r.relayDetail = relayDetail;
+            r.logSeqs = logSeqs;
             return r;
         }
     }
@@ -260,14 +297,24 @@ public final class MessageHistory {
      * file when something actually changed.
      */
     public int markRead(String chatKey) {
-        if (chatKey == null) return 0;
+        return markReadCollect(chatKey).size();
+    }
+
+    /**
+     * Like {@link #markRead} but returns the records that
+     * changed, so the caller can queue their log seqs for
+     * read-sync to the radio (v0.2.40) and mirror the
+     * bubbles exactly.
+     */
+    public List<Record> markReadCollect(String chatKey) {
+        List<Record> changed = new ArrayList<>();
+        if (chatKey == null) return changed;
         boolean all = UnreadChats.ALL.equals(chatKey);
-        int changed = 0;
         for (Record r : records) {
             if (r.unread && (all || chatKey.equals(r.chatKey)
                     || ("*".equals(chatKey) && r.alsoChannel))) {
                 r.unread = false;
-                changed++;
+                changed.add(r);
             }
         }
         return changed;
@@ -333,7 +380,8 @@ public final class MessageHistory {
                     .append(escape(r.ackFailReason)).append('\t')
                     .append(r.relayCount).append('\t')
                     .append(escape(r.relayVia)).append('\t')
-                    .append(escape(r.relayDetail))
+                    .append(escape(r.relayDetail)).append('\t')
+                    .append(escape(r.logSeqs))
                     .append('\n');
         }
         return sb.toString();
@@ -396,9 +444,12 @@ public final class MessageHistory {
     private static Record parseLine(String line) {
         String[] f = line.split("\t", -1);
         // 22 fields = pre-v0.2.25; 25 adds relay count/via/
-        // detail. Older files load unchanged, relay fields
-        // default to none.
-        if (f.length != 22 && f.length != 25) return null;
+        // detail; 26 adds the radio log seqs (read-sync).
+        // Older files load unchanged, newer fields default
+        // to none/unknown.
+        if (f.length != 22 && f.length != 25 && f.length != 26) {
+            return null;
+        }
         Record r = new Record();
         r.id = Long.parseLong(f[0].trim());
         r.at = Long.parseLong(f[1].trim());
@@ -438,13 +489,35 @@ public final class MessageHistory {
         r.ackMaxAttempts = Math.max(0, Math.min(99,
                 Integer.parseInt(f[20].trim())));
         r.ackFailReason = field(f[21]);
-        if (f.length == 25) {
+        if (f.length >= 25) {
             r.relayCount = Math.max(0, Math.min(999,
                     Integer.parseInt(f[22].trim())));
             r.relayVia = field(f[23]);
             r.relayDetail = field(f[24]);
         }
+        if (f.length == 26) {
+            // Keep only well-formed seqs; a corrupt field
+            // degrades to "unknown", never a lost message.
+            r.setLogSeqs(parseSeqCsv(field(f[25])));
+        }
         return r;
+    }
+
+    private static List<Long> parseSeqCsv(String csv) {
+        List<Long> out = new ArrayList<>();
+        if (csv == null || csv.isEmpty()) return out;
+        for (String token : csv.split(",", -1)) {
+            try {
+                long seq = Long.parseLong(token.trim());
+                if (seq >= 0 && !out.contains(seq)
+                        && out.size() < 16) {
+                    out.add(seq);
+                }
+            } catch (NumberFormatException ignored) {
+                // Skip corrupt token.
+            }
+        }
+        return out;
     }
 
     private static boolean flag(String s) {

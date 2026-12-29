@@ -13,6 +13,7 @@
 //     app/src/main/java/nl/dxjungle/jl1/PingTracker.java \
 //     app/src/main/java/nl/dxjungle/jl1/ResendState.java \
 //     app/src/main/java/nl/dxjungle/jl1/SplitSendSequencer.java \
+//     app/src/main/java/nl/dxjungle/jl1/ReadSync.java \
 //     app/src/main/java/nl/dxjungle/jl1/Distance.java \
 //     app/src/main/java/nl/dxjungle/jl1/AudioLevels.java \
 //     app/src/main/java/nl/dxjungle/jl1/WaterfallPalette.java \
@@ -90,6 +91,7 @@ import nl.dxjungle.jl1.VuMeter;
 import nl.dxjungle.jl1.PingTracker;
 import nl.dxjungle.jl1.ResendState;
 import nl.dxjungle.jl1.SplitSendSequencer;
+import nl.dxjungle.jl1.ReadSync;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -1970,6 +1972,18 @@ public class Jl1Test {
         final java.util.List<Object[]> timers =
                 new java.util.ArrayList<>();
         final boolean[] ready = {false};
+        /** Delivered JL1 log records (read-sync tests). */
+        final java.util.List<FerriteLink.LogRecord> heardLogs =
+                new java.util.ArrayList<>();
+        final java.util.List<Boolean> heardLive =
+                new java.util.ArrayList<>();
+        /** Already-known records reported for flag sync. */
+        final java.util.List<FerriteLink.LogRecord> seenLogs =
+                new java.util.ArrayList<>();
+        final java.util.List<Long> cursors =
+                new java.util.ArrayList<>();
+        final java.util.List<Long> resets =
+                new java.util.ArrayList<>();
         /** Wire length of each recorded request frame. */
         final java.util.List<Integer> wireLens =
                 new java.util.ArrayList<>();
@@ -2045,9 +2059,22 @@ public class Jl1Test {
                 @Override public void onAuthNeeded() { }
                 @Override public void onJl1Log(
                         FerriteLink.LogRecord r,
-                        FerriteLink.Jl1Log j, boolean live) { }
+                        FerriteLink.Jl1Log j, boolean live) {
+                    heardLogs.add(r);
+                    heardLive.add(live);
+                }
                 @Override public void onOtherLog(
                         FerriteLink.LogRecord r) { }
+                @Override public void onLogRecordSeen(
+                        FerriteLink.LogRecord r) {
+                    seenLogs.add(r);
+                }
+                @Override public void onLogCursor(long cursor) {
+                    cursors.add(cursor);
+                }
+                @Override public void onLogReset(long topSeq) {
+                    resets.add(topSeq);
+                }
                 @Override public void onSendQueue(int waiting,
                                                   int inFlight) {
                     queueEvents.add(new int[]{waiting, inFlight});
@@ -9281,6 +9308,745 @@ public class Jl1Test {
     }
 
 
+    // ------------------------------------------------ read-sync
+    // v0.2.40: seen in the app -> READ_SYNC (caps bit 64,
+    // sub-op 7) clears the radio lamp; read on the radio ->
+    // LOG_UNREAD flag clears the badge. Pending seqs, history
+    // unread flags and the log cursor persist across app
+    // restart; a radio log reset reuses seqs safely.
+
+    /** LOG_READ answer payload: top, kept, records newest first. */
+    private static byte[] logReadAnswer(long top,
+                                        java.util.List<byte[]> newestFirst) {
+        return logReadAnswer(top, newestFirst.size(), newestFirst);
+    }
+
+    private static byte[] logReadAnswer(long top, int kept,
+                                        java.util.List<byte[]> newestFirst) {
+        java.io.ByteArrayOutputStream out =
+                new java.io.ByteArrayOutputStream();
+        out.write(0);
+        out.write((int) top); out.write((int) (top >>> 8));
+        out.write((int) (top >>> 16)); out.write((int) (top >>> 24));
+        out.write(kept); out.write(kept >>> 8);
+        out.write(newestFirst.size());
+        for (byte[] rec : newestFirst) out.write(rec, 0, rec.length);
+        return out.toByteArray();
+    }
+
+    private static long recordSeq(byte[] rec) {
+        return (rec[0] & 0xFFL) | ((rec[1] & 0xFFL) << 8)
+                | ((rec[2] & 0xFFL) << 16) | ((rec[3] & 0xFFL) << 24);
+    }
+
+    /**
+     * Fake radio log: records ascending by seq; LOG_READ
+     * answers the newest {@code most} records below
+     * {@code before}, newest first, like the firmware.
+     */
+    private static byte[] fakeLogPage(java.util.List<byte[]> ascending,
+                                      long top,
+                                      FerriteLink.Frame req) {
+        long before = (req.payload[0] & 0xFFL)
+                | ((req.payload[1] & 0xFFL) << 8)
+                | ((req.payload[2] & 0xFFL) << 16)
+                | ((req.payload[3] & 0xFFL) << 24);
+        int most = req.payload[4] & 0xFF;
+        java.util.List<byte[]> page = new java.util.ArrayList<>();
+        int payloadBytes = 8; // status/top/kept/count header
+        for (int i = ascending.size() - 1; i >= 0
+                && page.size() < most; i--) {
+            if (recordSeq(ascending.get(i)) < before
+                    && payloadBytes + ascending.get(i).length
+                            <= FerriteLink.MAX_PAYLOAD) {
+                page.add(ascending.get(i));
+                payloadBytes += ascending.get(i).length;
+            }
+        }
+        return logReadAnswer(top, ascending.size(), page);
+    }
+
+    /** Standard fake-radio answers around a fake log. */
+    private static BtHarness.Responder logResponder(
+            BtHarness h, java.util.List<byte[]> ascending, long top) {
+        return req -> {
+            switch (req.type) {
+                case FerriteLink.HELLO:
+                    return new byte[]{0, 1, (byte) 240, 1, 6,
+                            '0', '.', '9', '.', '1', '9', 1,
+                            (byte) h.helloCaps};
+                case FerriteLink.LOG_READ:
+                    return fakeLogPage(ascending, top, req);
+                case FerriteLink.SUBSCRIBE:
+                    return new byte[]{0, FerriteLink.SUB_LOG, 1};
+                case FerriteLink.JL1:
+                    if ((req.payload[0] & 0xFF)
+                            == FerriteLink.JL1_STATUS) {
+                        return new byte[]{0, 1, 0, 0, 0, 0, 0, 0, 0};
+                    }
+                    return null;
+                default:
+                    return new byte[]{0};
+            }
+        };
+    }
+
+    private static java.util.List<byte[]> fakeLog(long from, long to,
+                                                  int flags) {
+        java.util.List<byte[]> out = new java.util.ArrayList<>();
+        for (long seq = from; seq <= to; seq++) {
+            out.add(logRecordBytes(seq, FerriteLink.SRC_JL1, flags,
+                    "19XX02", "msg " + seq));
+        }
+        return out;
+    }
+
+    private static int readSyncFrames(BtHarness h) {
+        int n = 0;
+        for (FerriteLink.Frame r : h.requests) {
+            if (r.type == FerriteLink.JL1
+                    && (r.payload[0] & 0xFF)
+                            == FerriteLink.JL1_READ_SYNC) n++;
+        }
+        return n;
+    }
+
+    private static void readSyncTests() {
+        // ---- seen definition: foreground + Chats + chat open
+        check("read-sync visible: chat open in foreground",
+                ReadSync.isVisible(true, true, "19XX02", false,
+                        "19XX02")
+                && ReadSync.isVisible(true, true, "19XX02", false,
+                        UnreadChats.ALL)
+                && ReadSync.isVisible(true, true, "19XX02", true,
+                        "*")
+                && ReadSync.isVisible(true, true, "*", false, "*"));
+        check("read-sync visible: background/other tab/chat closed",
+                !ReadSync.isVisible(false, true, "19XX02", false,
+                        "19XX02")
+                && !ReadSync.isVisible(true, false, "19XX02", false,
+                        "19XX02")
+                && !ReadSync.isVisible(true, true, "19XX02", false,
+                        "*")
+                && !ReadSync.isVisible(true, true, "19XX02", false,
+                        "19XX03")
+                && !ReadSync.isVisible(true, true, "*", false,
+                        "19XX02"));
+
+        // ---- arrival decisions
+        check("read-sync arrival chat open = seen+sync",
+                ReadSync.decideArrival(true, false, true, true)
+                        == ReadSync.Arrival.SEEN_SYNC);
+        check("read-sync arrival background = unread, no pending",
+                ReadSync.decideArrival(false, false, true, true)
+                        == ReadSync.Arrival.UNREAD
+                && ReadSync.decideArrival(false, false, false, false)
+                        == ReadSync.Arrival.UNREAD);
+        check("read-sync arrival read-on-radio = no badge",
+                ReadSync.decideArrival(false, false, true, false)
+                        == ReadSync.Arrival.READ_ON_RADIO);
+        check("read-sync arrival own/ACK never unread",
+                ReadSync.decideArrival(false, true, true, true)
+                        == ReadSync.Arrival.IGNORE
+                && ReadSync.decideArrival(true, true, true, true)
+                        == ReadSync.Arrival.IGNORE);
+
+        // ---- reverse sync / no resurrect
+        check("read-sync flag cleared clears badge",
+                ReadSync.clearUnreadFromRadioFlag(true, false, false));
+        check("read-sync pending-seen never resurrects",
+                !ReadSync.clearUnreadFromRadioFlag(false, true, true)
+                && !ReadSync.clearUnreadFromRadioFlag(true, true,
+                        false)
+                && !ReadSync.clearUnreadFromRadioFlag(true, false,
+                        true));
+
+        // ---- pending set: dedupe, bound, persistence round-trip
+        ReadSync.PendingSeen pending = new ReadSync.PendingSeen();
+        pending.add(10); pending.add(11); pending.add(10);
+        pending.add(-1);
+        check("read-sync pending dedupes",
+                pending.size() == 2 && pending.contains(10));
+        String encoded = pending.encode();
+        ReadSync.PendingSeen restored =
+                ReadSync.PendingSeen.decode(encoded);
+        check("read-sync pending survives encode/decode (restart)",
+                restored.list().equals(pending.list()));
+        check("read-sync pending decode tolerates corruption",
+                ReadSync.PendingSeen.decode("5,junk,,7,-2")
+                        .list().equals(Arrays.asList(5L, 7L))
+                && ReadSync.PendingSeen.decode(null).isEmpty()
+                && ReadSync.PendingSeen.decode("").isEmpty());
+        ReadSync.PendingSeen big = new ReadSync.PendingSeen();
+        for (long i = 0; i < 300; i++) big.add(i);
+        check("read-sync pending bounded, oldest dropped",
+                big.size() == ReadSync.MAX_PENDING
+                && !big.contains(0) && big.contains(299)
+                && big.list().get(0) == 300 - ReadSync.MAX_PENDING);
+
+        // ---- batching by caps
+        int capsFull = FerriteLink.CAP_JL1 | FerriteLink.CAP_JL1_BBS
+                | FerriteLink.CAP_JL1_FRAGMENT
+                | FerriteLink.CAP_JL1_READ_SYNC;
+        int capsNoFrag = FerriteLink.CAP_JL1
+                | FerriteLink.CAP_JL1_READ_SYNC;
+        int capsOld = FerriteLink.CAP_JL1 | FerriteLink.CAP_JL1_BBS
+                | FerriteLink.CAP_JL1_FRAGMENT;
+        check("read-sync batch size by caps (old fw = never)",
+                ReadSync.batchSize(capsFull) == 16
+                && ReadSync.batchSize(capsNoFrag)
+                        == ReadSync.BATCH_NO_FRAGMENT
+                && ReadSync.batchSize(capsOld) == 0
+                && FerriteLink.frameWireLength(
+                        2 + 4 * ReadSync.BATCH_NO_FRAGMENT) <= 40);
+        ReadSync.PendingSeen many = new ReadSync.PendingSeen();
+        for (long i = 1; i <= 40; i++) many.add(i);
+        long[] batch1 = ReadSync.nextBatch(many, capsFull);
+        check("read-sync batching >16 splits oldest first",
+                batch1.length == 16 && batch1[0] == 1
+                && batch1[15] == 16);
+        java.util.List<Long> done = new java.util.ArrayList<>();
+        for (long seq : batch1) done.add(seq);
+        many.removeAll(done);
+        long[] batch2 = ReadSync.nextBatch(many, capsFull);
+        check("read-sync next batch continues in order",
+                batch2.length == 16 && batch2[0] == 17);
+        check("read-sync no batch for old firmware",
+                ReadSync.nextBatch(many, capsOld).length == 0);
+
+        // ---- codec
+        byte[] payload = FerriteLink.jl1ReadSyncPayload(
+                new long[]{1, 0x01020304L});
+        check("read-sync payload bytes",
+                Arrays.equals(payload, new byte[]{7, 2,
+                        1, 0, 0, 0, 4, 3, 2, 1}));
+        check("read-sync query payload (count 0)",
+                Arrays.equals(FerriteLink.jl1ReadSyncPayload(
+                        new long[0]), new byte[]{7, 0}));
+        boolean tooMany = false;
+        try {
+            FerriteLink.jl1ReadSyncPayload(new long[17]);
+        } catch (IllegalArgumentException e) {
+            tooMany = true;
+        }
+        check("read-sync payload rejects >16 seqs", tooMany);
+        FerriteLink.ReadSyncAnswer ans =
+                FerriteLink.parseReadSyncAnswer(new byte[]{0, 3,
+                        5, 0, 42, 0, 0, 0});
+        check("read-sync answer parse marked/unseen/top",
+                ans.status == 0 && ans.marked == 3
+                && ans.unseen == 5 && ans.topSeq == 42
+                && ans.describe().contains("marked 3"));
+        FerriteLink.ReadSyncAnswer refused =
+                FerriteLink.parseReadSyncAnswer(
+                        new byte[]{4, 'n', 'o'});
+        check("read-sync refusal parse",
+                refused.status == 4
+                && refused.reason.equals("no"));
+        FerriteLink.Hello syncHello = FerriteLink.parseHello(
+                new byte[]{0, 1, (byte) 240, 1, 1, 'x', 1,
+                        (byte) capsFull});
+        FerriteLink.Hello oldHello2 = FerriteLink.parseHello(
+                new byte[]{0, 1, (byte) 240, 1, 1, 'x', 1,
+                        (byte) capsOld});
+        check("read-sync caps bit 64 parsed",
+                syncHello != null && syncHello.hasJl1ReadSync()
+                && oldHello2 != null && !oldHello2.hasJl1ReadSync());
+        // A read-sync answer can never look like a fragment ack.
+        check("read-sync answer is not a fragment ack",
+                FerriteLink.parseFragmentAck(new byte[]{0, 6,
+                        0, 0, 9, 0, 0, 0}) == null);
+
+        // ---- seed/catch-up decisions
+        check("read-sync seed decisions",
+                ReadSync.decideSeed(-1, 50, 50, 42)
+                        == ReadSync.Seed.FIRST
+                && ReadSync.decideSeed(100, 5, 2, 3)
+                        == ReadSync.Seed.RESET
+                && ReadSync.decideSeed(100, 100, 50, 92)
+                        == ReadSync.Seed.RESET
+                && ReadSync.decideSeed(13, 14, 14, 6)
+                        == ReadSync.Seed.UP_TO_DATE
+                && ReadSync.decideSeed(11, 14, 14, 12)
+                        == ReadSync.Seed.DELIVER_WINDOW
+                && ReadSync.decideSeed(10, 31, 30, 23)
+                        == ReadSync.Seed.PAGE_OLDER
+                // Short window but log exhausted (kept small):
+                // everything missed is already in hand.
+                && ReadSync.decideSeed(10, 31, 6, 25)
+                        == ReadSync.Seed.DELIVER_WINDOW);
+        check("read-sync paging stops at cursor/bound/exhausted",
+                ReadSync.fetchOlderPage(10, 23, 8, 8, 1)
+                // Short page (payload cap) is not exhaustion:
+                && ReadSync.fetchOlderPage(10, 23, 20, 3, 1)
+                && !ReadSync.fetchOlderPage(10, 11, 20, 8, 1)
+                && !ReadSync.fetchOlderPage(10, 23,
+                        ReadSync.MAX_CATCHUP, 8, 1)
+                && !ReadSync.fetchOlderPage(10, 23, 20, 0, 1)
+                && !ReadSync.fetchOlderPage(10, 23, 20, 3, 23));
+
+        // ---- seq identity / reuse
+        String keyA = ReadSync.messageKey("19XX02", "hello jungle");
+        String keyB = ReadSync.messageKey("19XX02",
+                "hello jungle JO22NC");
+        String keyC = ReadSync.messageKey("19XX02", "other text");
+        String keyD = ReadSync.messageKey("19XX03", "hello jungle");
+        check("read-sync message keys match same message",
+                ReadSync.keysMatch(keyA, keyA)
+                && ReadSync.keysMatch(keyA, keyB));
+        check("read-sync seq reuse detected on different message",
+                ReadSync.isSeqReuse(keyA, keyC)
+                && ReadSync.isSeqReuse(keyA, keyD)
+                && !ReadSync.isSeqReuse(keyA, keyB)
+                && !ReadSync.isSeqReuse(null, keyC));
+        String longHead = ReadSync.messageKey("19XX02",
+                "a long message first chunk");
+        String longFull = ReadSync.messageKey("19XX02",
+                "a long message first chunk and the rest");
+        check("read-sync long head matches completed bubble",
+                ReadSync.keysMatch(longHead, longFull));
+
+        // ---- history: log seqs + unread persist over restart
+        MessageHistory history = new MessageHistory();
+        MessageHistory.Record unreadRec =
+                new MessageHistory.Record();
+        unreadRec.chatKey = "19XX02";
+        unreadRec.from = "19XX02";
+        unreadRec.dst = "19XX01-7";
+        unreadRec.text = "still unread";
+        unreadRec.unread = true;
+        unreadRec.at = 1000;
+        unreadRec.setLogSeqs(Arrays.asList(41L, 42L));
+        history.add(unreadRec);
+        MessageHistory.Record readRec =
+                new MessageHistory.Record();
+        readRec.chatKey = "*";
+        readRec.from = "19XX03";
+        readRec.text = "already read";
+        readRec.unread = false;
+        readRec.at = 2000;
+        readRec.setLogSeqs(Arrays.asList(40L));
+        history.add(readRec);
+        String stored = history.serialize();
+        MessageHistory.Loaded loaded =
+                MessageHistory.parse(stored);
+        check("read-sync history seqs+unread survive restart",
+                loaded.skipped == 0
+                && loaded.history.size() == 2
+                && loaded.history.records().get(0).unread
+                && loaded.history.records().get(0)
+                        .logSeqList().equals(Arrays.asList(41L, 42L))
+                && loaded.history.unreadCounts()
+                        .get(UnreadChats.ALL) == 1);
+        // Pre-read-sync history (25 fields) still loads.
+        String[] lines = stored.split("\n");
+        StringBuilder oldStored = new StringBuilder();
+        for (String line : lines) {
+            if (line.isEmpty() || line.startsWith("JL1HIST")) {
+                oldStored.append(line).append('\n');
+                continue;
+            }
+            int lastTab = line.lastIndexOf('\t');
+            oldStored.append(line, 0, lastTab).append('\n');
+        }
+        MessageHistory.Loaded oldLoaded =
+                MessageHistory.parse(oldStored.toString());
+        check("read-sync old history loads, seqs unknown",
+                oldLoaded.skipped == 0
+                && oldLoaded.history.size() == 2
+                && oldLoaded.history.records().get(0)
+                        .logSeqList().isEmpty()
+                && oldLoaded.history.records().get(0).unread);
+        java.util.List<MessageHistory.Record> changed =
+                loaded.history.markReadCollect("19XX02");
+        check("read-sync markReadCollect returns seqs to sync",
+                changed.size() == 1
+                && changed.get(0).logSeqList()
+                        .equals(Arrays.asList(41L, 42L))
+                && loaded.history.unreadCounts().isEmpty());
+
+        // ---- client: old firmware never sees sub-op 7
+        BtHarness hold = new BtHarness();
+        hold.helloCaps = capsOld;
+        hold.responder = logResponder(hold, fakeLog(1, 9, 1), 10);
+        hold.connect();
+        int[] oldStatus = {-99};
+        hold.client.jl1ReadSync(new long[]{5},
+                (status, answer) -> oldStatus[0] = status);
+        check("read-sync old firmware: refused, nothing sent",
+                !hold.client.hasReadSync()
+                && oldStatus[0] == FerriteLink.STATUS_REFUSED
+                && readSyncFrames(hold) == 0);
+
+        // ---- client: 16-seq batch fragments and confirms
+        BtHarness hf = new BtHarness();
+        hf.helloCaps = capsFull;
+        hf.responder = logResponder(hf, fakeLog(1, 9, 1), 10);
+        hf.connect();
+        long[] seqs16 = new long[16];
+        for (int i = 0; i < 16; i++) seqs16[i] = 100 + i;
+        int[] fragStatus = {-99};
+        FerriteLink.ReadSyncAnswer[] fragAnswer = {null};
+        hf.client.jl1ReadSync(seqs16, (status, answer) -> {
+            fragStatus[0] = status;
+            fragAnswer[0] = answer;
+        });
+        java.util.List<FerriteLink.Frame> frags = hf.fragFrames();
+        check("read-sync 66 B batch link-fragmented (3 frames)",
+                frags.size() == 1
+                && frags.get(0).payload[3] == 3
+                && hf.wireLens.get(hf.wireLens.size() - 1) <= 40);
+        hf.ackFragment(frags.get(0), FerriteLink.FRAG_ACK_STORED);
+        hf.ackFragment(hf.fragFrames().get(1),
+                FerriteLink.FRAG_ACK_STORED);
+        FerriteLink.Frame lastFrag = hf.fragFrames().get(2);
+        hf.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, lastFrag.seq,
+                new byte[]{0, 16, 2, 0, (byte) 200, 0, 0, 0}));
+        check("read-sync fragmented answer confirmed once",
+                fragStatus[0] == FerriteLink.STATUS_OK
+                && fragAnswer[0] != null
+                && fragAnswer[0].marked == 16
+                && fragAnswer[0].unseen == 2
+                && fragAnswer[0].topSeq == 200
+                && hf.console.toString()
+                        .contains("read-sync ok · marked 16"));
+
+        // ---- client: no-fragment caps, 7-seq batch whole
+        BtHarness hn = new BtHarness();
+        hn.helloCaps = capsNoFrag;
+        hn.responder = logResponder(hn, fakeLog(1, 9, 1), 10);
+        hn.connect();
+        ReadSync.PendingSeen pend7 = new ReadSync.PendingSeen();
+        for (long i = 1; i <= 9; i++) pend7.add(i);
+        long[] batch7 = ReadSync.nextBatch(pend7, capsNoFrag);
+        int[] noFragStatus = {-99};
+        hn.client.jl1ReadSync(batch7,
+                (status, answer) -> noFragStatus[0] = status);
+        check("read-sync no-fragment batch is 7, whole frame",
+                batch7.length == 7 && readSyncFrames(hn) == 1
+                && hn.fragFrames().isEmpty()
+                && hn.wireLens.get(hn.wireLens.size() - 1) <= 40);
+        FerriteLink.Frame rsFrame = null;
+        for (FerriteLink.Frame r : hn.requests) {
+            if (r.type == FerriteLink.JL1
+                    && (r.payload[0] & 0xFF)
+                            == FerriteLink.JL1_READ_SYNC) {
+                rsFrame = r;
+            }
+        }
+        hn.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, rsFrame.seq,
+                new byte[]{0, 7, 0, 0, 10, 0, 0, 0}));
+        check("read-sync whole-frame answer confirmed",
+                noFragStatus[0] == FerriteLink.STATUS_OK);
+
+        // ---- client: read-sync yields to send + renew
+        BtHarness hp = new BtHarness();
+        hp.helloCaps = capsFull;
+        hp.responder = logResponder(hp, fakeLog(1, 9, 1), 10);
+        hp.connect();
+        hp.client.jl1Send("19XX02", "held send",
+                (status, text) -> { });
+        int[] prioStatus = {-99};
+        hp.client.jl1ReadSync(new long[]{5},
+                (status, answer) -> prioStatus[0] = status);
+        check("read-sync queued behind held send",
+                readSyncFrames(hp) == 0);
+        hp.advance(8000); // subscribe renew timer
+        hp.answerQueued(hp.lastJl1Send());
+        // Renew (PRIO_RENEW) must go before read-sync: the
+        // renew frame precedes the read-sync frame on the wire.
+        int renewAt = -1;
+        int syncAt = -1;
+        for (int i = 0; i < hp.requests.size(); i++) {
+            FerriteLink.Frame r = hp.requests.get(i);
+            if (r.type == FerriteLink.SUBSCRIBE
+                    && r.payload.length >= 3
+                    && (r.payload[2] & 1) != 0) {
+                renewAt = i;
+            }
+            if (r.type == FerriteLink.JL1
+                    && (r.payload[0] & 0xFF)
+                            == FerriteLink.JL1_READ_SYNC) {
+                syncAt = i;
+            }
+        }
+        check("read-sync yields to subscribe renew",
+                renewAt >= 0 && syncAt > renewAt);
+        // The read-sync frame follows the renew answer.
+        check("read-sync sent after renew, not before",
+                prioStatus[0] == -99);
+
+        // ---- client: busy answer, no auto-retry storm
+        BtHarness hbusy = new BtHarness();
+        hbusy.helloCaps = capsFull;
+        hbusy.responder = logResponder(hbusy, fakeLog(1, 9, 1), 10);
+        hbusy.connect();
+        int[] busyStatus = {-99};
+        hbusy.client.jl1ReadSync(new long[]{5},
+                (status, answer) -> busyStatus[0] = status);
+        FerriteLink.Frame busyFrame = null;
+        for (FerriteLink.Frame r : hbusy.requests) {
+            if (r.type == FerriteLink.JL1
+                    && (r.payload[0] & 0xFF)
+                            == FerriteLink.JL1_READ_SYNC) {
+                busyFrame = r;
+            }
+        }
+        hbusy.client.feed(FerriteLink.buildFrame(
+                FerriteLink.JL1 | FerriteLink.ANSWER, busyFrame.seq,
+                new byte[]{FerriteLink.STATUS_BUSY, 'b', 'u', 's',
+                        'y'}));
+        hbusy.advance(60000);
+        check("read-sync busy: callback, no retry storm",
+                busyStatus[0] == FerriteLink.STATUS_BUSY
+                && readSyncFrames(hbusy) == 1);
+
+        // ---- catch-up paging: 20 missed, oldest first, no dupes
+        BtHarness hc = new BtHarness();
+        hc.helloCaps = capsFull;
+        hc.responder = logResponder(hc, fakeLog(1, 30, 1), 31);
+        hc.client.setResumeLogSeq(10);
+        hc.connect();
+        boolean catchUpOrder = hc.heardLogs.size() == 20;
+        for (int i = 0; i < hc.heardLogs.size(); i++) {
+            catchUpOrder &= hc.heardLogs.get(i).seq == 11 + i
+                    && !hc.heardLive.get(i);
+        }
+        check("catch-up paging delivers 20 missed oldest first",
+                catchUpOrder
+                && hc.client.lastDeliveredSeq() == 30
+                && hc.cursors.contains(30L),
+                "heard " + hc.heardLogs.size());
+        // Duplicate push of a caught-up record: seen-notify only.
+        byte[] dupRec = logRecordBytes(25, FerriteLink.SRC_JL1, 1,
+                "19XX02", "msg 25");
+        byte[] dupEvent = new byte[1 + dupRec.length];
+        dupEvent[0] = FerriteLink.EVENT_LOG;
+        System.arraycopy(dupRec, 0, dupEvent, 1, dupRec.length);
+        int seenBefore = hc.seenLogs.size();
+        hc.client.feed(FerriteLink.buildFrame(
+                FerriteLink.EVENT, 9, dupEvent));
+        check("catch-up duplicate deduped, flag reported",
+                hc.heardLogs.size() == 20
+                && hc.seenLogs.size() == seenBefore + 1
+                && hc.seenLogs.get(hc.seenLogs.size() - 1).seq
+                        == 25);
+
+        // ---- catch-up bound: 190 missed, newest 128 delivered
+        BtHarness hb2 = new BtHarness();
+        hb2.helloCaps = capsFull;
+        hb2.responder = logResponder(hb2, fakeLog(1, 200, 1), 201);
+        hb2.client.setResumeLogSeq(10);
+        hb2.connect();
+        check("catch-up bounded at 128 newest",
+                hb2.heardLogs.size() == ReadSync.MAX_CATCHUP
+                && hb2.heardLogs.get(0).seq
+                        == 201 - ReadSync.MAX_CATCHUP
+                && hb2.heardLogs.get(hb2.heardLogs.size() - 1).seq
+                        == 200
+                && hb2.client.lastDeliveredSeq() == 200,
+                "heard " + hb2.heardLogs.size());
+
+        // ---- first connect: seed past, flags still reported
+        BtHarness hfirst = new BtHarness();
+        hfirst.helloCaps = capsFull;
+        hfirst.responder = logResponder(hfirst,
+                fakeLog(42, 49, 1), 50);
+        hfirst.connect();
+        check("first connect seeds past history",
+                hfirst.heardLogs.isEmpty()
+                && hfirst.client.lastDeliveredSeq() == 49
+                && !hfirst.seenLogs.isEmpty());
+
+        // ---- up to date: read-on-radio flag reconciles
+        BtHarness hup = new BtHarness();
+        hup.helloCaps = capsFull;
+        java.util.List<byte[]> upLog = new java.util.ArrayList<>();
+        upLog.add(logRecordBytes(12, FerriteLink.SRC_JL1, 1,
+                "19XX02", "still unread"));
+        upLog.add(logRecordBytes(13, FerriteLink.SRC_JL1, 0,
+                "19XX02", "read on radio"));
+        hup.responder = logResponder(hup, upLog, 14);
+        hup.client.setResumeLogSeq(13);
+        hup.connect();
+        boolean flagSeen = false;
+        for (FerriteLink.LogRecord r : hup.seenLogs) {
+            if (r.seq == 13 && !r.isUnread()) flagSeen = true;
+        }
+        check("up-to-date seed reports read-on-radio flag",
+                hup.heardLogs.isEmpty() && flagSeen
+                && hup.client.lastDeliveredSeq() == 13);
+
+        // ---- radio reset: top backwards, reused seqs deliver
+        BtHarness hreset = new BtHarness();
+        hreset.helloCaps = capsFull;
+        java.util.List<byte[]> resetLog =
+                new java.util.ArrayList<>();
+        resetLog.add(logRecordBytes(3, FerriteLink.SRC_JL1, 1,
+                "19XX02", "new after reset A"));
+        resetLog.add(logRecordBytes(4, FerriteLink.SRC_JL1, 1,
+                "19XX02", "new after reset B"));
+        hreset.responder = logResponder(hreset, resetLog, 5);
+        hreset.client.setResumeLogSeq(100);
+        hreset.connect();
+        check("radio reset: reset signalled, window delivered",
+                hreset.resets.equals(Arrays.asList(5L))
+                && hreset.heardLogs.size() == 2
+                && hreset.heardLogs.get(0).seq == 3
+                && hreset.heardLogs.get(1).seq == 4
+                && hreset.heardLogs.get(0).isUnread()
+                && hreset.client.lastDeliveredSeq() == 4
+                && hreset.cursors.contains(4L));
+
+        // ---- poll: new record + flag flip on known record
+        BtHarness hpoll = new BtHarness();
+        hpoll.helloCaps = capsFull;
+        final java.util.List<byte[]> pollLog =
+                new java.util.ArrayList<>();
+        pollLog.add(logRecordBytes(10, FerriteLink.SRC_JL1, 1,
+                "19XX02", "msg 10"));
+        final long[] pollTop = {11};
+        hpoll.responder = req -> {
+            if (req.type == FerriteLink.LOG_READ) {
+                return fakeLogPage(pollLog, pollTop[0], req);
+            }
+            return logResponder(hpoll, pollLog, pollTop[0])
+                    .answer(req);
+        };
+        hpoll.client.setResumeLogSeq(10);
+        hpoll.connect();
+        // Operator reads seq 10 on the radio; seq 11 arrives.
+        pollLog.set(0, logRecordBytes(10, FerriteLink.SRC_JL1, 0,
+                "19XX02", "msg 10"));
+        pollLog.add(logRecordBytes(11, FerriteLink.SRC_JL1, 1,
+                "19XX02", "msg 11"));
+        pollTop[0] = 12;
+        int seenBeforePoll = hpoll.seenLogs.size();
+        hpoll.advance(15000); // LOG_READ poll
+        boolean pollFlag = false;
+        for (int i = seenBeforePoll; i < hpoll.seenLogs.size();
+                i++) {
+            FerriteLink.LogRecord r = hpoll.seenLogs.get(i);
+            if (r.seq == 10 && !r.isUnread()) pollFlag = true;
+        }
+        check("poll delivers new, reports read-on-radio flag",
+                hpoll.heardLogs.size() == 1
+                && hpoll.heardLogs.get(0).seq == 11
+                && pollFlag);
+
+        // ---- app restart + reconnect reconciliation
+        // Before restart: seq 41 unread in history, seq 40 seen
+        // with pending sync, cursor 41. After restart (fresh
+        // instances from the same stored state): badge intact,
+        // pending intact, reconnect sends pending, catch-up
+        // delivers only the missed seq 42, and the still-set
+        // radio flag for seen seq 40 cannot resurrect it.
+        MessageHistory beforeRestart = new MessageHistory();
+        MessageHistory.Record seenRec =
+                new MessageHistory.Record();
+        seenRec.chatKey = "*";
+        seenRec.from = "19XX03";
+        seenRec.text = "seen before restart";
+        seenRec.unread = false;
+        seenRec.at = 1000;
+        seenRec.setLogSeqs(Arrays.asList(40L));
+        beforeRestart.add(seenRec);
+        MessageHistory.Record unreadRec2 =
+                new MessageHistory.Record();
+        unreadRec2.chatKey = "19XX02";
+        unreadRec2.from = "19XX02";
+        unreadRec2.text = "unread before restart";
+        unreadRec2.unread = true;
+        unreadRec2.at = 2000;
+        unreadRec2.setLogSeqs(Arrays.asList(41L));
+        beforeRestart.add(unreadRec2);
+        ReadSync.PendingSeen pendingBefore =
+                new ReadSync.PendingSeen();
+        pendingBefore.add(40);
+        String storedHistory = beforeRestart.serialize();
+        String storedPending = pendingBefore.encode();
+        long storedCursor = 41;
+
+        MessageHistory.Loaded afterRestart =
+                MessageHistory.parse(storedHistory);
+        ReadSync.PendingSeen pendingAfter =
+                ReadSync.PendingSeen.decode(storedPending);
+        check("app restart: badge+pending+cursor intact",
+                afterRestart.history.unreadCounts()
+                        .get(UnreadChats.ALL) == 1
+                && pendingAfter.list().equals(Arrays.asList(40L))
+                && storedCursor == 41);
+
+        BtHarness hr = new BtHarness();
+        hr.helloCaps = capsFull;
+        java.util.List<byte[]> restartLog =
+                new java.util.ArrayList<>();
+        restartLog.add(logRecordBytes(40, FerriteLink.SRC_JL1, 1,
+                "19XX03", "seen before restart"));
+        restartLog.add(logRecordBytes(41, FerriteLink.SRC_JL1, 1,
+                "19XX02", "unread before restart"));
+        restartLog.add(logRecordBytes(42, FerriteLink.SRC_JL1, 1,
+                "19XX02", "missed while app was gone"));
+        final BtHarness.Responder baseResponder =
+                logResponder(hr, restartLog, 43);
+        hr.responder = req -> {
+            if (req.type == FerriteLink.JL1
+                    && (req.payload[0] & 0xFF)
+                            == FerriteLink.JL1_READ_SYNC) {
+                return new byte[]{0, 1, 2, 0, 43, 0, 0, 0};
+            }
+            return baseResponder.answer(req);
+        };
+        hr.client.setResumeLogSeq(storedCursor);
+        hr.connect();
+        check("app restart reconnect: only missed delivered",
+                hr.heardLogs.size() == 1
+                && hr.heardLogs.get(0).seq == 42
+                && hr.client.lastDeliveredSeq() == 42);
+        // Pending flush after reconnect (MainActivity onReady).
+        int[] restartSyncStatus = {-99};
+        long[] restartBatch = ReadSync.nextBatch(pendingAfter,
+                capsFull);
+        hr.client.jl1ReadSync(restartBatch, (status, answer) -> {
+            restartSyncStatus[0] = status;
+            if (status == FerriteLink.STATUS_OK) {
+                java.util.List<Long> sentSeqs =
+                        new java.util.ArrayList<>();
+                for (long seq : restartBatch) sentSeqs.add(seq);
+                pendingAfter.removeAll(sentSeqs);
+            }
+        });
+        check("app restart reconnect: pending sent + confirmed",
+                restartSyncStatus[0] == FerriteLink.STATUS_OK
+                && pendingAfter.isEmpty()
+                && readSyncFrames(hr) == 1);
+        // Seen seq 40 flag still set on radio: no resurrect.
+        check("app restart: seen message not resurrected",
+                !ReadSync.clearUnreadFromRadioFlag(false, true,
+                        true)
+                && afterRestart.history.unreadCounts()
+                        .get(UnreadChats.ALL) == 1);
+
+        // ---- disconnect with read-sync queued: callback once,
+        // pending retained caller-side for reconnect
+        BtHarness hd = new BtHarness();
+        hd.helloCaps = capsFull;
+        hd.responder = logResponder(hd, fakeLog(1, 9, 1), 10);
+        hd.connect();
+        hd.client.jl1Send("19XX02", "held", (status, text) -> { });
+        int[] dropCalls = {0};
+        int[] dropStatus = {-99};
+        hd.client.jl1ReadSync(new long[]{5}, (status, answer) -> {
+            dropCalls[0]++;
+            dropStatus[0] = status;
+        });
+        hd.client.onTransportDown();
+        check("read-sync drop: callback once with failure",
+                dropCalls[0] == 1 && dropStatus[0] == -1);
+    }
+
     private static void v0239Tests() {
         // ---- policy: minutes-long automatic budgets
         check("busy budget is minutes not seconds",
@@ -9562,6 +10328,7 @@ public class Jl1Test {
         v0237Tests();
         v0238Tests();
         v0239Tests();
+        readSyncTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);
