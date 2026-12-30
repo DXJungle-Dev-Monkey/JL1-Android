@@ -21,7 +21,7 @@ Talkie 950 Pro.
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.40.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.40.apk)**
+**[JL1Chat-v0.2.41.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.40 is
-`c7dab89f5cb3b8ff7d7f97fb5eb87b824eec5ae547c83ac8dabbf54607e9589d`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.41 is
+`4e6c165fe67f17472a064d68ab449fabd98aecc5128094416e7c6ab6f5e91d05`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.40.apk`.
+  `JL1Chat-v0.2.41.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -276,7 +276,7 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.40.apk` heet en volledig is gedownload
+het bestand echt `JL1Chat-v0.2.41.apk` heet en volledig is gedownload
 (1.7 MB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**
@@ -313,7 +313,7 @@ telefoon bewaard — de historie komt na een herstart terug.
 - Broncode en releases: [github.com/DXJungle-Dev-Monkey/JL1-Android](https://github.com/DXJungle-Dev-Monkey/JL1-Android)
 - Het JL1-protocol: [github.com/DXJungle-Dev-Monkey/JungleLink-JL1](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1)
 - Monkey Talkie 950 Pro firmware: [github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)
-- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.20): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
+- Monkey Talkie web flash tool (JL1 Chat Edition v1.0.21): [dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/)
 
 JL1 Chat wordt ontwikkeld door **DX Jungle (Dev-Monkey)** —
 [dxjungle.nl](https://dxjungle.nl). *Keep things Monkey Proof.* 🍌
