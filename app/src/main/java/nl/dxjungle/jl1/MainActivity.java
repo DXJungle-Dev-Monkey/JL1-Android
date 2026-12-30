@@ -374,6 +374,7 @@ public class MainActivity extends Activity {
     static final int TAB_QUICK = 2;
     static final int TAB_BBS = 3;
     static final int TAB_SETTINGS = 4;
+    static final int TAB_BANANAS = 5;
 
     // JungleBBS internet client (v0.2.23, BBS tab): terminal
     // state lives here so switching tabs keeps the session
@@ -491,6 +492,31 @@ public class MainActivity extends Activity {
     private VuBarView vuRx;
     private VuBarView vuTx;
     private FrameLayout scopeOverlay;
+    /**
+     * Band-scope waterfall over Bluetooth (v0.2.41,
+     * Ferrite LINK-84): the radio's swept-RSSI scope
+     * streamed to the app. No caps bit exists, so the
+     * entry strip only appears after a read probe answers
+     * Ok on this session; UnknownType hides it (old
+     * firmware). Running it opens the scope screen on the
+     * radio and pauses JL1 receive/auto-TX there, so it
+     * starts only on an explicit tap, stops before any
+     * chat send, on leaving the view, on backgrounding
+     * and on disconnect. It never changes slot C's mode:
+     * JL1 stays selected, just paused. Probe/keepalive
+     * ride at the queue's lowest priority, behind chat,
+     * ACK traffic and the subscribe renew.
+     */
+    private LinearLayout btScopeRow;
+    private FrameLayout btScopeOverlay;
+    private ScopeWaterfallView btScopeView;
+    private TextView btScopeStatus;
+    private Button btScopeToggle;
+    private Boolean btScopeAvailable; // null = not probed
+    private boolean btScopeWantRunning;
+    private FerriteLink.ScopeHead btScopeHead;
+    private int btScopeStep10Hz = 1250; // 12.5 kHz
+    private Runnable btScopeKeepalive;
     /** Outstanding station pings (v0.2.37, audio path). */
     private final PingTracker pingTracker = new PingTracker();
     /** Open station popup's ping line/button, when shown. */
@@ -506,6 +532,21 @@ public class MainActivity extends Activity {
     private Button[] tabButtons;
     private ScrollView chatScroll;
     private LinearLayout chatList;
+    /**
+     * Chat scroll state (v0.2.41, ChatScrollPolicy):
+     * re-renders only follow to the bottom when the operator
+     * is already there, just sent something themselves
+     * (addOwnMessage), or (re)opened the chat page. Scrolled
+     * back, the position is restored after the rebuild and
+     * chatNewBelow counts what arrived underneath, shown on
+     * the pill above the composer. Catch-up bursts after a
+     * reconnect therefore never yank the reader away.
+     */
+    private boolean chatForceScrollBottom = true;
+    private String chatRenderedKey = "";
+    private int chatRenderedCount;
+    private int chatNewBelow;
+    private Button chatNewBelowButton;
     private EditText composer;
     private Button composerQuick;
     private TextView composerCounter;
@@ -694,6 +735,8 @@ public class MainActivity extends Activity {
         // stays untouched underneath); splash above that.
         scopeOverlay = buildScopeOverlay();
         rootFrame.addView(scopeOverlay);
+        btScopeOverlay = buildBtScopeOverlay();
+        rootFrame.addView(btScopeOverlay);
         rootFrame.addView(buildSplash(rootFrame));
         applyKeyboardInsets(rootFrame);
         setContentView(rootFrame);
@@ -710,6 +753,11 @@ public class MainActivity extends Activity {
             hideScopeOverlay();
             return;
         }
+        if (btScopeOverlay != null
+                && btScopeOverlay.getVisibility() == View.VISIBLE) {
+            hideBtScopeOverlay();
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -723,6 +771,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         activityResumed = false;
+        // Waterfall pauses JL1 on the radio: never leave it
+        // running behind a backgrounded app.
+        stopBtScope("Waterfall stopped (app in background)");
         persistHistory();
         super.onPause();
     }
@@ -2079,6 +2130,15 @@ public class MainActivity extends Activity {
     private void executeBtSend(Msg m, SendRouter.Route route,
                                String text, int quickIndex,
                                String label, BtSendDone completion) {
+        // The band scope pauses JL1 TX on the radio, so a
+        // chat send stops the waterfall first (STOP rides
+        // ahead of this send in the link queue). A beacon
+        // is exempt: it queues on the radio and goes out
+        // once the scope stops, instead of killing the
+        // waterfall the operator is watching.
+        if (!"Beacon".equals(label)) {
+            stopBtScope("Waterfall stopped to send");
+        }
         String dst = m.dst;
         if (!bt.isReady()) {
             m.status = "not sent — Monkey Talkie not connected (Settings)";
@@ -2443,7 +2503,12 @@ public class MainActivity extends Activity {
                         MainActivity.this, btStatusText);
                 if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
                 if (currentTab == TAB_BBS) showTab(TAB_BBS);
+                probeBtScope();
             });
+        }
+        @Override public void onScopeEvent(
+                FerriteLink.ScopeEvent event) {
+            ui.post(() -> handleBtScopeEvent(event));
         }
         @Override public void onAuthNeeded() {
             ui.post(() -> {
@@ -2465,6 +2530,7 @@ public class MainActivity extends Activity {
                 // Never became ready = stop, as before.
                 reconnectBackoff.noteDisconnected(
                         System.currentTimeMillis());
+                resetBtScopeForDisconnect();
                 ferrite.onTransportDown();
                 bt.disconnect();
                 if (autoReconnectAllowed()) {
@@ -3340,6 +3406,13 @@ public class MainActivity extends Activity {
 
     /** Own message: in its chat and in All messages, never unread. */
     private void addOwnMessage(String dst, Msg m) {
+        // Own send always lands in view (scroll policy) —
+        // but only in the chat it belongs to, never as a
+        // yank in an unrelated chat being read.
+        if (dst.equals(currentChat)
+                || UnreadChats.ALL.equals(currentChat)) {
+            chatForceScrollBottom = true;
+        }
         m.chatKey = dst;
         m.unread = false;
         chatFor(dst).add(m);
@@ -4430,6 +4503,26 @@ public class MainActivity extends Activity {
                         + "and waterfall");
         vuRow.setOnClickListener(v -> showScopeOverlay());
         header.addView(vuRow);
+        // Band-scope waterfall entry (Monkey Talkie mode):
+        // hidden until the LINK-84 probe answers Ok on this
+        // session, so old firmware never sees a dead button.
+        btScopeRow = new LinearLayout(this);
+        btScopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        btScopeRow.setGravity(Gravity.CENTER_VERTICAL);
+        btScopeRow.setPadding(dp(14), dp(5), dp(14), dp(7));
+        btScopeRow.setBackgroundColor(Color.parseColor("#101A12"));
+        TextView btScopeLabel = text(
+                "📻 Waterfall — radio band scope", 13, MUTED);
+        btScopeRow.addView(btScopeLabel,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btScopeRow.addView(text("⤢", 14, MUTED));
+        btScopeRow.setContentDescription(
+                "Radio band scope waterfall over Bluetooth. "
+                        + "Tap to open");
+        btScopeRow.setOnClickListener(v -> showBtScopeOverlay());
+        btScopeRow.setVisibility(View.GONE);
+        header.addView(btScopeRow);
         root.addView(header);
 
         // Scope + waterfall live in the tap-to-open overlay
@@ -4445,7 +4538,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Dark bottom bar like the mockup: Chat / Stations /
-        // BBS / Settings, yellow for the open tab. Quick Send
+        // BBS / Bananas / Settings, yellow for the open tab.
+        // Bananas (v0.2.41) just shows a banana. Quick Send
         // has no tab any more — the composer's + opens the
         // templates — but its page stays reachable from the
         // chooser's Edit button, so the hidden button keeps
@@ -4454,18 +4548,21 @@ public class MainActivity extends Activity {
         tabs.setBackgroundColor(HEADER_BG);
         tabs.setPadding(0, dp(2), 0, dp(2));
         String[] names = {"💬 Chat", "📻 Stations",
-                "Quick Send", "📋 BBS", "⚙ Settings"};
+                "Quick Send", "📋 BBS", "⚙ Settings",
+                "🍌 Bananas"};
         tabButtons = new Button[names.length];
         for (int i = 0; i < names.length; i++) {
             final int index = i;
             Button b = new Button(this);
             b.setText(names[i]);
-            b.setTextSize(13);
+            // Five visible tabs in Monkey Talkie mode:
+            // keep labels whole on small screens.
+            b.setTextSize(12);
             b.setAllCaps(false);
             b.setSingleLine(true);
             b.setMinWidth(0);
             b.setMinimumWidth(0);
-            b.setPadding(dp(2), dp(8), dp(2), dp(8));
+            b.setPadding(dp(1), dp(8), dp(1), dp(8));
             b.setBackgroundColor(Color.TRANSPARENT);
             b.setOnClickListener(v -> showTab(index));
             if (i == TAB_QUICK) b.setVisibility(View.GONE);
@@ -4563,9 +4660,10 @@ public class MainActivity extends Activity {
                                 ? View.GONE : View.VISIBLE);
             }
             if (KeyboardInsets.isKeyboardVisible(ime.bottom)
-                    && chatScroll != null) {
+                    && chatScroll != null && chatNearBottom()) {
                 // Chat list just shrank: keep the last message
-                // (and the composer under it) in view.
+                // in view — only when the operator was already
+                // at the bottom, never yank a reader back.
                 chatScroll.post(() ->
                         chatScroll.fullScroll(View.FOCUS_DOWN));
             }
@@ -4585,7 +4683,7 @@ public class MainActivity extends Activity {
                 imm.showSoftInput(composer,
                         InputMethodManager.SHOW_IMPLICIT);
             }
-            if (chatScroll != null) {
+            if (chatScroll != null && chatNearBottom()) {
                 chatScroll.post(() ->
                         chatScroll.fullScroll(View.FOCUS_DOWN));
             }
@@ -4623,6 +4721,391 @@ public class MainActivity extends Activity {
                     ? View.VISIBLE : View.GONE);
         }
         if (!audioMode) hideScopeOverlay();
+        if (audioMode) {
+            // Audio mode: no radio scope; stop + hide it.
+            stopBtScope(null);
+            if (btScopeOverlay != null) {
+                btScopeOverlay.setVisibility(View.GONE);
+            }
+        }
+        refreshBtScopeRow();
+    }
+
+    /** Entry strip only in BT mode, probed available, ready. */
+    private void refreshBtScopeRow() {
+        if (btScopeRow == null) return;
+        boolean show = connectionMode == 1
+                && Boolean.TRUE.equals(btScopeAvailable)
+                && bt != null && bt.isReady();
+        btScopeRow.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    /**
+     * LINK-84 probe after each ready session: an empty
+     * SCOPE read opens nothing. Ok = waterfall entry
+     * appears; UnknownType = this firmware has no scope,
+     * entry stays hidden; anything else stays hidden and
+     * is retried on the next session, never in a loop.
+     * Lowest queue priority: chat/renew go first.
+     */
+    private void probeBtScope() {
+        if (connectionMode != 1 || bt == null || !bt.isReady()) {
+            return;
+        }
+        btScopeAvailable = null;
+        refreshBtScopeRow();
+        ferrite.scopeRead((status, head, reason) -> ui.post(() -> {
+            if (status == FerriteLink.STATUS_OK && head != null) {
+                btScopeAvailable = Boolean.TRUE;
+                btScopeHead = head;
+                btConsole("Radio band scope (waterfall) "
+                        + "available over Bluetooth");
+            } else if (status
+                    == FerriteLink.STATUS_UNKNOWN_TYPE) {
+                btScopeAvailable = Boolean.FALSE;
+                btConsole("Radio firmware has no band scope "
+                        + "(waterfall) — entry hidden");
+            } else {
+                btScopeAvailable = null;
+                btConsole("Band scope probe not answered ("
+                        + FerriteLink.statusName(status)
+                        + ") — waterfall entry hidden for now");
+            }
+            refreshBtScopeRow();
+            updateBtScopeUi();
+        }));
+    }
+
+    private FrameLayout buildBtScopeOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(Color.argb(170, 4, 10, 6));
+        overlay.setVisibility(View.GONE);
+        overlay.setOnClickListener(v -> hideBtScopeOverlay());
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(rounded(PANEL, dp(16), LINE));
+        card.setPadding(dp(12), dp(10), dp(12), dp(12));
+        card.setOnClickListener(v -> { });
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("📻 Waterfall — radio band scope",
+                16, TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = new Button(this);
+        close.setText("✕");
+        close.setTextSize(16);
+        close.setAllCaps(false);
+        close.setMinWidth(0);
+        close.setMinimumWidth(0);
+        close.setPadding(dp(14), dp(4), dp(14), dp(6));
+        close.setTextColor(TEXT);
+        close.setBackground(rounded(SECONDARY, dp(12),
+                SECONDARY_BORDER));
+        close.setContentDescription("Close waterfall");
+        close.setOnClickListener(v -> hideBtScopeOverlay());
+        titleRow.addView(close);
+        card.addView(titleRow);
+        // Honest warning first: this is the radio's scope,
+        // and JL1 pauses while it runs.
+        TextView warn = text(
+                "⚠ Starting opens the scope screen on the "
+                        + "radio. While it runs, JL1 receive and "
+                        + "automatic transmit (ACK/repeat) pause "
+                        + "on the radio. Sending a chat stops "
+                        + "the waterfall first.",
+                13, AMBER);
+        warn.setPadding(0, dp(4), 0, dp(4));
+        card.addView(warn);
+        btScopeStatus = text("", 13, MUTED);
+        card.addView(btScopeStatus);
+        btScopeView = new ScopeWaterfallView(this);
+        LinearLayout.LayoutParams viewLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(360));
+        viewLp.topMargin = dp(8);
+        card.addView(btScopeView, viewLp);
+        // Step choices (contract: tuning steps from 5 kHz).
+        LinearLayout stepRow = new LinearLayout(this);
+        stepRow.setOrientation(LinearLayout.HORIZONTAL);
+        stepRow.setGravity(Gravity.CENTER_VERTICAL);
+        stepRow.setPadding(0, dp(8), 0, 0);
+        stepRow.addView(text("Step ", 13, MUTED));
+        int[] steps = {500, 625, 1250, 2500};
+        String[] stepNames = {"5", "6.25", "12.5", "25"};
+        for (int i = 0; i < steps.length; i++) {
+            final int step = steps[i];
+            Button b = new Button(this);
+            b.setText(stepNames[i] + " kHz");
+            b.setTextSize(12);
+            b.setAllCaps(false);
+            b.setSingleLine(true);
+            b.setMinWidth(0);
+            b.setMinimumWidth(0);
+            b.setPadding(dp(8), dp(6), dp(8), dp(6));
+            b.setTextColor(TEXT);
+            b.setBackground(rounded(SECONDARY, dp(12),
+                    SECONDARY_BORDER));
+            b.setOnClickListener(v -> {
+                btScopeStep10Hz = step;
+                if (btScopeWantRunning) startBtScope();
+                updateBtScopeUi();
+            });
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            1f);
+            lp.leftMargin = dp(6);
+            stepRow.addView(b, lp);
+        }
+        card.addView(stepRow);
+        btScopeToggle = actionButton("▶ Start waterfall");
+        btScopeToggle.setOnClickListener(v -> {
+            if (btScopeWantRunning) {
+                stopBtScope("Waterfall stopped");
+            } else {
+                startBtScope();
+            }
+        });
+        card.addView(btScopeToggle);
+        FrameLayout.LayoutParams cardLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER);
+        cardLp.setMargins(dp(14), dp(24), dp(14), dp(24));
+        overlay.addView(card, cardLp);
+        return overlay;
+    }
+
+    private void showBtScopeOverlay() {
+        if (connectionMode != 1 || btScopeOverlay == null
+                || !Boolean.TRUE.equals(btScopeAvailable)) {
+            return;
+        }
+        btScopeOverlay.setVisibility(View.VISIBLE);
+        btScopeOverlay.bringToFront();
+        // Refresh the head (running on radio? joined?) at
+        // lowest priority; opening alone starts nothing.
+        ferrite.scopeRead((status, head, reason) -> ui.post(() -> {
+            if (status == FerriteLink.STATUS_OK && head != null) {
+                btScopeHead = head;
+            }
+            updateBtScopeUi();
+        }));
+        updateBtScopeUi();
+    }
+
+    private void hideBtScopeOverlay() {
+        // Leaving the view stops our scope (JL1 resumes).
+        stopBtScope(null);
+        if (btScopeOverlay != null) {
+            btScopeOverlay.setVisibility(View.GONE);
+        }
+    }
+
+    private void startBtScope() {
+        if (connectionMode != 1 || bt == null || !bt.isReady()) {
+            setBtScopeStatus("Monkey Talkie not connected");
+            return;
+        }
+        btScopeWantRunning = true;
+        setBtScopeStatus("Starting waterfall on the radio…");
+        updateBtScopeUi();
+        // Centre on the radio-reported JL1 frequency when
+        // known, else 0 = the radio's active slot. Bars 60
+        // is full resolution at normal Bluetooth pacing.
+        long centre = radioStatus != null
+                && radioStatus.freq10Hz > 0
+                ? radioStatus.freq10Hz : 0;
+        ferrite.scopeStart(centre, btScopeStep10Hz, 60,
+                (status, head, reason) -> ui.post(() -> {
+                    if (status == FerriteLink.STATUS_OK
+                            && head != null) {
+                        btScopeHead = head;
+                        if (btScopeView != null) {
+                            btScopeView.setHead(head);
+                        }
+                        setBtScopeStatus(head.running()
+                                && head.yours()
+                                ? "Waterfall running — JL1 "
+                                        + "receive/transmit "
+                                        + "paused on the radio"
+                                : "Scope state: " + scopeHeadText());
+                        scheduleBtScopeKeepalive();
+                    } else {
+                        btScopeWantRunning = false;
+                        setBtScopeStatus("Waterfall not started: "
+                                + (reason == null
+                                        || reason.isEmpty()
+                                        ? FerriteLink
+                                                .statusName(status)
+                                        : reason));
+                    }
+                    updateBtScopeUi();
+                }));
+    }
+
+    /**
+     * Stop our scope if wanted/running. {@code note} goes
+     * to the status line when non-null. Safe to call when
+     * nothing runs (no frame is sent then).
+     */
+    private void stopBtScope(String note) {
+        cancelBtScopeKeepalive();
+        if (!btScopeWantRunning) return;
+        btScopeWantRunning = false;
+        if (note != null) setBtScopeStatus(note);
+        updateBtScopeUi();
+        if (connectionMode == 1 && bt != null && bt.isReady()) {
+            ferrite.scopeStop((status, head, reason) ->
+                    ui.post(() -> {
+                        if (head != null) btScopeHead = head;
+                        if (status != FerriteLink.STATUS_OK) {
+                            btConsole("Waterfall stop answered "
+                                    + FerriteLink
+                                            .statusName(status)
+                                    + (reason == null
+                                            || reason.isEmpty()
+                                            ? "" : ": " + reason)
+                                    + " — the radio closes it "
+                                    + "itself after 10 s quiet");
+                        }
+                        updateBtScopeUi();
+                    }));
+        }
+    }
+
+    private void scheduleBtScopeKeepalive() {
+        cancelBtScopeKeepalive();
+        if (!btScopeWantRunning) return;
+        btScopeKeepalive = () -> {
+            if (!btScopeWantRunning) return;
+            // Empty read = keepalive + head refresh. The
+            // subscribe renew also counts as session
+            // traffic, so this never needs to jump the
+            // queue ahead of chat.
+            ferrite.scopeRead((status, head, reason) ->
+                    ui.post(() -> {
+                        if (status == FerriteLink.STATUS_OK
+                                && head != null) {
+                            btScopeHead = head;
+                            if (!head.running()
+                                    || !head.yours()) {
+                                btScopeWantRunning = false;
+                                setBtScopeStatus(
+                                        "Waterfall stopped on "
+                                                + "the radio");
+                            }
+                            updateBtScopeUi();
+                        }
+                    }));
+            scheduleBtScopeKeepalive();
+        };
+        ui.postDelayed(btScopeKeepalive, 5000);
+    }
+
+    private void cancelBtScopeKeepalive() {
+        if (btScopeKeepalive != null) {
+            ui.removeCallbacks(btScopeKeepalive);
+            btScopeKeepalive = null;
+        }
+    }
+
+    private void handleBtScopeEvent(
+            FerriteLink.ScopeEvent event) {
+        if (event == null || event.head == null) return;
+        btScopeHead = event.head;
+        if (!btScopeWantRunning) {
+            // Late event after STOP: reflect state, draw
+            // nothing, never auto-restart.
+            updateBtScopeUi();
+            return;
+        }
+        if (!event.head.running()) {
+            // BACK/PTT on the radio or quiet timeout.
+            btScopeWantRunning = false;
+            cancelBtScopeKeepalive();
+            setBtScopeStatus("Waterfall stopped on the radio "
+                    + "— JL1 receive/transmit resumed");
+            updateBtScopeUi();
+            return;
+        }
+        if (btScopeView != null
+                && btScopeOverlay != null
+                && btScopeOverlay.getVisibility()
+                        == View.VISIBLE) {
+            if (event.hasSweep()) {
+                btScopeView.pushSweep(event);
+            } else {
+                btScopeView.setHead(event.head);
+            }
+        }
+        updateBtScopeUi();
+    }
+
+    private void resetBtScopeForDisconnect() {
+        // The radio closes a link-opened scope itself on
+        // session end; locally forget everything and
+        // re-probe on the next ready session.
+        cancelBtScopeKeepalive();
+        btScopeWantRunning = false;
+        btScopeAvailable = null;
+        btScopeHead = null;
+        if (btScopeOverlay != null) {
+            btScopeOverlay.setVisibility(View.GONE);
+        }
+        refreshBtScopeRow();
+    }
+
+    private String scopeHeadText() {
+        FerriteLink.ScopeHead h = btScopeHead;
+        if (h == null) return "unknown";
+        if (!h.running()) return "not running";
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%.3f MHz",
+                h.centreMHz()));
+        sb.append(" · span ").append(String.format(Locale.US,
+                "%.0f kHz", h.spanKHz()));
+        sb.append(" · ").append(h.bars).append(" bars");
+        if (h.listening()) {
+            sb.append(" · listening ")
+                    .append(String.format(Locale.US, "%.3f MHz",
+                            h.listen10Hz * 10.0 / 1_000_000.0))
+                    .append(h.squelchOpen() ? " (open)" : "");
+        }
+        if (!h.yours()) {
+            sb.append(" · scope already running on radio");
+        }
+        return sb.toString();
+    }
+
+    private void setBtScopeStatus(String text) {
+        if (btScopeStatus != null) btScopeStatus.setText(text);
+    }
+
+    private void updateBtScopeUi() {
+        if (btScopeToggle != null) {
+            btScopeToggle.setText(btScopeWantRunning
+                    ? "■ Stop waterfall"
+                    : "▶ Start waterfall");
+        }
+        if (btScopeStatus != null && btScopeHead != null
+                && btScopeWantRunning) {
+            btScopeStatus.setText("Waterfall running — JL1 "
+                    + "paused on the radio · " + scopeHeadText());
+        } else if (btScopeStatus != null
+                && !btScopeWantRunning && btScopeHead != null
+                && btScopeHead.running()
+                && !btScopeHead.yours()) {
+            btScopeStatus.setText(
+                    "Scope already running on the radio — "
+                            + "Start joins it. " + scopeHeadText());
+        }
+        refreshBtScopeRow();
     }
 
     /**
@@ -4740,9 +5223,43 @@ public class MainActivity extends Activity {
             case 1: content.addView(buildStationsTab()); break;
             case 2: content.addView(buildQuickTab()); break;
             case TAB_BBS: content.addView(buildBbsTab()); break;
+            case TAB_BANANAS:
+                content.addView(buildBananasTab()); break;
             default: content.addView(buildSettingsTab()); break;
         }
         updateUnreadBadges();
+    }
+
+    /**
+     * Bananas (v0.2.41): the bottom-bar extra the
+     * operator asked for. It shows a banana. That is all it
+     * does — no radio, no settings, no hidden function.
+     * Keep things Monkey Proof. 🍌
+     */
+    private View buildBananasTab() {
+        LinearLayout page = page();
+        page.setBackgroundColor(CREAM);
+        page.setGravity(Gravity.CENTER);
+        TextView banana = text("🍌", 150, INK);
+        banana.setGravity(Gravity.CENTER);
+        banana.setContentDescription("A banana");
+        page.addView(banana, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView caption = text("Bananas", 22, INK);
+        caption.setGravity(Gravity.CENTER);
+        caption.setTypeface(Typeface.DEFAULT_BOLD);
+        page.addView(caption, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView sub = text(
+                "DX Jungle · dxjungle.nl — keep things "
+                        + "Monkey Proof", 13, INK_MUTED);
+        sub.setGravity(Gravity.CENTER);
+        page.addView(sub, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return page;
     }
 
     // ------------------------------------------------------------ Chats tab
@@ -4817,7 +5334,53 @@ public class MainActivity extends Activity {
         chatList.setOrientation(LinearLayout.VERTICAL);
         chatList.setPadding(dp(12), dp(8), dp(12), dp(8));
         chatScroll.addView(chatList);
-        page.addView(chatScroll, new LinearLayout.LayoutParams(
+        // (Re)opening the chat page — tab return or chat
+        // switch — starts at the newest message.
+        chatForceScrollBottom = true;
+        chatNewBelow = 0;
+        chatScroll.setOnScrollChangeListener(
+                (v, x, y, oldX, oldY) -> {
+                    // Reader scrolled back down themselves:
+                    // nothing is waiting below any more.
+                    if (chatNewBelow > 0 && chatNearBottom()) {
+                        chatNewBelow = 0;
+                        updateChatNewBelowPill();
+                    }
+                });
+        FrameLayout chatFrame = new FrameLayout(this);
+        chatFrame.addView(chatScroll, new FrameLayout
+                .LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+        // Subtle pill over the list bottom while scrolled
+        // back with new messages underneath; tap = jump.
+        chatNewBelowButton = new Button(this);
+        chatNewBelowButton.setAllCaps(false);
+        chatNewBelowButton.setSingleLine(true);
+        chatNewBelowButton.setTextSize(13);
+        chatNewBelowButton.setTypeface(Typeface.DEFAULT_BOLD);
+        chatNewBelowButton.setTextColor(YELLOW_TEXT);
+        chatNewBelowButton.setBackground(rounded(YELLOW, dp(18),
+                CREAM_LINE));
+        chatNewBelowButton.setPadding(dp(16), dp(6), dp(16),
+                dp(6));
+        chatNewBelowButton.setContentDescription(
+                "New messages below — tap to jump to them");
+        chatNewBelowButton.setVisibility(View.GONE);
+        chatNewBelowButton.setOnClickListener(v -> {
+            chatNewBelow = 0;
+            updateChatNewBelowPill();
+            if (chatScroll != null) {
+                chatScroll.post(() -> chatScroll
+                        .fullScroll(View.FOCUS_DOWN));
+            }
+        });
+        FrameLayout.LayoutParams pillLp = new FrameLayout
+                .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        pillLp.bottomMargin = dp(10);
+        chatFrame.addView(chatNewBelowButton, pillLp);
+        page.addView(chatFrame, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         composerCounter = text("", 12, INK_MUTED);
@@ -4873,7 +5436,8 @@ public class MainActivity extends Activity {
                 composerQuick.setVisibility(hasFocus
                         ? View.GONE : View.VISIBLE);
             }
-            if (hasFocus && chatScroll != null) {
+            if (hasFocus && chatScroll != null
+                    && chatNearBottom()) {
                 chatScroll.postDelayed(() ->
                         chatScroll.fullScroll(View.FOCUS_DOWN), 250);
             }
@@ -5024,8 +5588,42 @@ public class MainActivity extends Activity {
      * messages the destination rides along in the identity
      * line instead of a separate grouping header.
      */
+    /** True when the chat view sits (nearly) at the bottom. */
+    private boolean chatNearBottom() {
+        if (chatScroll == null || chatList == null) return true;
+        return ChatScrollPolicy.isNearBottom(
+                chatScroll.getScrollY(), chatScroll.getHeight(),
+                chatList.getHeight(),
+                dp(ChatScrollPolicy.NEAR_BOTTOM_DP));
+    }
+
+    private void updateChatNewBelowPill() {
+        if (chatNewBelowButton == null) return;
+        if (chatNewBelow > 0) {
+            chatNewBelowButton.setText(
+                    ChatScrollPolicy.indicatorLabel(chatNewBelow));
+            chatNewBelowButton.setVisibility(View.VISIBLE);
+            chatNewBelowButton.bringToFront();
+        } else {
+            chatNewBelowButton.setVisibility(View.GONE);
+        }
+    }
+
     private void refreshChat() {
         if (chatList == null) return;
+        // Scroll policy (v0.2.41): capture where the
+        // operator is BEFORE the rebuild. The old code
+        // full-scrolled on every render, so any incoming
+        // message, ACK tick or catch-up burst yanked a
+        // reader back to the last message.
+        final boolean sameChat =
+                currentChat.equals(chatRenderedKey);
+        final int prevCount = chatRenderedCount;
+        final boolean nearBottomBefore = chatNearBottom();
+        final int scrollYBefore = chatScroll == null
+                ? 0 : chatScroll.getScrollY();
+        final boolean forceBottom = chatForceScrollBottom
+                || !sameChat;
         chatList.removeAllViews();
         List<Msg> list = UnreadChats.ALL.equals(currentChat)
                 ? allMessages : chatFor(currentChat);
@@ -5193,8 +5791,33 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        if (chatScroll != null) {
-            chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+        int newCount = sameChat
+                ? Math.max(0, list.size() - prevCount) : 0;
+        chatRenderedKey = currentChat;
+        chatRenderedCount = list.size();
+        chatForceScrollBottom = false;
+        ChatScrollPolicy.Action action = ChatScrollPolicy
+                .decide(nearBottomBefore, forceBottom, newCount);
+        if (action == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM) {
+            chatNewBelow = 0;
+            updateChatNewBelowPill();
+            if (chatScroll != null) {
+                chatScroll.post(() -> chatScroll
+                        .fullScroll(View.FOCUS_DOWN));
+            }
+        } else {
+            if (action == ChatScrollPolicy.Action
+                    .KEEP_POSITION_NEW_BELOW) {
+                chatNewBelow += newCount;
+            }
+            updateChatNewBelowPill();
+            if (chatScroll != null) {
+                // The rebuild may have clamped scrollY while
+                // the list was empty; put the reader back
+                // exactly where they were.
+                chatScroll.post(() -> chatScroll
+                        .scrollTo(0, scrollYBefore));
+            }
         }
     }
 
@@ -7176,6 +7799,9 @@ public class MainActivity extends Activity {
     private void sendBbsFrameBt(byte[] frame, int type,
                                 String dst, int msgId,
                                 int fragIndex) {
+        // BBS frames are JL1 TX too: stop the waterfall
+        // (which pauses JL1 on the radio) before sending.
+        stopBtScope("Waterfall stopped to send");
         Jl1Protocol.Frame decoded =
                 Jl1Protocol.decodeFrame(frame);
         if (decoded == null) {
@@ -8550,7 +9176,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.40 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.41 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -8564,8 +9190,8 @@ public class MainActivity extends Activity {
                 + "random on this phone and kept for that "
                 + "callsign — avatars are local only and never "
                 + "go over the radio. Works with Monkey Talkie "
-                + "firmware v1.0.18; no firmware update needed "
-                + "for this app version.", 14, MUTED));
+                + "firmware v1.0.20; firmware v1.0.21 is "
+                + "recommended with this app version.", 14, MUTED));
         return scroll;
     }
 
@@ -8978,7 +9604,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.40\n"
+                + "App: v0.2.41\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -9074,6 +9700,7 @@ public class MainActivity extends Activity {
         btUserDisconnected = true;
         btEverReady = false;
         cancelReconnect();
+        resetBtScopeForDisconnect();
         ferrite.onTransportDown();
         bt.disconnect();
         BtForegroundService.stop(this);
@@ -9185,6 +9812,7 @@ public class MainActivity extends Activity {
                 // resetting) keeps climbing it.
                 reconnectBackoff.noteDisconnected(
                         System.currentTimeMillis());
+                resetBtScopeForDisconnect();
                 ferrite.onTransportDown();
                 // Link down: the beacon stops, it does not queue
                 // sends for a radio that is not there.
