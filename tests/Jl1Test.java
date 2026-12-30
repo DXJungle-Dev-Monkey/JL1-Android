@@ -63,6 +63,7 @@ import nl.dxjungle.jl1.GattWriteQueue;
 import nl.dxjungle.jl1.UnreadChats;
 import nl.dxjungle.jl1.ReconnectBackoff;
 import nl.dxjungle.jl1.ChatRouting;
+import nl.dxjungle.jl1.ChatScrollPolicy;
 import nl.dxjungle.jl1.SendRouter;
 import nl.dxjungle.jl1.BeaconController;
 import nl.dxjungle.jl1.MessageDedupe;
@@ -3887,6 +3888,383 @@ public class Jl1Test {
     }
 
     // Keyboard must not cover composer + Send (2026-12-24).
+    /**
+     * Chat scroll policy (v0.2.41): reading back must
+     * never be yanked to the last message by incoming
+     * traffic, status ticks or reconnect catch-up; own sends
+     * and chat (re)opens still land at the bottom.
+     */
+    private static void chatScrollPolicyTests() {
+        // Geometry: 2000px content, 800px viewport.
+        check("scroll at exact bottom is near bottom",
+                ChatScrollPolicy.isNearBottom(1200, 800, 2000, 96));
+        check("scroll within threshold is near bottom",
+                ChatScrollPolicy.isNearBottom(1104, 800, 2000, 96));
+        check("scroll past threshold is scrolled back",
+                !ChatScrollPolicy.isNearBottom(1103, 800, 2000, 96));
+        check("scroll at top is scrolled back",
+                !ChatScrollPolicy.isNearBottom(0, 800, 2000, 96));
+        check("scroll content fitting viewport is at bottom",
+                ChatScrollPolicy.isNearBottom(0, 800, 500, 96));
+        // Incoming while scrolled back: stay + pill.
+        check("scroll incoming while reading back keeps place",
+                ChatScrollPolicy.decide(false, false, 1)
+                        == ChatScrollPolicy.Action
+                                .KEEP_POSITION_NEW_BELOW);
+        // Reconnect catch-up burst while reading back: same.
+        check("scroll catch-up burst keeps place",
+                ChatScrollPolicy.decide(false, false, 25)
+                        == ChatScrollPolicy.Action
+                                .KEEP_POSITION_NEW_BELOW);
+        // Status/ACK tick with nothing new: stay, no pill.
+        check("scroll status tick keeps place silently",
+                ChatScrollPolicy.decide(false, false, 0)
+                        == ChatScrollPolicy.Action.KEEP_POSITION);
+        // At the bottom, incoming is followed.
+        check("scroll at bottom follows incoming",
+                ChatScrollPolicy.decide(true, false, 1)
+                        == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM);
+        check("scroll at bottom follows catch-up",
+                ChatScrollPolicy.decide(true, false, 25)
+                        == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM);
+        // Own send forces bottom even when scrolled back.
+        check("scroll own send forces bottom",
+                ChatScrollPolicy.decide(false, true, 1)
+                        == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM);
+        // Chat switch / page reopen forces bottom.
+        check("scroll chat switch forces bottom",
+                ChatScrollPolicy.decide(false, true, 0)
+                        == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM);
+        check("scroll pill label singular",
+                ChatScrollPolicy.indicatorLabel(1)
+                        .contains("1 new message"));
+        check("scroll pill label plural and cap",
+                ChatScrollPolicy.indicatorLabel(3)
+                        .contains("3 new messages")
+                        && ChatScrollPolicy.indicatorLabel(500)
+                                .contains("99+"));
+    }
+
+    /**
+     * Band scope / waterfall over Bluetooth (LINK-84,
+     * v0.2.41): codec exactness, probe gating on
+     * UnknownType, queue priority (STOP before a queued
+     * chat send, probe/keepalive behind everything),
+     * keepalive coalescing, event dispatch, disconnect.
+     */
+    private static void scopeTests() {
+        // ---- codec payloads
+        check("scope read payload empty",
+                FerriteLink.scopeReadPayload().length == 0);
+        check("scope stop payload",
+                java.util.Arrays.equals(
+                        FerriteLink.scopeStopPayload(),
+                        new byte[]{0}));
+        byte[] start = FerriteLink.scopeStartPayload(
+                43475000L, 1250, 60);
+        check("scope start payload LE",
+                start.length == 8 && start[0] == 1
+                        && (start[1] & 0xFF) == (43475000L & 0xFF)
+                        && (start[4] & 0xFF)
+                                == ((43475000L >>> 24) & 0xFF)
+                        && (start[5] & 0xFF) == (1250 & 0xFF)
+                        && (start[6] & 0xFF) == (1250 >>> 8)
+                        && start[7] == 60);
+        check("scope type/kind known",
+                FerriteLink.SCOPE == 0x3C
+                        && FerriteLink.EVENT_SCOPE == 10
+                        && FerriteLink.isKnownFrameType(0x3C)
+                        && FerriteLink.isKnownFrameType(0xBC)
+                        && FerriteLink.isKnownEventKind(10)
+                        && "SCOPE".equals(
+                                FerriteLink.eventKindName(10)));
+        // ---- head parse: running+yours, 434.750, 12.5k, 60
+        byte[] head = new byte[13];
+        head[0] = (byte) (FerriteLink.SCOPE_RUNNING
+                | FerriteLink.SCOPE_YOURS);
+        long centre = 43475000L;
+        for (int i = 0; i < 4; i++) {
+            head[1 + i] = (byte) (centre >>> (8 * i));
+        }
+        head[5] = (byte) (1250 & 0xFF);
+        head[6] = (byte) (1250 >>> 8);
+        head[7] = 60;
+        head[8] = 20; // dwell 2.0 ms/bar
+        FerriteLink.ScopeHead h =
+                FerriteLink.parseScopeHead(head, 0);
+        check("scope head parse",
+                h != null && h.running() && h.yours()
+                        && !h.listening() && h.bars == 60
+                        && Math.abs(h.centreMHz() - 434.750) < 0.001
+                        && Math.abs(h.spanKHz() - 750.0) < 0.01
+                        && h.barFreq10Hz(30) == centre
+                        && h.barFreq10Hz(0) == centre - 30L * 1250);
+        byte[] answer = new byte[14];
+        answer[0] = 0;
+        System.arraycopy(head, 0, answer, 1, 13);
+        check("scope answer head",
+                FerriteLink.parseScopeAnswer(answer) != null
+                        && FerriteLink.parseScopeAnswer(
+                                new byte[]{9, 'x'}) == null
+                        && FerriteLink.parseScopeHead(
+                                new byte[5], 0) == null);
+        check("scope invalid reason text",
+                "the radio is in a menu: home first".equals(
+                        FerriteLink.scopeReasonText(
+                                ("\u0009the radio is in a menu: "
+                                        + "home first").getBytes(
+                                        java.nio.charset
+                                                .StandardCharsets
+                                                .UTF_8))));
+        // ---- event parse: head-only + sweep + grouped split
+        byte[] evHead = new byte[14];
+        evHead[0] = FerriteLink.EVENT_SCOPE;
+        System.arraycopy(head, 0, evHead, 1, 13);
+        FerriteLink.ScopeEvent e0 =
+                FerriteLink.parseEventScope(evHead);
+        check("scope event head only",
+                e0 != null && !e0.hasSweep()
+                        && e0.levels.length == 0);
+        byte[] evSweep = new byte[14 + 3 + 60];
+        evSweep[0] = FerriteLink.EVENT_SCOPE;
+        System.arraycopy(head, 0, evSweep, 1, 13);
+        evSweep[14] = 7;  // sweeps counter
+        evSweep[15] = 1;  // per
+        evSweep[16] = 0;  // first
+        evSweep[17] = 40; // -120 dBm
+        evSweep[18] = 0;  // unreachable bar
+        evSweep[19] = 100; // -60 dBm
+        FerriteLink.ScopeEvent e1 =
+                FerriteLink.parseEventScope(evSweep);
+        check("scope event sweep levels",
+                e1 != null && e1.hasSweep() && e1.sweeps == 7
+                        && e1.per == 1 && e1.first == 0
+                        && e1.levels.length == 60
+                        && FerriteLink.scopeLevelDbm(
+                                e1.levels[0]) == -120
+                        && e1.levels[1] == 0
+                        && FerriteLink.scopeLevelDbm(
+                                e1.levels[2]) == -60);
+        byte[] evGroup = new byte[14 + 3 + 30];
+        evGroup[0] = FerriteLink.EVENT_SCOPE;
+        System.arraycopy(head, 0, evGroup, 1, 13);
+        evGroup[14] = 8; evGroup[15] = 2; evGroup[16] = 30;
+        FerriteLink.ScopeEvent e2 =
+                FerriteLink.parseEventScope(evGroup);
+        check("scope event grouped second half",
+                e2 != null && e2.per == 2 && e2.first == 30
+                        && e2.levels.length == 30);
+        check("scope event rejects other kinds/truncation",
+                FerriteLink.parseEventScope(
+                        new byte[]{9, 1, 2, 3}) == null
+                        && FerriteLink.parseEventScope(
+                                new byte[]{10, 1}) == null);
+
+        // ---- client: fake radio with holdable answers
+        final java.util.List<FerriteLink.Frame> requests =
+                new java.util.ArrayList<>();
+        final java.util.List<String> console =
+                new java.util.ArrayList<>();
+        final boolean[] ready = {false};
+        final boolean[] hold = {false};
+        final int[] scopeAnswerStatus = {0};
+        final FerriteClient[] box = new FerriteClient[1];
+        final long[] clockNow = {0};
+        final java.util.List<FerriteLink.ScopeEvent> events =
+                new java.util.ArrayList<>();
+        FerriteClient client = new FerriteClient(
+                bytes -> {
+                    FerriteLink.Parser parser =
+                            new FerriteLink.Parser();
+                    for (FerriteLink.Frame req
+                            : parser.feed(bytes)) {
+                        requests.add(req);
+                        if (hold[0]) continue;
+                        answerScopeFake(box[0], req,
+                                scopeAnswerStatus[0], head);
+                    }
+                },
+                (ms, r) -> {
+                    if (ms <= 1000) { clockNow[0] += ms; r.run(); }
+                },
+                () -> clockNow[0],
+                new FerriteClient.Listener() {
+                    @Override public void onConsole(String l) {
+                        console.add(l);
+                    }
+                    @Override public void onStatus(String s) { }
+                    @Override public void onReady(
+                            FerriteLink.Hello hello) {
+                        ready[0] = true;
+                    }
+                    @Override public void onAuthNeeded() { }
+                    @Override public void onJl1Log(
+                            FerriteLink.LogRecord r,
+                            FerriteLink.Jl1Log j, boolean live) { }
+                    @Override public void onOtherLog(
+                            FerriteLink.LogRecord r) { }
+                    @Override public void onScopeEvent(
+                            FerriteLink.ScopeEvent event) {
+                        events.add(event);
+                    }
+                });
+        box[0] = client;
+        client.onTransportReady();
+        check("scope client session ready", ready[0]);
+        // Probe Ok: head comes back, entry may show.
+        final int[] cbStatus = {-99};
+        final FerriteLink.ScopeHead[] cbHead =
+                new FerriteLink.ScopeHead[1];
+        final String[] cbReason = {""};
+        client.scopeRead((status, hd, reason) -> {
+            cbStatus[0] = status; cbHead[0] = hd;
+            cbReason[0] = reason;
+        });
+        check("scope probe ok head",
+                cbStatus[0] == 0 && cbHead[0] != null
+                        && cbHead[0].bars == 60
+                        && requests.get(requests.size() - 1).type
+                                == FerriteLink.SCOPE
+                        && requests.get(requests.size() - 1)
+                                .payload.length == 0);
+        // Old firmware: UnknownType probe = hide waterfall.
+        scopeAnswerStatus[0] = FerriteLink.STATUS_UNKNOWN_TYPE;
+        client.scopeRead((status, hd, reason) -> {
+            cbStatus[0] = status; cbHead[0] = hd;
+        });
+        check("scope probe unknown type gates off",
+                cbStatus[0] == FerriteLink.STATUS_UNKNOWN_TYPE
+                        && cbHead[0] == null);
+        // Invalid START carries the radio's reason.
+        scopeAnswerStatus[0] = FerriteLink.STATUS_INVALID;
+        client.scopeStart(43475000L, 1250, 60,
+                (status, hd, reason) -> {
+                    cbStatus[0] = status; cbReason[0] = reason;
+                });
+        check("scope start invalid reason",
+                cbStatus[0] == FerriteLink.STATUS_INVALID
+                        && cbReason[0].contains("in a menu"));
+        scopeAnswerStatus[0] = 0;
+        // Event dispatch (kind 10 never becomes a bubble).
+        client.feed(FerriteLink.buildFrame(
+                FerriteLink.EVENT, 42, evSweep));
+        check("scope event dispatched",
+                events.size() == 1
+                        && events.get(0).levels.length == 60);
+        // Priority: a chat send outstanding (held), another
+        // queued, then STOP + two keepalive reads. STOP
+        // must go before the queued send; the reads
+        // coalesce into one, behind the send.
+        hold[0] = true;
+        int base = requests.size();
+        client.jl1Send("PD1XYZ", "one", (s2, t2) -> { });
+        client.jl1Send("PD1XYZ", "two", (s2, t2) -> { });
+        final int[] stopCb = {-99};
+        final int[] readCbs = {0};
+        client.scopeStop((status, hd, reason) ->
+                stopCb[0] = status);
+        client.scopeRead((status, hd, reason) -> readCbs[0]++);
+        client.scopeRead((status, hd, reason) -> readCbs[0]++);
+        check("scope held send is outstanding only",
+                requests.size() == base + 1
+                        && requests.get(base).type
+                                == FerriteLink.JL1);
+        hold[0] = false;
+        // Answer the outstanding send; the queue then drains
+        // in priority order, each answer releasing the next.
+        answerScopeFake(client, requests.get(base), 0, head);
+        java.util.List<Integer> drained =
+                new java.util.ArrayList<>();
+        for (int i = base + 1; i < requests.size(); i++) {
+            drained.add(requests.get(i).type);
+        }
+        check("scope stop before queued send, read last",
+                drained.size() == 3
+                        && drained.get(0) == FerriteLink.SCOPE
+                        && requests.get(base + 1).payload.length == 1
+                        && requests.get(base + 1).payload[0] == 0
+                        && drained.get(1) == FerriteLink.JL1
+                        && drained.get(2) == FerriteLink.SCOPE
+                        && requests.get(base + 3)
+                                .payload.length == 0,
+                drained.toString());
+        check("scope stop + coalesced read callbacks",
+                stopCb[0] == 0 && readCbs[0] == 2);
+        // Disconnect fails a queued scope read exactly once.
+        hold[0] = true;
+        client.jl1Send("PD1XYZ", "three", (s2, t2) -> { });
+        final int[] dropCb = {0};
+        final int[] dropStatus = {-99};
+        client.scopeRead((status, hd, reason) -> {
+            dropCb[0]++; dropStatus[0] = status;
+        });
+        client.onTransportDown();
+        check("scope read failed once on disconnect",
+                dropCb[0] == 1 && dropStatus[0] == -1);
+        // Not connected: refused locally, nothing sent.
+        int sentBefore = requests.size();
+        client.scopeStart(0, 1250, 60, (status, hd, reason) ->
+                cbStatus[0] = status);
+        check("scope start refused while disconnected",
+                cbStatus[0] == FerriteLink.STATUS_REFUSED
+                        && requests.size() == sentBefore);
+    }
+
+    /** Answer one request like the scope fake radio. */
+    private static void answerScopeFake(FerriteClient client,
+            FerriteLink.Frame req, int scopeStatus, byte[] head) {
+        byte[] payload;
+        switch (req.type) {
+            case FerriteLink.HELLO:
+                payload = new byte[]{0, 1, (byte) 240, 1, 6,
+                        '0', '.', '9', '.', '1', '9', 1,
+                        (byte) (FerriteLink.CAP_JL1
+                                | FerriteLink.CAP_JL1_FRAGMENT
+                                | FerriteLink.CAP_JL1_READ_SYNC)};
+                break;
+            case FerriteLink.LOG_READ:
+                payload = new byte[]{0, 10, 0, 0, 0, 3, 0, 0};
+                break;
+            case FerriteLink.SUBSCRIBE:
+                payload = new byte[]{0, FerriteLink.SUB_LOG, 1};
+                break;
+            case FerriteLink.SCOPE:
+                if (scopeStatus == 0) {
+                    payload = new byte[14];
+                    payload[0] = 0;
+                    System.arraycopy(head, 0, payload, 1, 13);
+                } else if (scopeStatus
+                        == FerriteLink.STATUS_INVALID) {
+                    payload = ("\u0009the radio is in a menu: "
+                            + "home first").getBytes(
+                            java.nio.charset.StandardCharsets
+                                    .UTF_8);
+                } else {
+                    payload = new byte[]{(byte) scopeStatus};
+                }
+                break;
+            case FerriteLink.JL1:
+                if (req.payload[0] == FerriteLink.JL1_STATUS) {
+                    java.io.ByteArrayOutputStream b =
+                            new java.io.ByteArrayOutputStream();
+                    b.write(0); b.write(1);
+                    long f = 43475000L;
+                    for (int i = 0; i < 4; i++) {
+                        b.write((int) (f >>> (8 * i)));
+                    }
+                    b.write(0); b.write(0); b.write(0);
+                    payload = b.toByteArray();
+                } else {
+                    payload = new byte[]{0, 1, 0};
+                }
+                break;
+            default:
+                payload = new byte[]{0};
+        }
+        client.feed(FerriteLink.buildFrame(
+                req.type | FerriteLink.ANSWER, req.seq, payload));
+    }
+
     private static void keyboardInsetsTests() {
         check("keyboard padding follows IME",
                 KeyboardInsets.bottomPadding(48, 800) == 800);
@@ -10302,6 +10680,7 @@ public class Jl1Test {
         messageDisplayTests();
         stationTapTests();
         keyboardInsetsTests();
+        chatScrollPolicyTests();
         identityAckTests();
         audioAckVoxTests();
         backlog416Tests();
@@ -10329,6 +10708,7 @@ public class Jl1Test {
         v0238Tests();
         v0239Tests();
         readSyncTests();
+        scopeTests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

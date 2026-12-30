@@ -54,6 +54,17 @@ public final class FerriteLink {
     public static final int PHONE_POS = 0x37;
     public static final int FIXED_POS = 0x38;
     public static final int ACARS = 0x39;
+    /**
+     * Band scope / waterfall (upstream Ferrite LINK-84,
+     * in the user build since before Ferrite 0.9.20):
+     * swept-RSSI bars streamed to this session. No HELLO
+     * caps bit exists for it — probe with an empty read;
+     * UnknownType means this firmware has no scope.
+     * Starting it opens the scope screen on the radio and
+     * pauses the JL1 background decoder + auto TX while it
+     * runs; it does not change slot C's mode selection.
+     */
+    public static final int SCOPE = 0x3C;
     public static final int LOG_READ = 0x40;
     public static final int SUBSCRIBE = 0x50;
     public static final int EVENT = 0x51;
@@ -159,6 +170,8 @@ public final class FerriteLink {
     public static final int EVENT_ACARS = 8;
     /** One raw JL1 BBS frame (0xB/0xC/0xD) after the kind byte. */
     public static final int EVENT_BBS = 9;
+    /** Band-scope head/sweep push (LINK-84), to the owning session only. */
+    public static final int EVENT_SCOPE = 10;
 
     /** True for every published Ferrite link frame type (answers too). */
     public static boolean isKnownFrameType(int type) {
@@ -173,7 +186,7 @@ public final class FerriteLink {
             case HEARD: case MSGS: case MSG_SEND: case MSG_STOP:
             case AUDIO: case AUDIO_DATA: case AUDIO_RAW:
             case MSG_DELETE: case MSG_READ: case STOCK_RESTORE:
-            case DATA_READ: case DATA_WRITE: case CLOCK: case SSB_WRITE:
+            case DATA_READ: case DATA_WRITE: case CLOCK: case SSB_WRITE: case SCOPE:
             case JL1:
                 return true;
             default:
@@ -189,7 +202,7 @@ public final class FerriteLink {
     }
 
     public static boolean isKnownEventKind(int kind) {
-        return kind >= EVENT_HEARD && kind <= EVENT_BBS;
+        return kind >= EVENT_HEARD && kind <= EVENT_SCOPE;
     }
 
     public static String eventKindName(int kind) {
@@ -203,6 +216,7 @@ public final class FerriteLink {
             case EVENT_LISTS: return "LISTS";
             case EVENT_ACARS: return "ACARS";
             case EVENT_BBS: return "BBS";
+            case EVENT_SCOPE: return "SCOPE";
             default: return "kind 0x" + Integer.toHexString(kind);
         }
     }
@@ -478,6 +492,173 @@ public final class FerriteLink {
                 (byte) before, (byte) (before >>> 8),
                 (byte) (before >>> 16), (byte) (before >>> 24),
                 (byte) most};
+    }
+
+    // ------------------------------------------ band scope (0x3C)
+
+    // Scope head flags.
+    public static final int SCOPE_RUNNING = 1;
+    public static final int SCOPE_LISTENING = 2;
+    public static final int SCOPE_OPEN = 4;
+    public static final int SCOPE_YOURS = 8;
+    /** Head size on the wire, after the status/kind byte. */
+    public static final int SCOPE_HEAD_BYTES = 13;
+
+    /** Read/probe/keepalive payload: empty. Opens nothing. */
+    public static byte[] scopeReadPayload() {
+        return new byte[0];
+    }
+
+    /** STOP payload. Only stops a scope this session owns. */
+    public static byte[] scopeStopPayload() {
+        return new byte[] {0};
+    }
+
+    /**
+     * START/change payload: [1][centre u32 LE, 10 Hz]
+     * [step u16 LE, 10 Hz][bars u8]. A zero field keeps
+     * the radio's current value. Bars must be 30/60/120/
+     * 240 and step a tuning step from 5 kHz up, or the
+     * radio answers Invalid with the reason text.
+     */
+    public static byte[] scopeStartPayload(long centre10Hz,
+                                           int step10Hz,
+                                           int bars) {
+        byte[] b = new byte[8];
+        b[0] = 1;
+        b[1] = (byte) centre10Hz;
+        b[2] = (byte) (centre10Hz >>> 8);
+        b[3] = (byte) (centre10Hz >>> 16);
+        b[4] = (byte) (centre10Hz >>> 24);
+        b[5] = (byte) step10Hz;
+        b[6] = (byte) (step10Hz >>> 8);
+        b[7] = (byte) bars;
+        return b;
+    }
+
+    /** Scope head: state every SCOPE answer/event carries. */
+    public static final class ScopeHead {
+        public int flags;
+        /** Centre frequency, 10 Hz units (0 = not running). */
+        public long centre10Hz;
+        /** Bar spacing, 10 Hz units. */
+        public int step10Hz;
+        public int bars;
+        /** Dwell per bar, 0.1 ms units. */
+        public int dwell;
+        /** Listened frequency, 10 Hz units (LISTENING). */
+        public long listen10Hz;
+
+        public boolean running() {
+            return (flags & SCOPE_RUNNING) != 0;
+        }
+        public boolean listening() {
+            return (flags & SCOPE_LISTENING) != 0;
+        }
+        public boolean squelchOpen() {
+            return (flags & SCOPE_OPEN) != 0;
+        }
+        public boolean yours() {
+            return (flags & SCOPE_YOURS) != 0;
+        }
+        public double centreMHz() {
+            return centre10Hz * 10.0 / 1_000_000.0;
+        }
+        /** Frequency of bar i (0-based), 10 Hz units. */
+        public long barFreq10Hz(int i) {
+            return centre10Hz + (long) (i - bars / 2) * step10Hz;
+        }
+        /** Whole span in kHz (bars x step). */
+        public double spanKHz() {
+            return bars * (double) step10Hz * 10.0 / 1000.0;
+        }
+    }
+
+    /** Parse a head at {@code off}; null when it does not fit. */
+    public static ScopeHead parseScopeHead(byte[] b, int off) {
+        if (b == null || off < 0
+                || off + SCOPE_HEAD_BYTES > b.length) {
+            return null;
+        }
+        ScopeHead h = new ScopeHead();
+        h.flags = b[off] & 0xFF;
+        h.centre10Hz = u32(b, off + 1);
+        h.step10Hz = u16(b, off + 5);
+        h.bars = b[off + 7] & 0xFF;
+        h.dwell = b[off + 8] & 0xFF;
+        h.listen10Hz = u32(b, off + 9);
+        return h;
+    }
+
+    /**
+     * Head from a SCOPE answer payload ([status][head]);
+     * null when the answer carries no head (refusals carry
+     * reason text instead — see scopeReasonText).
+     */
+    public static ScopeHead parseScopeAnswer(byte[] payload) {
+        if (payload == null || payload.length < 1
+                || payload[0] != STATUS_OK) {
+            return null;
+        }
+        return parseScopeHead(payload, 1);
+    }
+
+    /** Refusal reason text after the status byte, or "". */
+    public static String scopeReasonText(byte[] payload) {
+        if (payload == null || payload.length <= 1
+                || payload[0] == STATUS_OK) {
+            return "";
+        }
+        return new String(payload, 1, payload.length - 1,
+                StandardCharsets.UTF_8).trim();
+    }
+
+    /**
+     * One EVENT kind-10 push: head alone (state change), or
+     * head + one sweep. Levels are dBm+160 per group;
+     * 0 = bar unreachable (draw blank, never as -160 dBm).
+     * Group g covers bars g*per .. g*per+per-1, starting at
+     * group {@code first} (a wide sweep can split in two).
+     */
+    public static final class ScopeEvent {
+        public ScopeHead head;
+        /** Sweep counter (wrapping u8); -1 = head only. */
+        public int sweeps = -1;
+        public int per;
+        public int first;
+        /** Level bytes (dBm+160, 0 = no data); empty = none. */
+        public int[] levels = new int[0];
+
+        public boolean hasSweep() { return sweeps >= 0; }
+    }
+
+    /** Parse an EVENT payload; null when not a scope event. */
+    public static ScopeEvent parseEventScope(byte[] payload) {
+        if (payload == null || payload.length < 1
+                || payload[0] != EVENT_SCOPE) {
+            return null;
+        }
+        ScopeHead head = parseScopeHead(payload, 1);
+        if (head == null) return null;
+        ScopeEvent e = new ScopeEvent();
+        e.head = head;
+        int at = 1 + SCOPE_HEAD_BYTES;
+        if (payload.length == at) return e; // head only
+        if (payload.length < at + 3) return null;
+        e.sweeps = payload[at] & 0xFF;
+        e.per = payload[at + 1] & 0xFF;
+        e.first = payload[at + 2] & 0xFF;
+        if (e.per <= 0) return null;
+        e.levels = new int[payload.length - at - 3];
+        for (int i = 0; i < e.levels.length; i++) {
+            e.levels[i] = payload[at + 3 + i] & 0xFF;
+        }
+        return e;
+    }
+
+    /** Level byte to dBm; 0 (no data) stays distinguishable. */
+    public static int scopeLevelDbm(int levelByte) {
+        return levelByte - 160;
     }
 
     // ------------------------------------------------- binary JL1 (0x65)

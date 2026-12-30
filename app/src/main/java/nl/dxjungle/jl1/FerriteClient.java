@@ -179,6 +179,24 @@ public class FerriteClient {
          * {@code topSeq} is the new next-seq.
          */
         default void onLogReset(long topSeq) { }
+        /**
+         * Band-scope push (LINK-84, EVENT kind 10): head
+         * change or one sweep, only while this session owns
+         * the scope. Dropped/coalesced sweeps are normal;
+         * never a chat bubble, never sound.
+         */
+        default void onScopeEvent(FerriteLink.ScopeEvent event) { }
+    }
+
+    /**
+     * SCOPE completion: head is non-null only on STATUS_OK;
+     * reason carries the radio's refusal text (Invalid) or
+     * a local explanation. Status STATUS_UNKNOWN_TYPE on a
+     * read probe means this firmware has no scope.
+     */
+    public interface ScopeCallback {
+        void onDone(int status, FerriteLink.ScopeHead head,
+                    String reason);
     }
 
     /** READ_SYNC completion: answer null unless status ok. */
@@ -297,6 +315,14 @@ public class FerriteClient {
     // included: it is bookkeeping, never worth delaying a
     // message or lapsing the subscription for.
     private static final int PRIO_READ_SYNC = 5;
+    // Band scope (LINK-84) yields to everything: probe,
+    // keepalive and START never displace chat, ACK traffic
+    // or the renew. STOP is the exception — it must land
+    // before a chat send queued after it (the radio pauses
+    // JL1 TX while the scope runs), so it rides at renew
+    // tier, still behind HELLO/AUTH session traffic.
+    private static final int PRIO_SCOPE = 6;
+    private static final int PRIO_SCOPE_STOP = 1;
 
     private final Object lock = new Object();
     private final Transport transport;
@@ -425,6 +451,14 @@ public class FerriteClient {
         // window): its answer continues the paging instead
         // of the plain poll delivery.
         boolean logPage;
+        // SCOPE (LINK-84): dedicated completion, fired
+        // exactly once from finish()/failAllLocked().
+        // Coalesced reads share one request, hence a list.
+        final List<ScopeCallback> scopeCallbacks =
+                new ArrayList<>();
+        FerriteLink.ScopeHead scopeHead;
+        String scopeReason = "";
+        boolean scopeCallbackDone;
 
         boolean fragmented() { return fragments != null; }
         boolean finalFragment() {
@@ -689,6 +723,11 @@ public class FerriteClient {
             // Read-sync caught in the drop: pending seqs stay
             // pending caller-side and go out after reconnect.
             fireReadSyncCallbackLocked(r, -1);
+            if (r.scopeReason == null
+                    || r.scopeReason.isEmpty()) {
+                r.scopeReason = text;
+            }
+            fireScopeCallbacksLocked(r, -1);
         }
         activeKeySetId = 0; // no enc config survives the drop
         if (!doomed.isEmpty()) notifySendQueueLocked();
@@ -901,6 +940,84 @@ public class FerriteClient {
         synchronized (lock) {
             jl1Request(FerriteLink.JL1_STATUS,
                     FerriteLink::jl1StatusPayload, callback);
+        }
+    }
+
+    /**
+     * Band-scope read/probe/keepalive (LINK-84): empty
+     * payload, opens nothing. UnknownType = no scope on
+     * this firmware. Lowest priority and coalesced, so a
+     * keepalive can never pile up behind chat traffic;
+     * the SUBSCRIBE renew also counts as session traffic
+     * for the radio's 10 s scope quiet timeout.
+     */
+    public void scopeRead(ScopeCallback callback) {
+        scopeRequest(FerriteLink.scopeReadPayload(),
+                PRIO_SCOPE, callback);
+    }
+
+    /**
+     * Start/change the band scope. This opens the scope
+     * screen on the radio and pauses JL1 receive/auto-TX
+     * while it runs — the caller warns the operator first
+     * and stops it before sending or leaving the view.
+     * Refusals come back as STATUS_INVALID + reason text;
+     * never retried automatically.
+     */
+    public void scopeStart(long centre10Hz, int step10Hz,
+                           int bars, ScopeCallback callback) {
+        scopeRequest(FerriteLink.scopeStartPayload(
+                centre10Hz, step10Hz, bars),
+                PRIO_NORMAL, callback);
+    }
+
+    /**
+     * Stop a scope this session owns (a person-opened one
+     * stays up). Renew-tier priority so it lands before
+     * chat sends queued after it. Stopping twice is Ok.
+     */
+    public void scopeStop(ScopeCallback callback) {
+        scopeRequest(FerriteLink.scopeStopPayload(),
+                PRIO_SCOPE_STOP, callback);
+    }
+
+    private void scopeRequest(byte[] payload, int priority,
+                              ScopeCallback callback) {
+        synchronized (lock) {
+            if (!connected || !ready) {
+                if (callback != null) {
+                    callback.onDone(FerriteLink.STATUS_REFUSED,
+                            null, "Monkey Talkie not connected");
+                }
+                return;
+            }
+            Request request = new Request(
+                    FerriteLink.SCOPE, payload, null);
+            request.priority = priority;
+            if (callback != null) {
+                request.scopeCallbacks.add(callback);
+            }
+            enqueue(request);
+        }
+    }
+
+    /** Caller holds the lock; fires at most once per request. */
+    private void fireScopeCallbacksLocked(Request request,
+                                          int status) {
+        if (request.scopeCallbacks.isEmpty()
+                || request.scopeCallbackDone) {
+            return;
+        }
+        request.scopeCallbackDone = true;
+        List<ScopeCallback> callbacks =
+                new ArrayList<>(request.scopeCallbacks);
+        request.scopeCallbacks.clear();
+        for (ScopeCallback cb : callbacks) {
+            cb.onDone(status,
+                    status == FerriteLink.STATUS_OK
+                            ? request.scopeHead : null,
+                    request.scopeReason == null
+                            ? "" : request.scopeReason);
         }
     }
 
@@ -1165,6 +1282,30 @@ public class FerriteClient {
         // older records than the last, so a queued poll must
         // never coalesce a page away (paging would stall with
         // the buffered records undelivered).
+        if (request.type == FerriteLink.SCOPE
+                && request.payload.length == 0) {
+            // Scope read/keepalive coalescing: merge into
+            // the copy already queued/outstanding instead of
+            // stacking stale reads behind chat traffic.
+            Request existing = outstanding != null
+                    && outstanding.type == FerriteLink.SCOPE
+                    && outstanding.payload.length == 0
+                    ? outstanding : null;
+            if (existing == null) {
+                for (Request queued : queue) {
+                    if (queued.type == FerriteLink.SCOPE
+                            && queued.payload.length == 0) {
+                        existing = queued;
+                        break;
+                    }
+                }
+            }
+            if (existing != null) {
+                existing.scopeCallbacks.addAll(
+                        request.scopeCallbacks);
+                return;
+            }
+        }
         if (request.type == FerriteLink.SUBSCRIBE
                 || (request.type == FerriteLink.LOG_READ
                         && !request.logPage)) {
@@ -1810,6 +1951,12 @@ public class FerriteClient {
         request.callbacks.clear();
         for (CommandCallback cb : callbacks) cb.onDone(status, text);
         fireReadSyncCallbackLocked(request, status);
+        if ((request.scopeReason == null
+                || request.scopeReason.isEmpty())
+                && text != null && !text.isEmpty()) {
+            request.scopeReason = text;
+        }
+        fireScopeCallbacksLocked(request, status);
         notifySendQueueLocked();
         pump();
     }
@@ -1817,6 +1964,12 @@ public class FerriteClient {
     /** Caller holds the lock. */
     private void handle(FerriteLink.Frame frame) {
         if (frame.type == FerriteLink.EVENT) {
+            FerriteLink.ScopeEvent scopeEvent =
+                    FerriteLink.parseEventScope(frame.payload);
+            if (scopeEvent != null) {
+                listener.onScopeEvent(scopeEvent);
+                return;
+            }
             byte[] bbsFrame =
                     FerriteLink.parseEventBbs(frame.payload);
             if (bbsFrame != null) {
@@ -1899,6 +2052,14 @@ public class FerriteClient {
             case FerriteLink.SUBSCRIBE: onSubscribeAnswer(request, frame); break;
             case FerriteLink.LOG_READ: onLogReadAnswer(request, frame); break;
             case FerriteLink.JL1: onJl1Answer(request, frame); break;
+            case FerriteLink.SCOPE:
+                request.scopeHead =
+                        FerriteLink.parseScopeAnswer(frame.payload);
+                request.scopeReason =
+                        FerriteLink.scopeReasonText(frame.payload);
+                finish(request, frame.status(),
+                        request.scopeReason);
+                break;
             default: finish(request, frame.status(), ""); break;
         }
     }
