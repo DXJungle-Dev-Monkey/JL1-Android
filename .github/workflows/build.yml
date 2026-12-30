@@ -60,6 +60,7 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/MessageDisplay.java \
             app/src/main/java/nl/dxjungle/jl1/StationTap.java \
             app/src/main/java/nl/dxjungle/jl1/KeyboardInsets.java \
+            app/src/main/java/nl/dxjungle/jl1/ChatScrollPolicy.java \
             app/src/main/java/nl/dxjungle/jl1/AckTracker.java \
             app/src/main/java/nl/dxjungle/jl1/AckRetry.java \
             app/src/main/java/nl/dxjungle/jl1/AudioWatchdog.java \
@@ -86,7 +87,6 @@ jobs:
           java -cp /tmp/jl1test Jl1Test
 
       - name: Build APK (debug-signed CI artifact, not a release)
-        
         env:
           ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
         run: bash scripts/build-apk.sh
