@@ -3,6 +3,44 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.41 (2026-12-30)
+
+Chat scroll fix, radio band-scope waterfall over Bluetooth,
+and a Bananas tab. Pairs with Monkey Talkie JL1 Chat Edition
+firmware v1.0.21 — flashing that firmware too is recommended
+(web flash tool:
+https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/).
+The waterfall also works on firmware v1.0.20; on firmware
+without the band scope its entry simply stays hidden.
+Hardware-verified by the maintainer before release (app +
+firmware together).
+
+- Reading back in a chat no longer jumps to the last
+  message when something arrives, an ACK/status tick
+  re-renders the list, or a reconnect catch-up burst lands.
+  The chat only follows new messages when you are already
+  (nearly) at the bottom, just sent a message yourself, or
+  (re)opened/switched the chat. Scrolled back, your
+  position stays put and a "↓ N new messages" pill counts
+  what landed below; tapping it jumps to the bottom.
+- Monkey Talkie mode gains a "📻 Waterfall — radio band
+  scope" entry (shown only after the radio answers the
+  scope probe): the radio's swept-RSSI band scope streamed
+  over Bluetooth as a waterfall, with 5 / 6.25 / 12.5 /
+  25 kHz step choices. Honest warning, also shown in the
+  app: starting it opens the scope screen on the radio,
+  and while it runs, JL1 receive and automatic transmit
+  (ACK/repeat) pause on the radio. Sending a chat stops
+  the waterfall first; leaving the view, backgrounding the
+  app and disconnecting stop it too. JL1 stays selected on
+  the radio — it is paused, never retuned away.
+- New bottom-bar tab: 🍌 Bananas. It shows a banana. That
+  is all it does — no radio, no settings, no hidden
+  function. Keep things Monkey Proof.
+- In-app Credits now carry the JungleLink (JL1) origin
+  statement. (versionCode 48; installs as an update over
+  v0.2.40 and the v0.2.41 test build.)
+
 ## v0.2.40 (2026-12-29)
 
 Read-state sync between app and radio. This release pairs
