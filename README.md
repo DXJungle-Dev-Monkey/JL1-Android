@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.40.apk"><strong>⬇ Download JL1 Chat v0.2.40 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk"><strong>⬇ Download JL1 Chat v0.2.41 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -53,7 +53,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.40.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.40.apk)
+- **Direct APK:** [JL1Chat-v0.2.41.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -62,18 +62,21 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.40 release APK:
+SHA-256 of the v0.2.41 release APK:
 
 ```
-c7dab89f5cb3b8ff7d7f97fb5eb87b824eec5ae547c83ac8dabbf54607e9589d
+4e6c165fe67f17472a064d68ab449fabd98aecc5128094416e7c6ab6f5e91d05
 ```
 
-> **Update both together:** v0.2.40 pairs with Monkey Talkie
-> JL1 Chat Edition firmware **v1.0.20** (read-state sync +
-> listen-before-talk / Air Busy repeat on the radio). Flash it
-> with the [web flash tool](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/).
-> An older app or older firmware keeps working as before —
-> read-sync simply stays off until both sides support it.
+> **Recommended: also flash firmware v1.0.21.** v0.2.41 pairs
+> with Monkey Talkie JL1 Chat Edition firmware **v1.0.21**.
+> Flash it with the
+> [web flash tool](https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/).
+> The new band-scope waterfall also works on firmware v1.0.20,
+> and on firmware without the scope its entry stays hidden;
+> read-state sync needs v1.0.20+. ⚠ While the waterfall runs,
+> JL1 receive and automatic transmit (ACK/repeat) pause on the
+> radio — sending a chat stops the waterfall first.
 
 ## Screenshots
 
@@ -86,10 +89,20 @@ c7dab89f5cb3b8ff7d7f97fb5eb87b824eec5ae547c83ac8dabbf54607e9589d
 Startup screen (ape, DX in bright green, JUNGLE in white) and the live
 audio scope receiving a CQ.
 
-## Features (v0.2.40)
+## Features (v0.2.41)
 
-- **👀 Read-state sync with the radio (new, firmware
-  v1.0.20)** — seen means really seen: a message only counts
+- **📜 Reading back stays put + 📻 band-scope waterfall +
+  🍌 Bananas (new in v0.2.41)** — scrolling back in a chat no
+  longer jumps to the last message on incoming traffic or
+  reconnect catch-up; the chat follows only when you are at
+  the bottom, just sent a message, or (re)opened the chat,
+  otherwise a "↓ N new messages" pill counts what landed
+  below. Monkey Talkie mode gains a "📻 Waterfall — radio
+  band scope" entry (probe-gated, also on firmware v1.0.20;
+  ⚠ JL1 receive/auto-TX pause on the radio while it runs,
+  sending a chat stops it first). The 🍌 Bananas tab shows a
+  banana.
+- **👀 Read-state sync with the radio (firmware v1.0.20+)** — seen means really seen: a message only counts
   as read once you actually see it in the open chat in the
   app (Bluetooth delivery alone never marks it read); then
   the app tells the Monkey Talkie and its red unread lamp
@@ -640,7 +653,7 @@ scripts/build-apk.sh   # JDK 17 + Android SDK 34 in $ANDROID_HOME
 ```
 
 Package `nl.dxjungle.jl1`, label "JL1 Chat", min Android 7 (API 24),
-target SDK 34, version 0.2.40 (versionCode 46).
+target SDK 34, version 0.2.41 (versionCode 48).
 
 JVM tests for modem/protocol/location (pure Java, no emulator):
 
@@ -761,7 +774,7 @@ JL1 Chat is a working test build, not a finished product:
   — the JL1 protocol, documented for other developers.
 - **[Monkey Talkie 950 Pro](https://github.com/DXJungle-Dev-Monkey/Monkey-Talkie-950-Pro)**
   — handheld firmware (Ferrite-based) with the JL1 background decoder,
-  P2000 FLEX and more; JL1 Chat Edition v1.0.20 is the matching firmware for this app release, in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
+  P2000 FLEX and more; JL1 Chat Edition v1.0.21 is the matching firmware for this app release, in its web flash tool: https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/
 - **JL1 Chat** (this repo) — the Android client.
 
 ## Contributing
