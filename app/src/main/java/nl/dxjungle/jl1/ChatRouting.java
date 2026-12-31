@@ -116,6 +116,35 @@ public final class ChatRouting {
         return Jl1Protocol.addressedTo(dst, me);
     }
 
+    /** True when {@code identity} is our own station. */
+    public static boolean isOwnStation(String identity,
+                                       String me) {
+        return sameStation(identity, me);
+    }
+
+    /**
+     * True when {@code identity} may appear as a heard
+     * station for operator {@code me} (v0.2.50-test
+     * attribution fix): a real station identity that is
+     * not our own station. Our own CALL-SSID is never a
+     * heard station — an own echo, our own ACK target or
+     * a restored history row must not plot RX/TX SNR on
+     * ourselves. Another SSID of the same operator (the
+     * home station PD1XYZ-1 heard by handheld PD1XYZ-7)
+     * IS a heard station. While {@code me} is still
+     * unknown (empty) nothing is filtered here; the
+     * caller prunes once the identity is known.
+     */
+    public static boolean isHeardStation(String identity,
+                                         String me) {
+        String key = stationKey(identity);
+        if (key.isEmpty() || "?".equals(key)
+                || "*".equals(key)) {
+            return false;
+        }
+        return !isOwnStation(key, me);
+    }
+
     /** Canonical chat/station key for an identity. */
     public static String stationKey(String identity) {
         String normalized = Jl1Protocol.normalizeIdentity(

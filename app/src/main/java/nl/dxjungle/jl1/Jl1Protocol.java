@@ -670,6 +670,24 @@ public final class Jl1Protocol {
             void onAck(String from, int msgId, int bitmap, Double snrDb);
 
             /**
+             * ACK with both SNR directions (v0.2.50-test):
+             * {@code txSnrDb} is the receiver-reported SNR
+             * from the ACK payload (how well the peer heard
+             * us), {@code rxSnrDb} the modem SNR of the ACK
+             * frame itself (how well we hear the peer).
+             * {@code relayed} marks a relay copy, whose SNR
+             * values are not direct-path readings. Default
+             * forwards to onAck so existing hosts keep
+             * working unchanged.
+             */
+            default void onAckEx(String from, int msgId,
+                                 int bitmap, Double txSnrDb,
+                                 Double rxSnrDb,
+                                 boolean relayed) {
+                onAck(from, msgId, bitmap, txSnrDb);
+            }
+
+            /**
              * Outbound message finished: {@code ok && confirmed} = ACKed
              * by the peer; {@code ok && broadcast && !confirmed} = sent
              * fire-and-forget; {@code !ok} = retries exhausted.
@@ -1361,7 +1379,7 @@ public final class Jl1Protocol {
                     }
                     break;
                 case TYPE_ACK:
-                    if (forMe) handleAck(frame);
+                    if (forMe) handleAck(frame, snrDb);
                     break;
                 case TYPE_PONG:
                     if (forMe && events != null) {
@@ -1383,11 +1401,13 @@ public final class Jl1Protocol {
             return frame;
         }
 
-        private void handleAck(Frame frame) {
+        private void handleAck(Frame frame, Double rxSnrDb) {
             AckPayload ack = decodeAckPayload(frame.corePayload());
             if (ack == null) return;
             if (events != null) {
-                events.onAck(frame.src, ack.msgId, ack.bitmap, ack.snrDb);
+                events.onAckEx(frame.src, ack.msgId,
+                        ack.bitmap, ack.snrDb, rxSnrDb,
+                        frame.relayed());
             }
             Outbound msg = outbound.get(Integer.valueOf(ack.msgId));
             if (msg == null || !ackSourceMatches(msg.dst, frame.src)) return;

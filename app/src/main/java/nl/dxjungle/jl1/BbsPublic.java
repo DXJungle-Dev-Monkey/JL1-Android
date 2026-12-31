@@ -63,10 +63,25 @@ public final class BbsPublic {
      */
     public static final String CAP_AUTH_RESERVED = "auth1";
 
-    /** Connect/welcome deadline (radio is slow). */
-    public static final long CONNECT_TIMEOUT_MS = 180000;
+    /**
+     * Connect/welcome deadline (radio is slow). Field
+     * 2026-12-31: CONNECT retries alone ate 120 s and the
+     * gateway needed ~2 s preparation per TX, so 180 s
+     * could kill a session whose WELCOME was already on
+     * its way; 300 s matches the real gateway cycle.
+     */
+    public static final long CONNECT_TIMEOUT_MS = 300000;
     /** One command/response deadline. */
-    public static final long COMMAND_TIMEOUT_MS = 180000;
+    public static final long COMMAND_TIMEOUT_MS = 300000;
+    /**
+     * Fragment size asked of the gateway in CONNECT
+     * ("frag"): the companion Bluetooth path garbles
+     * large link frames, so response fragments should
+     * stay as small as the client's own (32 bytes).
+     * Gateways that ignore the field keep working; the
+     * app accepts up to 180-byte fragments regardless.
+     */
+    public static final int ASK_FRAGMENT_BYTES = 32;
     /** Welcome/resp text cap (gateway pages with MORE). */
     public static final int MAX_TEXT_BYTES = 2400;
 
@@ -131,7 +146,8 @@ public final class BbsPublic {
                 + BbsClient.jsonEscape(identity)
                 + "\",\"gw\":\""
                 + BbsClient.jsonEscape(gateway)
-                + "\",\"caps\":[\"" + CAP_PUBLIC + "\"]}";
+                + "\",\"caps\":[\"" + CAP_PUBLIC + "\"]"
+                + ",\"frag\":" + ASK_FRAGMENT_BYTES + "}";
     }
 
     /** CMD JSON for one command (MORE/BYE included). */
@@ -170,6 +186,20 @@ public final class BbsPublic {
         public boolean sessionAlive;
         /** True when the pending command was BYE. */
         public boolean bye;
+        /**
+         * Why IGNORED (v0.2.48-test): never wait in
+         * silence again — the terminal logs this exact
+         * reason for every dropped gateway reply.
+         */
+        public String reason = "";
+        /** Tolerated deviation note (accepted anyway). */
+        public String note = "";
+    }
+
+    private static Result ignored(Result r, String reason) {
+        r.kind = Kind.IGNORED;
+        r.reason = reason;
+        return r;
     }
 
     /**
@@ -315,20 +345,33 @@ public final class BbsPublic {
                                 long nowMs) {
             Result r = new Result();
             r.sessionAlive = active();
-            if (!active() || wire == null
-                    || wire.getBytes(UTF8).length
-                            > BbsRadio.MAX_MESSAGE_BYTES
-                    || !Jl1Protocol.identityMatches(
-                            gateway, from)) {
-                return r;
+            if (!active()) {
+                return ignored(r, "no active session"
+                        + " (state=" + state + ")");
+            }
+            if (wire == null) {
+                return ignored(r, "empty wire");
+            }
+            if (wire.getBytes(UTF8).length
+                    > BbsRadio.MAX_MESSAGE_BYTES) {
+                return ignored(r, "message too large ("
+                        + wire.getBytes(UTF8).length
+                        + " bytes)");
+            }
+            if (!Jl1Protocol.identityMatches(gateway, from)) {
+                return ignored(r, "from=" + from
+                        + " is not gateway " + gateway);
             }
             Map<String, Object> map =
                     BbsClient.tryParseObject(wire);
-            if (map == null) return r;
+            if (map == null) {
+                return ignored(r, "JSON parse failed ("
+                        + wire.length() + " chars)");
+            }
             Object v = map.get("v");
             if (!(v instanceof Number)
                     || ((Number) v).intValue() != 2) {
-                return r;
+                return ignored(r, "v=" + v + ", want 2");
             }
             String op = BbsRadio.stringField(map, "op");
             if ("welcome".equals(op)) {
@@ -340,25 +383,69 @@ public final class BbsPublic {
             if ("error".equals(op)) {
                 return onError(map, r);
             }
-            return r;
+            return ignored(r, "unknown op \"" + op + "\"");
+        }
+
+        /** Sid usable as an opaque session token. */
+        private static boolean usableSid(String sid) {
+            if (sid == null || sid.length() < 8
+                    || sid.length() > 64) {
+                return false;
+            }
+            for (int i = 0; i < sid.length(); i++) {
+                char c = sid.charAt(i);
+                boolean ok = (c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'z')
+                        || (c >= 'A' && c <= 'Z')
+                        || c == '-' || c == '_';
+                if (!ok) return false;
+            }
+            return true;
         }
 
         private Result onWelcome(Map<String, Object> map,
                                  Result r) {
             if (state != State.CONNECTING
                     || !connectPending) {
-                return r; // replay / not connecting
+                return ignored(r, "welcome but not"
+                        + " connecting (state=" + state
+                        + ") -- replay or session timed out");
             }
             String newSid = BbsRadio.stringField(map, "sid");
             String gw = BbsRadio.stringField(map, "gw");
             String text = BbsRadio.stringField(map, "text");
-            if (!BbsRadio.isHex(newSid, 16)
-                    || (!gw.isEmpty()
-                            && !Jl1Protocol.identityMatches(
-                                    gateway, gw))
-                    || text.getBytes(UTF8).length
-                            > MAX_TEXT_BYTES) {
-                return r;
+            // Tolerant where unambiguous (field 2026-12-31:
+            // a fully received WELCOME must never die on a
+            // format detail): the frame source already
+            // matched the gateway, so a differing gw field
+            // or a non-16hex sid is noted, not fatal. Only
+            // an unusable sid still refuses.
+            if (!usableSid(newSid)) {
+                return ignored(r, "welcome sid unusable: \""
+                        + newSid + "\" (want 16 hex)");
+            }
+            if (!BbsRadio.isHex(newSid, 16)) {
+                r.note = "welcome sid is not 16 hex (\""
+                        + newSid + "\"); accepted,"
+                        + " gateway should send 16 hex";
+            }
+            if (!gw.isEmpty()
+                    && !Jl1Protocol.identityMatches(
+                            gateway, gw)) {
+                r.note = (r.note.isEmpty() ? "" : r.note
+                        + "; ") + "welcome gw field \"" + gw
+                        + "\" differs from gateway "
+                        + gateway + "; accepted on frame"
+                        + " source";
+            }
+            if (text.getBytes(UTF8).length
+                    > MAX_TEXT_BYTES) {
+                text = text.substring(0,
+                        Math.min(text.length(),
+                                MAX_TEXT_BYTES));
+                r.note = (r.note.isEmpty() ? "" : r.note
+                        + "; ") + "welcome text truncated"
+                        + " to " + MAX_TEXT_BYTES + " bytes";
             }
             sid = newSid.toLowerCase(java.util.Locale.ROOT);
             station = BbsRadio.stringField(map, "station");
@@ -376,17 +463,30 @@ public final class BbsPublic {
 
         private Result onResp(Map<String, Object> map,
                               Result r) {
-            if (!connected() || pendingCtr <= 0) return r;
+            if (!connected() || pendingCtr <= 0) {
+                return ignored(r, "resp but nothing"
+                        + " pending (state=" + state + ")");
+            }
             String respSid = BbsRadio.stringField(map, "sid");
             Object ctr = map.get("ctr");
             String text = BbsRadio.stringField(map, "text");
-            if (!sid.equalsIgnoreCase(respSid)
-                    || !(ctr instanceof Number)
+            if (!sid.equalsIgnoreCase(respSid)) {
+                return ignored(r, "resp sid \"" + respSid
+                        + "\" != session sid");
+            }
+            if (!(ctr instanceof Number)
                     || ((Number) ctr).intValue()
-                            != pendingCtr
-                    || text.getBytes(UTF8).length
-                            > MAX_TEXT_BYTES) {
-                return r; // wrong sid/ctr: ignore, never show
+                            != pendingCtr) {
+                return ignored(r, "resp ctr=" + ctr
+                        + " != pending ctr " + pendingCtr);
+            }
+            if (text.getBytes(UTF8).length
+                    > MAX_TEXT_BYTES) {
+                text = text.substring(0,
+                        Math.min(text.length(),
+                                MAX_TEXT_BYTES));
+                r.note = "resp text truncated to "
+                        + MAX_TEXT_BYTES + " bytes";
             }
             boolean wasBye = isBye(pendingCommand);
             clearPendingCommand();
@@ -408,7 +508,9 @@ public final class BbsPublic {
         private Result onError(Map<String, Object> map,
                                Result r) {
             String code = BbsRadio.stringField(map, "code");
-            if (code.isEmpty()) return r;
+            if (code.isEmpty()) {
+                return ignored(r, "error without code");
+            }
             // Known codes get specific handling below;
             // unknown codes (bad_command, not_found, ...)
             // are shown generically, never a crash.
@@ -417,17 +519,20 @@ public final class BbsPublic {
             String errSid = BbsRadio.stringField(map, "sid");
             if (!errSid.isEmpty()
                     && !sid.equalsIgnoreCase(errSid)) {
-                return r;
+                return ignored(r, "error sid \"" + errSid
+                        + "\" != session sid");
             }
             Object ctr = map.get("ctr");
             if (ctr instanceof Number
                     && pendingCtr > 0
                     && ((Number) ctr).intValue()
                             != pendingCtr) {
-                return r;
+                return ignored(r, "error ctr=" + ctr
+                        + " != pending ctr " + pendingCtr);
             }
             if (!connectPending && pendingCtr <= 0) {
-                return r; // unsolicited error: ignore
+                return ignored(r, "unsolicited error"
+                        + " code=" + code);
             }
             boolean wasBye = pendingCtr > 0
                     && isBye(pendingCommand);

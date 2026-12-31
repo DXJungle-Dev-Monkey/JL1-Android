@@ -138,6 +138,18 @@ public final class FerriteLink {
      * exactly as before.
      */
     public static final int CAP_JL1_READ_SYNC = 64;
+    /**
+     * HELLO caps bit: JL1 SNR reporting (v0.2.50-test).
+     * Event-log records carry the RX SNR the radio heard
+     * the frame at in x (and, on ACK records, the SNR the
+     * peer reported for our signal in y); EVENT kind 9 BBS
+     * frames get one trailing i8 dB SNR byte when the
+     * SUBSCRIBE flags carry SUB_FLAG_JL1_SNR. Absent on
+     * older firmware: x/y stay 0 (unknown) and no trailing
+     * byte is appended — the meter honestly falls back to
+     * the proven-decode bound.
+     */
+    public static final int CAP_JL1_SNR = 128;
 
     // SUBSCRIBE mask bits.
     public static final int SUB_HEARD = 1;
@@ -156,6 +168,50 @@ public final class FerriteLink {
      * log entries not yet pushed (firmware link/sub.rs, LINK-46).
      */
     public static final int SUB_RENEW = 1;
+    /**
+     * SUBSCRIBE flags byte bit 4: JL1 SNR opt-in
+     * (v0.2.50-test). The app always sets it; older
+     * firmware ignores the unknown flag, new firmware
+     * (CAP_JL1_SNR) then appends one i8 dB SNR byte
+     * (0x80 = unknown) after the raw BBS frame in EVENT
+     * kind 9. Note: this is the flags byte, not the mask
+     * byte where 16 is SUB_STATE.
+     */
+    public static final int SUB_FLAG_JL1_SNR = 16;
+
+    /**
+     * Decode an event-log SNR field (record x/y):
+     * 0 = unknown (older firmware), otherwise
+     * 1 + clamp(db10 + 300, 0, 700) on the wire, so
+     * db = (field - 1 - 300) / 10.0, range -30..+40 dB
+     * in 0.1 dB steps. Out-of-range fields are unknown,
+     * never guessed.
+     */
+    public static Double decodeSnrField(int field) {
+        if (field <= 0 || field > 701) return null;
+        return Double.valueOf((field - 1 - 300) / 10.0);
+    }
+
+    /** Inverse of {@link #decodeSnrField} (tests/spec). */
+    public static int encodeSnrField(Double db) {
+        if (db == null || db.isNaN() || db.isInfinite()) {
+            return 0;
+        }
+        long db10 = Math.round(db.doubleValue() * 10.0);
+        long clamped = Math.max(0, Math.min(700, db10 + 300));
+        return (int) (1 + clamped);
+    }
+
+    /**
+     * Decode a trailing/payload i8 SNR byte (whole dB,
+     * 0x80 = unknown), as appended to EVENT kind 9 BBS
+     * frames and carried in ACK payload byte 6.
+     */
+    public static Double decodeSnrByte(int b) {
+        int v = b & 0xFF;
+        return v == 0x80 ? null
+                : Double.valueOf((byte) v);
+    }
 
     // EVENT kinds (first payload byte of an EVENT frame). We only
     // subscribe to LOG, but the radio may still push another kind
@@ -478,8 +534,12 @@ public final class FerriteLink {
      * silently skipping JL1 messages not yet pushed.
      */
     public static byte[] subscribePayload(int mask, boolean renew) {
+        // Always opt in to JL1 SNR (v0.2.50-test): older
+        // firmware ignores the unknown flags bit, new
+        // firmware appends the BBS-frame SNR byte.
         return new byte[]{(byte) mask, 0,
-                (byte) (renew ? SUB_RENEW : 0)};
+                (byte) ((renew ? SUB_RENEW : 0)
+                        | SUB_FLAG_JL1_SNR)};
     }
 
     /**
@@ -1011,24 +1071,99 @@ public final class FerriteLink {
         return a;
     }
 
+    /** EVENT kind 9 result: exact frame + RX SNR if any. */
+    public static final class BbsEvent {
+        /** The raw JL1 BBS frame, byte-exact. */
+        public byte[] frame;
+        /**
+         * RX SNR (whole dB) the radio heard this frame
+         * at, from the trailing byte new firmware appends
+         * after SUB_FLAG_JL1_SNR opt-in; null when absent
+         * (older firmware) or reported unknown (0x80).
+         */
+        public Double snrDb;
+    }
+
     /**
      * Raw JL1 frame from an EVENT kind 9 payload, or null
      * when it is not one / does not decode as a BBS frame.
+     * A trailing SNR byte (new firmware) is stripped, so
+     * the returned frame is always byte-exact.
      */
     public static byte[] parseEventBbs(byte[] payload) {
+        BbsEvent event = parseEventBbsEx(payload);
+        return event == null ? null : event.frame;
+    }
+
+    /**
+     * EVENT kind 9 payload with optional trailing SNR
+     * byte (v0.2.50-test): [9][raw JL1 BBS frame] and,
+     * only after SUB_FLAG_JL1_SNR opt-in on CAP_JL1_SNR
+     * firmware, one i8 dB SNR byte (0x80 = unknown)
+     * after the frame. The frame length comes from the
+     * JL1 header itself (src/dst identity lengths +
+     * payload length + CRC), so a payload exactly one
+     * byte longer than the frame carries SNR and a
+     * payload exactly frame-sized (older firmware) does
+     * not. Anything else is not a BBS event.
+     */
+    public static BbsEvent parseEventBbsEx(byte[] payload) {
         if (payload == null || payload.length < 21
                 || payload[0] != EVENT_BBS) {
             return null;
         }
-        byte[] frame = new byte[payload.length - 1];
-        System.arraycopy(payload, 1, frame, 0, frame.length);
+        int frameLen = jl1FrameLength(payload, 1);
+        if (frameLen <= 0) return null;
+        int carried = payload.length - 1;
+        Double snrDb = null;
+        if (carried == frameLen + 1) {
+            snrDb = decodeSnrByte(payload[payload.length - 1]);
+        } else if (carried != frameLen) {
+            return null;
+        }
+        byte[] frame = new byte[frameLen];
+        System.arraycopy(payload, 1, frame, 0, frameLen);
         Jl1Protocol.Frame decoded =
                 Jl1Protocol.decodeFrame(frame);
         if (decoded == null
                 || !BbsRadio.isBbsType(decoded.type)) {
             return null;
         }
-        return frame;
+        BbsEvent event = new BbsEvent();
+        event.frame = frame;
+        event.snrDb = snrDb;
+        return event;
+    }
+
+    /**
+     * Total JL1 frame length from its header at
+     * {@code off}, or -1 when the header does not fit:
+     * 11 fixed bytes through the src-length byte, src,
+     * dst-length byte, dst, payload length (u16 BE),
+     * payload, CRC32. Mirrors Jl1Protocol.decodeFrame,
+     * which still validates the exact slice (CRC incl.).
+     */
+    private static int jl1FrameLength(byte[] b, int off) {
+        if (off < 0 || off + 11 > b.length) return -1;
+        if ((b[off] & 0xFF) != 0x4A
+                || (b[off + 1] & 0xFF) != 0x4C) {
+            return -1;
+        }
+        int srcLen = b[off + 10] & 0xFF;
+        if (srcLen < 2 || srcLen > Jl1Protocol.MAX_IDENTITY) {
+            return -1;
+        }
+        int pos = off + 11 + srcLen;
+        if (pos >= b.length) return -1;
+        int dstLen = b[pos] & 0xFF;
+        if (dstLen < 1 || dstLen > Jl1Protocol.MAX_IDENTITY) {
+            return -1;
+        }
+        pos += 1 + dstLen;
+        if (pos + 2 > b.length) return -1;
+        int payloadLen = ((b[pos] & 0xFF) << 8)
+                | (b[pos + 1] & 0xFF);
+        return (pos + 2 - off) + payloadLen + 4;
     }
 
     private static byte[] utf8(String s, String what) {
@@ -1403,6 +1538,10 @@ public final class FerriteLink {
         public boolean hasJl1ReadSync() {
             return (caps & CAP_JL1_READ_SYNC) != 0;
         }
+        /** JL1 SNR in log records / BBS events (caps 128). */
+        public boolean hasJl1Snr() {
+            return (caps & CAP_JL1_SNR) != 0;
+        }
     }
 
     /**
@@ -1603,11 +1742,34 @@ public final class FerriteLink {
         public boolean ack;
         /** ACKed message id ("ACK SRC > DST msg N"); -1 if absent. */
         public int ackMsgId = -1;
+        /**
+         * RX SNR (dB) the radio heard this frame at, from
+         * record x (v0.2.50-test, CAP_JL1_SNR firmware);
+         * null on older firmware (x = 0). For a relayed
+         * copy this is the repeater path's SNR, never the
+         * originator's direct SNR.
+         */
+        public Double rxSnrDb;
+        /**
+         * ACK records only: SNR (dB) the ACKing station
+         * reported for OUR signal in its ACK payload,
+         * from record y; null when unknown / not an ACK.
+         * This is the TX reading for {@link #from}.
+         */
+        public Double ackSnrDb;
+        /**
+         * Relay station from a "[via X hN]" annotation
+         * (ACK records), or "" for a direct copy. A
+         * relayed ACK proves reachability but its SNR
+         * values are not direct-path readings.
+         */
+        public String relayVia = "";
     }
 
     public static Jl1Log parseJl1Log(LogRecord r) {
         if (r == null || !r.isJl1()) return null;
         Jl1Log j = new Jl1Log();
+        j.rxSnrDb = decodeSnrField(r.x);
         j.from = canonicalIdentity(
                 r.name == null ? "" : r.name.trim());
         String text = r.text == null ? "" : r.text;
@@ -1625,6 +1787,11 @@ public final class FerriteLink {
             String core = text;
             int viaAt = core.lastIndexOf(" [via ");
             if (viaAt > 0 && core.endsWith("]")) {
+                String ann = core.substring(
+                        viaAt + 6, core.length() - 1).trim();
+                int space = ann.indexOf(' ');
+                j.relayVia = canonicalIdentity(space > 0
+                        ? ann.substring(0, space) : ann);
                 core = core.substring(0, viaAt);
             }
             String[] route = splitRoute(core.substring(4));
@@ -1645,6 +1812,7 @@ public final class FerriteLink {
                 j.dst = canonicalIdentity(route[1]);
                 j.broadcast = false;
                 j.ackMsgId = ackId;
+                j.ackSnrDb = decodeSnrField(r.y);
                 return j;
             }
             // Not the ACK shape: fall through as chat text.

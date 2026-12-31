@@ -93,6 +93,9 @@ import nl.dxjungle.jl1.PingTracker;
 import nl.dxjungle.jl1.ResendState;
 import nl.dxjungle.jl1.SplitSendSequencer;
 import nl.dxjungle.jl1.ReadSync;
+import nl.dxjungle.jl1.MapMath;
+import nl.dxjungle.jl1.BbsTerminalState;
+import nl.dxjungle.jl1.SignalMeter;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -6933,6 +6936,82 @@ public class Jl1Test {
                 "gateway=" + gatewayMsgs.size()
                         + " visitor=" + visitorMsgs.size());
 
+        // Field 2026-12-31: gateway ACK (0xD, header
+        // msgId 0, 8-byte payload ackFor/bitmap) must
+        // advance CONNECT fragment 1/3; a byte-swapped
+        // (little-endian) ackFor/bitmap is accepted with
+        // a debug note; a wrong ackFor is ignored WITH
+        // a reason (received-but-dropped vs nothing).
+        for (int variant = 0; variant < 3; variant++) {
+            final List<byte[]> vSent = new ArrayList<>();
+            final List<String> vEvents = new ArrayList<>();
+            BbsRadio.Transport vTx = new BbsRadio.Transport(
+                    "PD1ABC-7", 32,
+                    (frame, type, dst, msgId, fragIndex) ->
+                            vSent.add(frame),
+                    new BbsRadio.Transport.Events() {
+                        @Override public void onMessage(
+                                String from, int type,
+                                String text, int msgId) {
+                        }
+                        @Override public void onDelivery(
+                                int msgId, boolean ok) {
+                            vEvents.add("delivery:" + ok);
+                        }
+                        @Override public void onAckFragment(
+                                int msgId, int fragIndex,
+                                int fragCount) {
+                            vEvents.add("ackfrag:"
+                                    + fragIndex + "/"
+                                    + fragCount);
+                        }
+                        @Override public void onIgnored(
+                                String reason) {
+                            vEvents.add("ignored:"
+                                    + reason);
+                        }
+                    });
+            int vMsg = vTx.send("PD1XYZ-1",
+                    "{\"v\":2,\"op\":\"connect\","
+                            + "\"id\":\"PD1ABC-7\","
+                            + "\"gw\":\"PD1XYZ-1\","
+                            + "\"caps\":[\"public1\"]}",
+                    BbsRadio.TYPE_REQUEST);
+            vTx.noteTransmitted(vMsg, 0);
+            byte[] ackPayload = variant == 1
+                    ? new byte[] {(byte) vMsg,
+                            (byte) (vMsg >> 8),
+                            1, 0, 0, 0, (byte) 0x80,
+                            (byte) 255}
+                    : Jl1Protocol.encodeAckPayload(
+                            variant == 2 ? vMsg + 1 : vMsg,
+                            1, null, 255);
+            Jl1Protocol.Frame ackFrame =
+                    new Jl1Protocol.Frame(BbsRadio.TYPE_ACK,
+                            "PD1XYZ-1", "PD1ABC-7",
+                            ackPayload);
+            ackFrame.msgId = 0;
+            vTx.receive(Jl1Protocol.encodeFrame(ackFrame));
+            if (variant == 2) {
+                check("bbs ack wrong ackFor ignored "
+                                + "with reason",
+                        vEvents.size() == 1
+                                && vEvents.get(0).contains(
+                                        "ackFor=")
+                                && vTx.rxIgnoredFrames() == 1,
+                        "events=" + vEvents);
+            } else {
+                check("bbs gateway ack advances fragment"
+                                + (variant == 1
+                                        ? " (byte-swapped)"
+                                        : " (field frame)"),
+                        vEvents.contains("ackfrag:0/3")
+                                && vSent.size() == 2,
+                        "events=" + vEvents + " sent="
+                                + vSent.size());
+            }
+        }
+
         // Fragmentation: long command at 180 and BT 64,
         // window-1 order, retry after ACK timeout, dedupe.
         final List<byte[]> sent = new ArrayList<>();
@@ -8042,7 +8121,7 @@ public class Jl1Test {
                 ("{\"v\":2,\"op\":\"connect\","
                         + "\"id\":\"PD1XYZ-7\","
                         + "\"gw\":\"PD1XYZ-1\","
-                        + "\"caps\":[\"public1\"]}")
+                        + "\"caps\":[\"public1\"],\"frag\":32}")
                         .equals(BbsPublic.buildConnectJson(
                                 "PD1XYZ-7", "PD1XYZ-1")));
 
@@ -8310,8 +8389,8 @@ public class Jl1Test {
         // that garbled in the field.
         String connect = BbsPublic.buildConnectJson(
                 "PD1XYZ-7", "PD1XYZ-1");
-        check("bbs connect JSON 73 bytes",
-                connect.getBytes(UTF8).length == 73, connect);
+        check("bbs connect JSON 83 bytes (incl frag hint)",
+                connect.getBytes(UTF8).length == 83, connect);
         final java.util.List<byte[]> fragFrames =
                 new java.util.ArrayList<>();
         final java.util.List<String> events =
@@ -10650,7 +10729,951 @@ public class Jl1Test {
     }
 
 
-    public static void main(String[] args) {
+
+    /**
+     * Station map maths + BBS terminal LEDs/commands
+     * (v0.2.42-test): offline projection, fit, rings,
+     * distance+heading label, LED derivation from real
+     * states only, command aliases onto existing public1
+     * commands (no invented server commands).
+     */
+    private static void v0242Tests() {
+        System.out.println("\n== Map + BBS terminal "
+                + "(v0.2.42-test) ==");
+        // Projection: centre maps to canvas centre, north
+        // is up, east is right and shrinks with latitude.
+        double[] c = nl.dxjungle.jl1.MapMath.project(
+                52.1, 5.1, 52.1, 5.1, 400, 800, 600);
+        check("map centre projects to canvas centre",
+                Math.abs(c[0] - 400) < 0.01
+                        && Math.abs(c[1] - 300) < 0.01);
+        double[] north = nl.dxjungle.jl1.MapMath.project(
+                53.1, 5.1, 52.1, 5.1, 400, 800, 600);
+        check("map north is up by one degree of scale",
+                Math.abs(north[1] - (300 - 400)) < 0.01);
+        double[] east = nl.dxjungle.jl1.MapMath.project(
+                52.1, 6.1, 52.1, 5.1, 400, 800, 600);
+        check("map east shrinks by cos(latitude)",
+                east[0] > 400 && east[0] < 800,
+                "x=" + east[0]);
+        double[] back = nl.dxjungle.jl1.MapMath.unproject(
+                east[0], east[1], 52.1, 5.1, 400, 800, 600);
+        check("map unproject round-trips",
+                Math.abs(back[0] - 52.1) < 1e-9
+                        && Math.abs(back[1] - 6.1) < 1e-9);
+        // Fit: far station fits inside padding; no points
+        // still gives a neighbourhood scale.
+        double scale = nl.dxjungle.jl1.MapMath.fitScale(
+                new double[][]{{53.1, 6.1}}, 52.1, 5.1,
+                800, 600, 44);
+        double[] fitted = nl.dxjungle.jl1.MapMath.project(
+                53.1, 6.1, 52.1, 5.1, scale, 800, 600);
+        check("map fit keeps far station on canvas",
+                fitted[0] <= 800 - 40 && fitted[1] >= 40,
+                fitted[0] + "," + fitted[1]);
+        check("map fit with no stations is sane",
+                nl.dxjungle.jl1.MapMath.fitScale(
+                        new double[0][], 52.1, 5.1,
+                        800, 600, 44) > 0);
+        double[] rings = nl.dxjungle.jl1.MapMath
+                .ringRadiiKm(60);
+        check("map rings are 1/2/5 steps within span",
+                rings.length > 0
+                        && rings[rings.length - 1] <= 60);
+        check("map grid step grows when zoomed out",
+                nl.dxjungle.jl1.MapMath.gridStepDeg(40)
+                        > nl.dxjungle.jl1.MapMath
+                                .gridStepDeg(4000));
+        String dh = nl.dxjungle.jl1.MapMath
+                .distanceHeading(12.4, 73, false);
+        check("map distance+heading has approx + degrees",
+                dh.startsWith("≈") && dh.contains("073°")
+                        && dh.contains("ENE"), dh);
+        String dhGps = nl.dxjungle.jl1.MapMath
+                .distanceHeading(0.42, 0, true);
+        check("map GPS distance has no approx",
+                !dhGps.startsWith("≈")
+                        && dhGps.contains("000°"), dhGps);
+        // Grid centre still the position source for grid.
+        Distance.Parsed gridPos =
+                Distance.parseGrid("JO22NC");
+        check("map grid position parses to centre",
+                gridPos != null && !gridPos.precise
+                        && gridPos.lat > 52.0
+                        && gridPos.lat < 52.2);
+
+        // BBS LEDs: nothing lit without real state.
+        long now = 100000L;
+        nl.dxjungle.jl1.BbsTerminalState.Leds idle =
+                nl.dxjungle.jl1.BbsTerminalState.leds(
+                        false, false, false, false, false,
+                        false, BbsRadio.TX_OUTCOME_UNKNOWN,
+                        0, 0, now);
+        check("bbs leds all off when nothing is true",
+                idle.radio
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.OFF
+                        && idle.session
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.OFF
+                        && idle.tx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.OFF);
+        nl.dxjungle.jl1.BbsTerminalState.Leds connecting =
+                nl.dxjungle.jl1.BbsTerminalState.leds(
+                        true, true, true, false, false, true,
+                        BbsRadio.TX_OUTCOME_SENDING,
+                        now, 0, now);
+        check("bbs leds connecting waits, radio+tx on",
+                connecting.radio
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.ON
+                        && connecting.gateway
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.WAIT
+                        && connecting.session
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.WAIT
+                        && connecting.tx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.ON
+                        && connecting.rx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.OFF);
+        nl.dxjungle.jl1.BbsTerminalState.Leds live =
+                nl.dxjungle.jl1.BbsTerminalState.leds(
+                        true, true, false, true, true, false,
+                        BbsRadio.TX_OUTCOME_ACKED,
+                        now - 60000, now - 1000, now);
+        check("bbs leds connected + recent rx on, tx off",
+                live.gateway
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.ON
+                        && live.session
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.ON
+                        && live.rx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.ON
+                        && live.tx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.OFF);
+        nl.dxjungle.jl1.BbsTerminalState.Leds oldFw =
+                nl.dxjungle.jl1.BbsTerminalState.leds(
+                        true, false, false, false, false,
+                        false, BbsRadio.TX_OUTCOME_REFUSED,
+                        now, 0, now);
+        check("bbs leds old firmware + refused show bad",
+                oldFw.radio
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.BAD
+                        && oldFw.tx
+                        == nl.dxjungle.jl1
+                                .BbsTerminalState.Led.BAD);
+        // Command aliases map onto existing commands only.
+        check("bbs LOGIN alias is CONNECT",
+                "CONNECT".equals(nl.dxjungle.jl1
+                        .BbsTerminalState
+                        .normaliseCommand("login")));
+        check("bbs ls/quit aliases",
+                "LIST".equals(nl.dxjungle.jl1
+                        .BbsTerminalState
+                        .normaliseCommand(" ls "))
+                        && "BYE".equals(nl.dxjungle.jl1
+                                .BbsTerminalState
+                                .normaliseCommand("quit")));
+        check("bbs POST text keeps its case",
+                "POST Hello Jungle".equals(nl.dxjungle.jl1
+                        .BbsTerminalState
+                        .normaliseCommand("post Hello Jungle")));
+        check("bbs READ id passes through",
+                "READ 12".equals(nl.dxjungle.jl1
+                        .BbsTerminalState
+                        .normaliseCommand("read 12")));
+        // Connect stages: honest lines, busy only while
+        // really connecting (v0.2.43-test).
+        check("bbs connect queued line",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .connectStageLine(
+                                nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.QUEUED,
+                                "19XX01-1", "PD1XYZ-7", 0)
+                        .contains("CONNECT queued"));
+        check("bbs connect waiting shows seconds",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .connectStageLine(
+                                nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.WAITING,
+                                "19XX01-1", "PD1XYZ-7",
+                                17000)
+                        .contains("(17 s)"));
+        check("bbs connect welcome names identity",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .connectStageLine(
+                                nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.WELCOME,
+                                "19XX01-1", "PD1XYZ-7",
+                                9000)
+                        .contains("WELCOME")
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .connectStageLine(
+                                        nl.dxjungle.jl1
+                                                .BbsTerminalState
+                                                .ConnectStage
+                                                .WELCOME,
+                                        "19XX01-1",
+                                        "PD1XYZ-7", 9000)
+                                .contains("PD1XYZ-7"));
+        check("bbs connect timeout honest",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .connectStageLine(
+                                nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.TIMEOUT,
+                                "19XX01-1", "", 180000)
+                        .contains("No answer"));
+        check("bbs connect busy only mid-attempt",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .connectBusy(nl.dxjungle.jl1
+                                .BbsTerminalState
+                                .ConnectStage.WAITING)
+                        && !nl.dxjungle.jl1.BbsTerminalState
+                                .connectBusy(nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.WELCOME)
+                        && !nl.dxjungle.jl1.BbsTerminalState
+                                .connectBusy(nl.dxjungle.jl1
+                                        .BbsTerminalState
+                                        .ConnectStage.IDLE));
+        // + options: enabled only when they can run.
+        check("bbs + connect needs bt radio",
+                !nl.dxjungle.jl1.BbsTerminalState
+                        .optionEnabled("CONNECT", false,
+                                false, false, false, false,
+                                false, false)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("CONNECT",
+                                        false, true, false,
+                                        false, false, false,
+                                        false));
+        check("bbs + no double connect, bye cancels",
+                !nl.dxjungle.jl1.BbsTerminalState
+                        .optionEnabled("CONNECT", false,
+                                true, true, false, true,
+                                false, false)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("BYE", false,
+                                        true, true, false,
+                                        true, false, false));
+        check("bbs + session commands need session",
+                !nl.dxjungle.jl1.BbsTerminalState
+                        .optionEnabled("LIST", false, true,
+                                false, false, false, false,
+                                false)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("LIST", false,
+                                        true, false, true,
+                                        false, false, false)
+                        && !nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("LIST", false,
+                                        true, false, true,
+                                        true, false, false));
+        check("bbs + more needs more flag",
+                !nl.dxjungle.jl1.BbsTerminalState
+                        .optionEnabled("MORE", false, true,
+                                false, true, false, false,
+                                false)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("MORE", false,
+                                        true, false, true,
+                                        false, true, false));
+        check("bbs + internet commands need login",
+                !nl.dxjungle.jl1.BbsTerminalState
+                        .optionEnabled("LIST", true, false,
+                                false, false, false, false,
+                                false)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("LIST", true,
+                                        false, false, false,
+                                        false, false, true)
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionEnabled("CONNECT",
+                                        true, false, false,
+                                        false, false, false,
+                                        false));
+        check("bbs + hint explains off option",
+                nl.dxjungle.jl1.BbsTerminalState
+                        .optionHint("LIST", false, true,
+                                false, false, false, false,
+                                false)
+                        .contains("connect first")
+                        && nl.dxjungle.jl1.BbsTerminalState
+                                .optionHint("LIST", false,
+                                        true, false, true,
+                                        false, false, false)
+                                .isEmpty());
+    }
+
+
+    /** Map default fit + BBS debug (v0.2.44-test). */
+    private static void v0244Tests() {
+        System.out.println("\n== Map fit + BBS debug "
+                + "(v0.2.44-test) ==");
+        double[][] pts = {{52.2, 5.3}, {51.9, 4.9}};
+        double[] centre = nl.dxjungle.jl1.MapMath
+                .fitCentre(pts, true, 52.1, 5.1);
+        check("map default centre is own position",
+                centre[0] == 52.1 && centre[1] == 5.1);
+        double scale = nl.dxjungle.jl1.MapMath.fitScale(
+                pts, centre[0], centre[1], 800, 600, 52);
+        boolean allIn = true;
+        for (double[] pt : pts) {
+            double[] xy = nl.dxjungle.jl1.MapMath.project(
+                    pt[0], pt[1], centre[0], centre[1],
+                    scale, 800, 600);
+            if (xy[0] < 40 || xy[0] > 760
+                    || xy[1] < 40 || xy[1] > 560) {
+                allIn = false;
+            }
+        }
+        check("map default fit shows all stations", allIn);
+        double[] centroid = nl.dxjungle.jl1.MapMath
+                .fitCentre(pts, false, 0, 0);
+        check("map unknown own fits on stations centroid",
+                Math.abs(centroid[0] - 52.05) < 1e-9
+                        && Math.abs(centroid[1] - 5.1) < 1e-9);
+        double near = nl.dxjungle.jl1.MapMath.fitScale(
+                new double[][]{{52.11, 5.11}}, 52.1, 5.1,
+                800, 600, 52);
+        check("map one nearby station not zoomed out",
+                near > 1500, "scale=" + near);
+        double far = nl.dxjungle.jl1.MapMath.fitScale(
+                new double[][]{{55.0, 8.0}}, 52.1, 5.1,
+                800, 600, 52);
+        double[] farXy = nl.dxjungle.jl1.MapMath.project(
+                55.0, 8.0, 52.1, 5.1, far, 800, 600);
+        check("map far station still fits",
+                farXy[1] >= 40 && farXy[0] <= 760,
+                farXy[0] + "," + farXy[1]);
+        check("map distance label approx for grid",
+                "≈12 km".equals(nl.dxjungle.jl1.MapMath
+                        .distanceLabel(12.4, false)));
+        check("map distance label precise for GPS",
+                "3.4 km".equals(nl.dxjungle.jl1.MapMath
+                        .distanceLabel(3.42, true)));
+        // Heard location regression: grid in message tail
+        // and in CQ prefix both give a plottable position.
+        check("heard grid tail plottable",
+                Distance.parse("hello JO22NC") != null);
+        check("heard CQ prefix grid plottable",
+                Distance.parse("CQ PD1XYZ-7 JO22NC")
+                        != null);
+        String dbg = nl.dxjungle.jl1.BbsTerminalState
+                .debugLine("08:46:01", "radio",
+                        "CONNECT gw=19XX01-1 sid=abc");
+        check("bbs debug line has time route event",
+                dbg.contains("[08:46:01] dbg radio CONNECT"),
+                dbg);
+        String secret = nl.dxjungle.jl1.BbsTerminalState
+                .debugLine("08:46:01", "internet",
+                        "login password=hunter2 "
+                        + "\"token\":\"abc123\"");
+        check("bbs debug strips secrets",
+                !secret.contains("hunter2")
+                        && !secret.contains("abc123")
+                        && secret.contains("***"), secret);
+    }
+
+    /** Fullscreen map + rough world (v0.2.46-test). */
+    private static void v0246Tests() {
+        System.out.println("\n== Fullscreen world map "
+                + "(v0.2.46-test) ==");
+        check("worldmap Amsterdam is land",
+                nl.dxjungle.jl1.WorldMap.isLand(52.37, 4.90));
+        check("worldmap Netherlands centre is land",
+                nl.dxjungle.jl1.WorldMap.isLand(52.1, 5.1));
+        check("worldmap London is land",
+                nl.dxjungle.jl1.WorldMap.isLand(51.5, -0.12));
+        check("worldmap Sahara is land",
+                nl.dxjungle.jl1.WorldMap.isLand(23.0, 10.0));
+        check("worldmap New York area is land",
+                nl.dxjungle.jl1.WorldMap.isLand(40.7, -74.0));
+        check("worldmap Sydney is land",
+                nl.dxjungle.jl1.WorldMap.isLand(-33.9, 151.2));
+        check("worldmap Atlantic is water",
+                !nl.dxjungle.jl1.WorldMap.isLand(30.0, -40.0));
+        check("worldmap Pacific is water",
+                !nl.dxjungle.jl1.WorldMap.isLand(0.0, -160.0));
+        check("worldmap North Sea is water",
+                !nl.dxjungle.jl1.WorldMap.isLand(56.0, 3.0));
+        check("worldmap polygons compact",
+                nl.dxjungle.jl1.WorldMap.vertexCount() > 150
+                        && nl.dxjungle.jl1.WorldMap
+                                .vertexCount() < 400,
+                "vertices=" + nl.dxjungle.jl1.WorldMap
+                        .vertexCount());
+        // Coastlines use the marker projection: Amsterdam
+        // projects near own position, Atlantic far west.
+        double[] ams = nl.dxjungle.jl1.MapMath.project(
+                52.37, 4.90, 52.1, 5.1, 800, 800, 600);
+        double[] atl = nl.dxjungle.jl1.MapMath.project(
+                30.0, -40.0, 52.1, 5.1, 800, 800, 600);
+        check("worldmap projection matches markers",
+                Math.abs(ams[0] - 400) < 120
+                        && atl[0] < ams[0] - 500);
+        check("map empty tap toggles chrome",
+                nl.dxjungle.jl1.MapMath.emptyTapAction(false)
+                        == nl.dxjungle.jl1.MapMath
+                                .TAP_TOGGLE_CHROME
+                        && !nl.dxjungle.jl1.MapMath
+                                .chromeAfterEmptyTap(true,
+                                        false)
+                        && nl.dxjungle.jl1.MapMath
+                                .chromeAfterEmptyTap(false,
+                                        false));
+        check("map empty tap closes detail first",
+                nl.dxjungle.jl1.MapMath.emptyTapAction(true)
+                        == nl.dxjungle.jl1.MapMath
+                                .TAP_CLOSE_DETAIL
+                        && nl.dxjungle.jl1.MapMath
+                                .chromeAfterEmptyTap(true,
+                                        true));
+    }
+
+
+    /** Heard bar + heard-on-map (v0.2.47-test). */
+    private static void v0247Tests() {
+        System.out.println("\n== Heard bar / on map "
+                + "(v0.2.47-test) ==");
+        check("heard-on-map enabled with position",
+                nl.dxjungle.jl1.MapMath
+                        .heardOnMapEnabled(true));
+        check("heard-on-map disabled without position",
+                !nl.dxjungle.jl1.MapMath
+                        .heardOnMapEnabled(false));
+        double[] mid = nl.dxjungle.jl1.MapMath.focusCentre(
+                52.37, 4.90, true, 52.1, 5.1);
+        check("focus centre midway station/own",
+                Math.abs(mid[0] - 52.235) < 1e-9
+                        && Math.abs(mid[1] - 5.0) < 1e-9,
+                mid[0] + "," + mid[1]);
+        double[] solo = nl.dxjungle.jl1.MapMath.focusCentre(
+                52.37, 4.90, false, 0, 0);
+        check("focus centre station when own unknown",
+                solo[0] == 52.37 && solo[1] == 4.90);
+        double[] wrap = nl.dxjungle.jl1.MapMath.focusCentre(
+                0, -179.0, true, 0, 179.0);
+        check("focus centre wraps antimeridian",
+                Math.abs(Math.abs(wrap[1]) - 180.0) < 1e-9,
+                "" + wrap[1]);
+        // Station + own both fit around the focus centre.
+        double scale = nl.dxjungle.jl1.MapMath.fitScale(
+                new double[][]{{52.37, 4.90}, {52.1, 5.1}},
+                mid[0], mid[1], 800, 600, 64);
+        double[] a = nl.dxjungle.jl1.MapMath.project(
+                52.37, 4.90, mid[0], mid[1], scale, 800, 600);
+        double[] b = nl.dxjungle.jl1.MapMath.project(
+                52.1, 5.1, mid[0], mid[1], scale, 800, 600);
+        check("focus fit keeps station and own in frame",
+                a[0] > 40 && a[0] < 760 && a[1] > 40
+                        && a[1] < 560 && b[0] > 40
+                        && b[0] < 760 && b[1] > 40
+                        && b[1] < 560);
+    }
+
+
+    private static void v0248Tests() {
+        System.out.println("\n== BBS WELCOME field fix "
+                + "(v0.2.48-test) ==");
+        // Field 2026-12-31: gateway WELCOME 421 bytes in
+        // 3 fragments 180/180/61, radio ACKed every
+        // fragment, app stayed "waiting for WELCOME".
+        // Reassembly + parse of exactly that shape must
+        // deliver, with fragment/reassembled debug events.
+        String welcomePrefix = "{\"v\":2,\"op\":\"welcome\","
+                + "\"sid\":\"0123456789abcdef\","
+                + "\"gw\":\"PD1XYZ-1\","
+                + "\"station\":\"PD1XYZ-1\","
+                + "\"text\":\"PUBLIC ROOM welcome ";
+        String welcomeSuffix = "\",\"more\":false}";
+        StringBuilder pad = new StringBuilder();
+        while (welcomePrefix.length() + pad.length()
+                + welcomeSuffix.length() < 421) {
+            pad.append('x');
+        }
+        String welcome = welcomePrefix + pad
+                + welcomeSuffix;
+        check("welcome fixture is 421 bytes",
+                welcome.length() == 421,
+                "" + welcome.length());
+        final List<String> ev = new ArrayList<>();
+        final String[] delivered = {""};
+        BbsRadio.Transport rx = new BbsRadio.Transport(
+                "PD1ABC-7", 32,
+                (frame, type, dst, msgId, fragIndex) -> { },
+                new BbsRadio.Transport.Events() {
+                    @Override public void onMessage(
+                            String from, int type,
+                            String t, int msgId) {
+                        delivered[0] = t;
+                        ev.add("message:" + t.length());
+                    }
+                    @Override public void onDelivery(
+                            int msgId, boolean ok) { }
+                    @Override public void onRxFragment(
+                            String from, int type, int msgId,
+                            int fragIndex, int fragCount,
+                            int bytes, int have) {
+                        ev.add("rxfrag:" + fragIndex + "/"
+                                + fragCount + ":" + bytes
+                                + ":have" + have);
+                    }
+                    @Override public void onReassembled(
+                            String from, int type, int msgId,
+                            int bytes) {
+                        ev.add("reassembled:" + bytes);
+                    }
+                    @Override public void onIgnored(
+                            String reason) {
+                        ev.add("ignored:" + reason);
+                    }
+                });
+        rx.setAckInbound(false); // radio ACKs, as in BT mode
+        byte[] wire = welcome.getBytes(
+                java.nio.charset.StandardCharsets.UTF_8);
+        int[] sizes = {180, 180, 61};
+        int off = 0;
+        for (int i = 0; i < 3; i++) {
+            byte[] part = java.util.Arrays.copyOfRange(
+                    wire, off, off + sizes[i]);
+            off += sizes[i];
+            Jl1Protocol.Frame f = new Jl1Protocol.Frame(
+                    BbsRadio.TYPE_RESPONSE, "PD1XYZ-1",
+                    "PD1ABC-7", part);
+            f.msgId = 16388;
+            f.fragIndex = i;
+            f.fragCount = 3;
+            f.flags = Jl1Protocol.FLAG_ACK_REQUESTED
+                    | (i < 2
+                            ? Jl1Protocol.FLAG_MORE_FRAGMENTS
+                            : 0);
+            rx.receive(Jl1Protocol.encodeFrame(f));
+        }
+        check("welcome 421B 180/180/61 reassembles",
+                welcome.equals(delivered[0])
+                        && ev.contains("rxfrag:0/3:180:have1")
+                        && ev.contains("rxfrag:2/3:61:have3")
+                        && ev.contains("reassembled:421")
+                        && ev.contains("message:421"),
+                "events=" + ev);
+        BbsPublic.Session sess = new BbsPublic.Session();
+        sess.beginConnect("PD1ABC-7", "PD1XYZ-1", 0);
+        BbsPublic.Result wr = sess.onMessage("PD1XYZ-1",
+                delivered[0], 1000);
+        check("welcome 421B accepted, session connected",
+                wr.kind == BbsPublic.Kind.WELCOME
+                        && sess.connected()
+                        && "0123456789abcdef".equals(
+                                sess.sid()),
+                "kind=" + wr.kind + " reason=" + wr.reason);
+        // Tolerant welcome: non-16hex sid + gw field
+        // mismatch accepted with note, never silent.
+        BbsPublic.Session sess2 = new BbsPublic.Session();
+        sess2.beginConnect("PD1ABC-7", "PD1XYZ-1", 0);
+        BbsPublic.Result tol = sess2.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"gateway-session-42\","
+                        + "\"gw\":\"PD1XYZ\","
+                        + "\"text\":\"hi\",\"more\":false}",
+                1000);
+        check("welcome tolerant sid/gw with note",
+                tol.kind == BbsPublic.Kind.WELCOME
+                        && sess2.connected()
+                        && tol.note.contains("16 hex"),
+                "kind=" + tol.kind + " note=" + tol.note
+                        + " reason=" + tol.reason);
+        // Ignored always carries a reason.
+        BbsPublic.Session sess3 = new BbsPublic.Session();
+        sess3.beginConnect("PD1ABC-7", "PD1XYZ-1", 0);
+        BbsPublic.Result bad = sess3.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"!!\",\"text\":\"hi\"}",
+                1000);
+        BbsPublic.Result malformed = sess3.onMessage(
+                "PD1XYZ-1", "not json", 1000);
+        check("welcome ignored reasons present",
+                bad.kind == BbsPublic.Kind.IGNORED
+                        && bad.reason.contains("sid")
+                        && malformed.reason.contains("JSON"),
+                bad.reason + " / " + malformed.reason);
+        check("connect asks gateway frag 32",
+                BbsPublic.buildConnectJson("PD1ABC-7",
+                        "PD1XYZ-1").contains("\"frag\":32"));
+        check("connect deadline covers gateway cycle",
+                BbsPublic.CONNECT_TIMEOUT_MS >= 300000);
+        // Parser drops are countable (garbled large EVENT).
+        FerriteLink.Parser parser = new FerriteLink.Parser();
+        parser.feed(new byte[] {1, 2, 3, 0});
+        check("link parser counts dropped frames",
+                parser.droppedFrames() == 1);
+        // BT ping: ACK-kind completes on ACK only, own
+        // 90 s timeout; chat ACK never closes audio ping.
+        PingTracker btPing = new PingTracker();
+        check("bt ping starts",
+                btPing.start("PD1XYZ-7", 1000,
+                        PingTracker.BT_TIMEOUT_MS,
+                        PingTracker.Kind.ACK)
+                        && btPing.kindOf("PD1XYZ-7")
+                                == PingTracker.Kind.ACK);
+        check("bt ping rtt from ack",
+                btPing.onAck("pd1xyz-7", 6500) == 5500
+                        && !btPing.isPending("PD1XYZ-7"));
+        PingTracker audioPing = new PingTracker();
+        audioPing.start("PD1XYZ-7", 0);
+        check("chat ack does not close audio ping",
+                audioPing.onAck("PD1XYZ-7", 1000) == -1
+                        && audioPing.isPending("PD1XYZ-7"));
+        PingTracker slowPing = new PingTracker();
+        slowPing.start("PD1XYZ-7", 0,
+                PingTracker.BT_TIMEOUT_MS,
+                PingTracker.Kind.ACK);
+        check("bt ping timeout is 90 s",
+                slowPing.expire(89_999).isEmpty()
+                        && slowPing.expire(90_000).size() == 1);
+    }
+
+    
+    private static void v0249Tests() {
+        System.out.println("\n== S-meter + ping result "
+                + "(v0.2.49-test) ==");
+        // Segment mapping: unknown never fake-full.
+        check("meter unknown snr",
+                SignalMeter.litSegments(null) == -1
+                        && SignalMeter.litSegments(
+                                Double.NaN) == -1, "");
+        // Scale recalibrated in v0.2.50-test (see
+        // v0250Tests for the exact boundaries).
+        check("meter snr scale",
+                SignalMeter.litSegments(-2.0) == 1
+                        && SignalMeter.litSegments(2.0) == 1
+                        && SignalMeter.litSegments(5.0) == 2
+                        && SignalMeter.litSegments(8.0) == 3
+                        && SignalMeter.litSegments(12.0) == 5
+                        && SignalMeter.litSegments(20.0) == 6,
+                "");
+        check("meter 4 yellow 2 red",
+                "yellow".equals(SignalMeter.segmentKind(0))
+                        && "yellow".equals(
+                                SignalMeter.segmentKind(3))
+                        && "red".equals(
+                                SignalMeter.segmentKind(4))
+                        && "red".equals(
+                                SignalMeter.segmentKind(5))
+                        && SignalMeter.SEGMENTS == 6, "");
+        SignalMeter.Reading unknown =
+                SignalMeter.reading(null, false);
+        check("meter unknown empty grey label",
+                unknown.lit == 0 && !unknown.measured
+                        && "—".equals(unknown.label()), "");
+        SignalMeter.Reading bound =
+                SignalMeter.reading(null, true);
+        check("meter proven decode lower bound",
+                bound.lit == 1 && bound.lowerBound
+                        && "≥ decode".equals(bound.label()),
+                "");
+        SignalMeter.Reading meas =
+                SignalMeter.reading(18.0, true);
+        check("meter measured wins over bound",
+                meas.lit == 6 && meas.measured
+                        && "18 dB".equals(meas.label()), "");
+        // Ping result bubble text + history parse round-trip.
+        String okText = SignalMeter.pingResultText(
+                "PD1XYZ-7", true, 3200, "ACK");
+        check("ping result ok text",
+                okText.contains("PING → PD1XYZ-7")
+                        && okText.contains("ACK ✓ 3.2 s"),
+                okText);
+        SignalMeter.ParsedPing pp =
+                SignalMeter.parsePingResult(okText,
+                        SignalMeter.PING_RESULT_STATUS);
+        check("ping result parse round-trip",
+                pp != null && pp.ok && pp.rttMs == 3200, "");
+        String toText = SignalMeter.pingResultText(
+                "PD1XYZ-7", false, -1, "");
+        SignalMeter.ParsedPing tp =
+                SignalMeter.parsePingResult(toText,
+                        SignalMeter.PING_RESULT_STATUS);
+        check("ping result timeout parse",
+                tp != null && !tp.ok && tp.rttMs == -1,
+                toText);
+        check("station PING text is not a result",
+                SignalMeter.parsePingResult(
+                        "PING", "ACK received ✓") == null
+                        && !SignalMeter.isPingResultStatus(
+                                "ACK received ✓"), "");
+        String pongText = SignalMeter.pingResultText(
+                "19XX001", true, 12500, "PONG");
+        check("ping result pong text",
+                pongText.contains("PONG ✓ 12.5 s"),
+                pongText);
+    }
+
+    private static void v0250Tests() {
+        System.out.println("\n== JL1 SNR attribution + meter "
+                + "(v0.2.50-test) ==");
+        // SNR field codec: 0 unknown, 1+clamp(db10+300).
+        check("snr field unknown zero",
+                FerriteLink.decodeSnrField(0) == null
+                        && FerriteLink.decodeSnrField(-1) == null
+                        && FerriteLink.decodeSnrField(702) == null
+                        && FerriteLink.encodeSnrField(null) == 0);
+        check("snr field round-trip",
+                Math.abs(FerriteLink.decodeSnrField(
+                        FerriteLink.encodeSnrField(12.3))
+                        - 12.3) < 0.001
+                        && Math.abs(FerriteLink.decodeSnrField(
+                                FerriteLink.encodeSnrField(-2.5))
+                                + 2.5) < 0.001
+                        && Math.abs(FerriteLink.decodeSnrField(
+                                FerriteLink.encodeSnrField(0.0)))
+                                < 0.001);
+        check("snr field clamps -30..+40",
+                FerriteLink.encodeSnrField(-100.0) == 1
+                        && FerriteLink.decodeSnrField(1) == -30.0
+                        && FerriteLink.encodeSnrField(100.0) == 701
+                        && FerriteLink.decodeSnrField(701) == 40.0);
+        check("snr byte unknown 0x80",
+                FerriteLink.decodeSnrByte(0x80) == null
+                        && FerriteLink.decodeSnrByte(18) == 18.0
+                        && FerriteLink.decodeSnrByte(0xFB) == -5.0);
+        // Caps + subscribe opt-in flag always set.
+        check("caps jl1 snr bit 128",
+                FerriteLink.CAP_JL1_SNR == 128
+                        && FerriteLink.SUB_FLAG_JL1_SNR == 16);
+        FerriteLink.Hello hello = new FerriteLink.Hello();
+        hello.caps = FerriteLink.CAP_JL1_SNR;
+        check("hello hasJl1Snr", hello.hasJl1Snr()
+                && !new FerriteLink.Hello().hasJl1Snr());
+        byte[] sub = FerriteLink.subscribePayload(
+                FerriteLink.SUB_LOG, false);
+        byte[] subRenew = FerriteLink.subscribePayload(
+                FerriteLink.SUB_LOG | FerriteLink.SUB_BBS, true);
+        check("subscribe always opts in to jl1 snr",
+                (sub[2] & FerriteLink.SUB_FLAG_JL1_SNR) != 0
+                        && (sub[2] & FerriteLink.SUB_RENEW) == 0
+                        && (subRenew[2]
+                                & FerriteLink.SUB_FLAG_JL1_SNR) != 0
+                        && (subRenew[2]
+                                & FerriteLink.SUB_RENEW) != 0);
+        // Log record x/y -> Jl1Log rx/ack SNR. x at byte
+        // 19, y at byte 21 (u16 LE) in the record layout.
+        byte[] ackBytes = logRecordBytes(60,
+                FerriteLink.SRC_JL1, 0, "PD1XYZ-1",
+                "ACK PD1XYZ-1 > PD1ABC-7 msg 7");
+        int x = FerriteLink.encodeSnrField(18.0);
+        int y = FerriteLink.encodeSnrField(16.5);
+        ackBytes[19] = (byte) x; ackBytes[20] = (byte) (x >> 8);
+        ackBytes[21] = (byte) y; ackBytes[22] = (byte) (y >> 8);
+        FerriteLink.Jl1Log ackLog = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(ackBytes, 0));
+        check("ack log rx+tx snr on acking station",
+                ackLog != null && ackLog.ack
+                        && ackLog.from.equals("PD1XYZ-1")
+                        && ackLog.dst.equals("PD1ABC-7")
+                        && ackLog.rxSnrDb == 18.0
+                        && ackLog.ackSnrDb == 16.5
+                        && ackLog.relayVia.isEmpty());
+        byte[] viaBytes = logRecordBytes(61,
+                FerriteLink.SRC_JL1, 0, "PD1XYZ-1",
+                "ACK PD1XYZ-1 > PD1ABC-7 msg 7 [via 19XX02 h1]");
+        viaBytes[19] = (byte) x; viaBytes[20] = (byte) (x >> 8);
+        viaBytes[21] = (byte) y; viaBytes[22] = (byte) (y >> 8);
+        FerriteLink.Jl1Log viaLog = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(viaBytes, 0));
+        check("ack via relay annotation exposed",
+                viaLog != null && viaLog.ack
+                        && viaLog.relayVia.equals("19XX02")
+                        && viaLog.ackMsgId == 7);
+        byte[] chatBytes = logRecordBytes(62,
+                FerriteLink.SRC_JL1, 0, "PD1XYZ-1",
+                "PD1XYZ-1 > PD1ABC-7: QRV");
+        chatBytes[19] = (byte) x; chatBytes[20] = (byte) (x >> 8);
+        chatBytes[21] = (byte) y; chatBytes[22] = (byte) (y >> 8);
+        FerriteLink.Jl1Log chatLog = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(chatBytes, 0));
+        check("chat log rx snr, y ignored when not ack",
+                chatLog != null && !chatLog.ack
+                        && chatLog.rxSnrDb == 18.0
+                        && chatLog.ackSnrDb == null);
+        FerriteLink.Jl1Log oldLog = FerriteLink.parseJl1Log(
+                FerriteLink.parseLogRecord(logRecordBytes(63,
+                        FerriteLink.SRC_JL1, 0, "PD1XYZ-1",
+                        "ACK PD1XYZ-1 > PD1ABC-7 msg 7"), 0));
+        check("old firmware log snr unknown",
+                oldLog != null && oldLog.rxSnrDb == null
+                        && oldLog.ackSnrDb == null);
+        // EVENT kind 9 trailing SNR byte.
+        Jl1Protocol.Frame resp = new Jl1Protocol.Frame(
+                BbsRadio.TYPE_RESPONSE, "PD1XYZ-1", "PD1ABC-7",
+                "{\"v\":2}".getBytes(UTF8));
+        resp.msgId = 9;
+        byte[] respBytes = Jl1Protocol.encodeFrame(resp);
+        byte[] evPlain = new byte[1 + respBytes.length];
+        evPlain[0] = (byte) FerriteLink.EVENT_BBS;
+        System.arraycopy(respBytes, 0, evPlain, 1,
+                respBytes.length);
+        FerriteLink.BbsEvent plain =
+                FerriteLink.parseEventBbsEx(evPlain);
+        check("bbs event without trailing byte (old fw)",
+                plain != null && plain.snrDb == null
+                        && Arrays.equals(plain.frame, respBytes));
+        byte[] evSnr = Arrays.copyOf(evPlain,
+                evPlain.length + 1);
+        evSnr[evSnr.length - 1] = 18;
+        FerriteLink.BbsEvent withSnr =
+                FerriteLink.parseEventBbsEx(evSnr);
+        check("bbs event trailing snr byte stripped exact",
+                withSnr != null && withSnr.snrDb == 18.0
+                        && Arrays.equals(withSnr.frame,
+                                respBytes)
+                        && Arrays.equals(
+                                FerriteLink.parseEventBbs(evSnr),
+                                respBytes));
+        byte[] evUnknown = Arrays.copyOf(evPlain,
+                evPlain.length + 1);
+        evUnknown[evUnknown.length - 1] = (byte) 0x80;
+        FerriteLink.BbsEvent unknown =
+                FerriteLink.parseEventBbsEx(evUnknown);
+        check("bbs event trailing 0x80 unknown snr",
+                unknown != null && unknown.snrDb == null
+                        && Arrays.equals(unknown.frame,
+                                respBytes));
+        byte[] evNeg = Arrays.copyOf(evPlain,
+                evPlain.length + 1);
+        evNeg[evNeg.length - 1] = (byte) -5;
+        check("bbs event trailing negative snr",
+                FerriteLink.parseEventBbsEx(evNeg).snrDb
+                        == -5.0);
+        byte[] evLong = Arrays.copyOf(evPlain,
+                evPlain.length + 2);
+        check("bbs event two trailing bytes rejected",
+                FerriteLink.parseEventBbsEx(evLong) == null
+                        && FerriteLink.parseEventBbs(evLong)
+                                == null);
+        // BBS ACK (0xD) payload byte 6 = gateway SNR (TX).
+        Jl1Protocol.AckPayload bbsAck =
+                Jl1Protocol.decodeAckPayload(
+                        Jl1Protocol.encodeAckPayload(
+                                9, 1, 20.0, 255));
+        Jl1Protocol.AckPayload bbsAckUnknown =
+                Jl1Protocol.decodeAckPayload(
+                        Jl1Protocol.encodeAckPayload(
+                                9, 1, null, 255));
+        check("bbs ack payload byte6 gateway snr",
+                bbsAck != null && bbsAck.snrDb == 20.0
+                        && bbsAckUnknown != null
+                        && bbsAckUnknown.snrDb == null);
+        // Own station is never a heard station; another
+        // SSID of the same operator is.
+        check("own station filtered, other ssid heard",
+                !ChatRouting.isHeardStation("PD1ABC-7",
+                        "PD1ABC-7")
+                        && !ChatRouting.isHeardStation(
+                                "PD1ABC-7@JO22", "PD1ABC-7")
+                        && ChatRouting.isHeardStation(
+                                "PD1ABC-1", "PD1ABC-7")
+                        && ChatRouting.isHeardStation(
+                                "PD1ABC", "PD1ABC-7")
+                        && ChatRouting.isHeardStation(
+                                "PD1XYZ-1", "PD1ABC-7")
+                        && !ChatRouting.isHeardStation("?",
+                                "PD1ABC-7")
+                        && !ChatRouting.isHeardStation("*",
+                                "PD1ABC-7")
+                        && !ChatRouting.isHeardStation("",
+                                "PD1ABC-7")
+                        && ChatRouting.isOwnStation("pd1abc-7",
+                                "PD1ABC-7"));
+        // Meter scale boundaries (EVM-SNR calibration).
+        check("meter scale boundaries",
+                SignalMeter.litSegments(-10.0) == 1
+                        && SignalMeter.litSegments(2.0) == 1
+                        && SignalMeter.litSegments(2.1) == 2
+                        && SignalMeter.litSegments(5.0) == 2
+                        && SignalMeter.litSegments(5.1) == 3
+                        && SignalMeter.litSegments(8.0) == 3
+                        && SignalMeter.litSegments(8.1) == 4
+                        && SignalMeter.litSegments(11.0) == 4
+                        && SignalMeter.litSegments(11.1) == 5
+                        && SignalMeter.litSegments(15.0) == 5
+                        && SignalMeter.litSegments(15.1) == 6
+                        && SignalMeter.litSegments(30.0) == 6);
+        check("meter db label decimals under 10",
+                "4.3 dB".equals(SignalMeter.formatDb(4.26))
+                        && "9.9 dB".equals(
+                                SignalMeter.formatDb(9.94))
+                        && "-2.5 dB".equals(
+                                SignalMeter.formatDb(-2.5))
+                        && "10 dB".equals(
+                                SignalMeter.formatDb(10.0))
+                        && "18 dB".equals(
+                                SignalMeter.formatDb(18.4))
+                        && "4.5 dB".equals(SignalMeter
+                                .reading(4.5, true).label()));
+        // Audio ACK: frame SNR (RX) + payload SNR (TX)
+        // both reach the host; relay flag carried.
+        final List<String> ackEvents = new ArrayList<>();
+        Jl1Protocol.Session sess = new Jl1Protocol.Session(
+                "PD1ABC-7", (frame, type, dst, msgId) -> { },
+                new Jl1Protocol.Session.Events() {
+                    @Override public void onChat(String from,
+                            String dst, boolean broadcast,
+                            String text, int msgId, Double snr) { }
+                    @Override public void onAck(String from,
+                            int msgId, int bitmap, Double snr) {
+                        ackEvents.add("plain " + from + " " + snr);
+                    }
+                    @Override public void onAckEx(String from,
+                            int msgId, int bitmap, Double txSnr,
+                            Double rxSnr, boolean relayed) {
+                        ackEvents.add(from + " tx=" + txSnr
+                                + " rx=" + rxSnr
+                                + " relayed=" + relayed);
+                    }
+                    @Override public void onDelivery(int msgId,
+                            boolean ok, boolean confirmed,
+                            boolean broadcast) { }
+                    @Override public void onHeard(String id,
+                            Double snr, String grid) { }
+                    @Override public void onCq(String from,
+                            String text, Double snr) { }
+                    @Override public void onHello(String from,
+                            String grid, String info) { }
+                });
+        Jl1Protocol.Frame ackFrame = new Jl1Protocol.Frame(
+                Jl1Protocol.TYPE_ACK, "PD1XYZ-1", "PD1ABC-7",
+                Jl1Protocol.encodeAckPayload(7, 1, 16.0, 255));
+        ackFrame.msgId = 7;
+        sess.receive(Jl1Protocol.encodeFrame(ackFrame), 18.5);
+        check("audio ack rx frame snr + tx payload snr",
+                ackEvents.size() == 1
+                        && ackEvents.get(0).equals(
+                                "PD1XYZ-1 tx=16.0 rx=18.5"
+                                        + " relayed=false"),
+                ackEvents.toString());
+        ackFrame.flags = Jl1Protocol.FLAG_RELAYED;
+        sess.receive(Jl1Protocol.encodeFrame(ackFrame), 9.0);
+        check("audio relayed ack flagged, no direct snr",
+                ackEvents.size() == 2
+                        && ackEvents.get(1).contains(
+                                "relayed=true"),
+                ackEvents.toString());
+    }
+
+public static void main(String[] args) {
         protocolTests();
         sessionTests();
         sessionBehaviourTests();
@@ -10709,6 +11732,13 @@ public class Jl1Test {
         v0239Tests();
         readSyncTests();
         scopeTests();
+        v0242Tests();
+        v0244Tests();
+        v0246Tests();
+        v0247Tests();
+        v0248Tests();
+        v0249Tests();
+        v0250Tests();
         System.out.println("\n" + passed + " passed, " + failed + " failed, "
                 + skipped + " skipped");
         System.exit(failed != 0 ? 1 : 0);

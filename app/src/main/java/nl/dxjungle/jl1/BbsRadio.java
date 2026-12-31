@@ -582,6 +582,33 @@ public final class BbsRadio {
                                        int fragCount) {
             }
 
+            /**
+             * A BBS frame arrived but was ignored, with the
+             * exact reason (v0.2.45-test field debug: tells
+             * "received but dropped" apart from "nothing
+             * received at all" in the terminal).
+             */
+            default void onIgnored(String reason) {
+            }
+
+            /**
+             * One inbound data fragment stored (v0.2.48-test
+             * field debug: a WELCOME the radio ACKed but the
+             * app never showed must be visible fragment by
+             * fragment, or its absence proves the frames
+             * never crossed the Bluetooth link intact).
+             */
+            default void onRxFragment(String from, int type,
+                                      int msgId, int fragIndex,
+                                      int fragCount, int bytes,
+                                      int have) {
+            }
+
+            /** Inbound fragments reassembled whole. */
+            default void onReassembled(String from, int type,
+                                       int msgId, int bytes) {
+            }
+
             /** Retry progress for the status line. */
             default void onProgress(int msgId, int fragIndex,
                                     int fragCount, int attempt,
@@ -603,6 +630,8 @@ public final class BbsRadio {
         private boolean ackInbound = true;
         private Clock clock;
         private int nextMsgId;
+        private int rxBbsFrames;
+        private int rxIgnoredFrames;
 
         // Outbound (one message, window 1).
         private int outMsgId = -1;
@@ -700,6 +729,17 @@ public final class BbsRadio {
 
         public boolean busy() {
             return outMsgId >= 0;
+        }
+
+        /** BBS frames fed to receive() so far. */
+        public int rxBbsFrames() { return rxBbsFrames; }
+
+        /** Of those, how many were ignored (see onIgnored). */
+        public int rxIgnoredFrames() { return rxIgnoredFrames; }
+
+        private void ignored(String reason) {
+            rxIgnoredFrames++;
+            if (events != null) events.onIgnored(reason);
         }
 
         /** Drop outbound state without a delivery event. */
@@ -863,26 +903,47 @@ public final class BbsRadio {
             Jl1Protocol.Frame frame =
                     Jl1Protocol.decodeFrame(bytes);
             if (frame == null || !isBbsType(frame.type)) {
+                if (bytes != null && bytes.length > 2
+                        && (bytes[2] & 0x0f) >= 0xb
+                        && (bytes[2] & 0x0f) <= 0xd) {
+                    rxBbsFrames++;
+                    ignored("RX BBS frame ignored: "
+                            + "undecodable (CRC/identity/"
+                            + "length), bytes="
+                            + bytes.length);
+                }
                 return false;
             }
+            rxBbsFrames++;
             // Preserve the full header + raw ext-trailer
             // (gateway/session-binding/role TLVs ride along
             // untouched); fragments below are core bytes.
             lastInboundHeader = BbsLink.Header.of(frame);
             if (Jl1Protocol.sameStation(frame.src, identity)) {
+                ignored("RX BBS type=0x"
+                        + Integer.toHexString(frame.type)
+                        + " ignored: own echo src="
+                        + frame.src);
                 return true; // own echo (exact station)
             }
             // Addressed to me: exact CALL-SSID, or the bare
             // call as legacy alias for my handheld identity.
             // Another SSID of my call is another station.
             if (!Jl1Protocol.addressedTo(frame.dst, identity)) {
+                ignored("RX BBS type=0x"
+                        + Integer.toHexString(frame.type)
+                        + " ignored: dst=" + frame.dst
+                        + " is not me (" + identity + ")");
                 return true;
             }
             if (Jl1Protocol.isBroadcastIdentity(frame.src)) {
+                ignored("RX BBS ignored: broadcast src");
                 return true;
             }
             if ((frame.flags
                     & Jl1Protocol.FLAG_ENCRYPTED) != 0) {
+                ignored("RX BBS ignored: ENC flag set "
+                        + "(BBS is public-only)");
                 return true; // BBS is public-only, ENC off
             }
             if (frame.type == TYPE_ACK) {
@@ -892,11 +953,23 @@ public final class BbsRadio {
             byte[] core = frame.corePayload();
             if (core.length > MAX_FRAGMENT
                     || frame.fragCount > MAX_FRAGMENTS) {
+                ignored("RX BBS type=0x"
+                        + Integer.toHexString(frame.type)
+                        + " ignored: fragment too large ("
+                        + core.length + " bytes, fragCount "
+                        + frame.fragCount + ")");
                 return true;
             }
             String key = frame.src + "|" + frame.type + "|"
                     + frame.msgId;
             if (completed.containsKey(key)) {
+                ignored("RX BBS type=0x"
+                        + Integer.toHexString(frame.type)
+                        + " fragment " + (frame.fragIndex + 1)
+                        + "/" + frame.fragCount
+                        + " ignored: duplicate of completed"
+                        + " msgId " + frame.msgId
+                        + " (re-ACKed)");
                 sendAck(frame, (1 << frame.fragCount) - 1);
                 return true;
             }
@@ -923,11 +996,24 @@ public final class BbsRadio {
             }
             if (part.fragCount != frame.fragCount
                     || part.type != frame.type) {
+                ignored("RX BBS type=0x"
+                        + Integer.toHexString(frame.type)
+                        + " ignored: fragment shape changed"
+                        + " mid-message (msgId " + frame.msgId
+                        + ", was " + part.fragCount
+                        + " fragments, now "
+                        + frame.fragCount + ")");
                 return true;
             }
             part.fragments.put(
                     Integer.valueOf(frame.fragIndex), core);
             part.updatedAt = now();
+            if (events != null) {
+                events.onRxFragment(frame.src, frame.type,
+                        frame.msgId, frame.fragIndex,
+                        frame.fragCount, core.length,
+                        part.fragments.size());
+            }
             int bitmap = 0;
             for (Integer index : part.fragments.keySet()) {
                 bitmap |= 1 << index.intValue();
@@ -940,7 +1026,19 @@ public final class BbsRadio {
                     total += fragment.length;
                 }
                 inbound.remove(key);
-                if (total > MAX_MESSAGE_BYTES) return true;
+                if (total > MAX_MESSAGE_BYTES) {
+                    ignored("RX BBS type=0x"
+                            + Integer.toHexString(frame.type)
+                            + " ignored: reassembled message"
+                            + " too large (" + total
+                            + " bytes, max "
+                            + MAX_MESSAGE_BYTES + ")");
+                    return true;
+                }
+                if (events != null) {
+                    events.onReassembled(frame.src,
+                            frame.type, frame.msgId, total);
+                }
                 byte[] all = new byte[total];
                 int pos = 0;
                 for (int i = 0; i < part.fragCount; i++) {
@@ -962,13 +1060,78 @@ public final class BbsRadio {
         private void handleAck(Jl1Protocol.Frame frame) {
             // ACK source bare-call tolerant: sent to the bare
             // gateway call, ACK from its SSID station counts.
-            if (!busy() || !Jl1Protocol.identityMatches(
-                    outDst, frame.src)) return;
+            if (!busy()) {
+                ignored("RX BBS ACK (0xD) from " + frame.src
+                        + " ignored: no outbound message "
+                        + "waiting");
+                return;
+            }
+            if (!Jl1Protocol.identityMatches(
+                    outDst, frame.src)) {
+                ignored("RX BBS ACK (0xD) ignored: src="
+                        + frame.src + " does not match "
+                        + "gateway " + outDst);
+                return;
+            }
+            byte[] core = frame.corePayload();
             Jl1Protocol.AckPayload ack =
-                    Jl1Protocol.decodeAckPayload(
-                            frame.corePayload());
-            if (ack == null || ack.msgId != outMsgId) return;
-            if ((ack.bitmap & (1 << outIndex)) == 0) return;
+                    Jl1Protocol.decodeAckPayload(core);
+            if (ack == null) {
+                ignored("RX BBS ACK (0xD) from " + frame.src
+                        + " ignored: ACK payload too short ("
+                        + core.length + " bytes, need 8)");
+                return;
+            }
+            // Spec layout is big-endian (PROTOCOL.md ACK
+            // payload). Field 2026-12-31: gateway ACKed every
+            // CONNECT fragment yet the app never advanced --
+            // accept an unambiguous byte-swapped (little-
+            // endian) ackFor/bitmap too, and say so, so a
+            // gateway encoder bug cannot wedge the room.
+            int ackFor = ack.msgId;
+            int bitmap = ack.bitmap;
+            boolean swapped = false;
+            if (ackFor != outMsgId) {
+                int leMsg = ((core[1] & 0xff) << 8)
+                        | (core[0] & 0xff);
+                int leBitmap = (core[2] & 0xff)
+                        | ((core[3] & 0xff) << 8)
+                        | ((core[4] & 0xff) << 16)
+                        | ((core[5] & 0xff) << 24);
+                if (leMsg == outMsgId
+                        && (leBitmap & (1 << outIndex)) != 0) {
+                    ackFor = leMsg;
+                    bitmap = leBitmap;
+                    swapped = true;
+                }
+            }
+            if (ackFor != outMsgId) {
+                ignored("RX BBS ACK (0xD) from " + frame.src
+                        + " ignored: ackFor=" + ack.msgId
+                        + " (byte-swapped "
+                        + (((core[1] & 0xff) << 8)
+                                | (core[0] & 0xff))
+                        + ") != waiting msgId " + outMsgId
+                        + ", bitmap=0x"
+                        + Integer.toHexString(ack.bitmap));
+                return;
+            }
+            if ((bitmap & (1 << outIndex)) == 0) {
+                ignored("RX BBS ACK (0xD) from " + frame.src
+                        + " ignored: bitmap=0x"
+                        + Integer.toHexString(bitmap)
+                        + " has no bit " + outIndex
+                        + " for msgId " + outMsgId);
+                return;
+            }
+            if (swapped && events != null) {
+                events.onIgnored("RX BBS ACK (0xD) from "
+                        + frame.src + " accepted: ackFor/"
+                        + "bitmap were byte-swapped "
+                        + "(little-endian); spec is "
+                        + "big-endian -- gateway encoder "
+                        + "should be fixed");
+            }
             if (events != null) {
                 events.onAckFragment(outMsgId, outIndex,
                         outFragments.length);

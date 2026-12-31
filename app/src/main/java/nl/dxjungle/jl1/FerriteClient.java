@@ -159,6 +159,16 @@ public class FerriteClient {
          */
         default void onBbsFrame(byte[] frame) { }
         /**
+         * Same, with the RX SNR (whole dB) the radio heard
+         * the frame at when CAP_JL1_SNR firmware appended
+         * it after our SUB_FLAG_JL1_SNR opt-in; null on
+         * older firmware / unknown. Default forwards to
+         * the frame-only callback.
+         */
+        default void onBbsFrame(byte[] frame, Double snrDb) {
+            onBbsFrame(frame);
+        }
+        /**
          * A JL1 log record that was NOT delivered as a new
          * message (already shown, seed history, poll overlap):
          * its LOG_UNREAD flag is the reverse read-sync source
@@ -763,7 +773,23 @@ public class FerriteClient {
     /** Raw bytes from the Bluetooth module (GATT callback thread). */
     public void feed(byte[] data) {
         synchronized (lock) {
+            int droppedBefore = parser.droppedFrames();
             List<FerriteLink.Frame> frames = parser.feed(data);
+            int dropped = parser.droppedFrames()
+                    - droppedBefore;
+            if (dropped > 0) {
+                // Field 2026-12-31: a 180-byte WELCOME
+                // fragment ACKed by the radio never showed
+                // in the app. A garbled large EVENT frame
+                // dies exactly here (COBS/CRC) -- say so,
+                // with the byte count, instead of silence.
+                listener.onConsole("debug: link parser dropped "
+                        + dropped + " garbled frame(s), "
+                        + (data == null ? 0 : data.length)
+                        + " bytes in this chunk (large EVENT"
+                        + " frames garble over the BT module;"
+                        + " gateway fragments <=32 B survive)");
+            }
             for (FerriteLink.Frame frame : frames) handle(frame);
         }
     }
@@ -1970,10 +1996,11 @@ public class FerriteClient {
                 listener.onScopeEvent(scopeEvent);
                 return;
             }
-            byte[] bbsFrame =
-                    FerriteLink.parseEventBbs(frame.payload);
-            if (bbsFrame != null) {
-                listener.onBbsFrame(bbsFrame);
+            FerriteLink.BbsEvent bbsEvent =
+                    FerriteLink.parseEventBbsEx(frame.payload);
+            if (bbsEvent != null) {
+                listener.onBbsFrame(bbsEvent.frame,
+                        bbsEvent.snrDb);
                 return;
             }
             FerriteLink.LogRecord record =
@@ -2264,6 +2291,8 @@ public class FerriteClient {
                         ? ", JL1 link fragmentation" : "")
                 + (hello.hasJl1ReadSync()
                         ? ", JL1 read-sync" : "")
+                + (hello.hasJl1Snr()
+                        ? ", JL1 SNR" : "")
                 + ")");
         if (hello.protocol != FerriteLink.PROTOCOL) {
             listener.onConsole("Monkey Talkie link: protocol " + hello.protocol

@@ -1,4 +1,25 @@
 package nl.dxjungle.jl1;
+// NOTE (v0.2.44-test): the region between
+// buildBtScopeOverlay and buildBbsTab was recovered by
+// decompiling the v0.2.43-test APK after a bad edit
+// deleted it locally; behaviour is the shipped
+// v0.2.43-test code, comments there are thinner.
+import android.content.DialogInterface;
+import android.graphics.Rect;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.view.KeyEvent;
+import android.widget.CompoundButton;
+import android.widget.SpinnerAdapter;
+import java.io.UnsupportedEncodingException;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.Random;
+import java.util.Set;
+import java.util.function.IntConsumer;
+import java.util.function.Predicate;
 
 import android.Manifest;
 import android.app.Activity;
@@ -21,6 +42,8 @@ import android.net.Uri;
 import android.content.Intent;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -144,6 +167,10 @@ public class MainActivity extends Activity {
         int msgId;
         Double snr;
         boolean mine;
+        /** Own ping-result info bubble (v0.2.49-test):
+         *  shown in All messages + the directed chat,
+         *  never presented as a station message. */
+        boolean systemPing;
         /** Legacy protocol-ACK flag; ACKs no longer get a bubble
          *  (v0.2.15) — the check lands on the sent bubble. */
         boolean ack;
@@ -235,9 +262,33 @@ public class MainActivity extends Activity {
 
     static class Station {
         String identity, grid = "";
+        /** Plotted position (v0.2.42-test map): GPS
+         *  coordinates when the station sent them
+         *  (precise), else the Maidenhead grid centre
+         *  (precise=false, shown with ≈). hasPos=false
+         *  until any location was heard — never invented. */
+        boolean hasPos;
+        boolean precise;
+        double lat, lon;
         /** Direct-path SNR only; a relayed copy never
          *  overwrites it with the repeater's RF path. */
         Double snr;
+        long snrAt;
+        /** SNR the peer reported for OUR signal in its ACK
+         *  (audio payload byte; BT ACK log record y on
+         *  CAP_JL1_SNR firmware). */
+        Double txSnr;
+        long txSnrAt;
+        /** Last ACK from this station landed here (proves
+         *  both directions decoded at least once). */
+        long lastAckAt;
+        /** Ping history (v0.2.49-test). */
+        long lastPingAt;
+        long lastPingRttMs = -1;
+        boolean lastPingOk;
+        String lastPingKind = "";
+        int pingCount;
+        int pingOkCount;
         long lastAt;
         /** Last heard through a repeater (originator rule):
          *  plotted on the originator, marked ↻ via. */
@@ -373,8 +424,9 @@ public class MainActivity extends Activity {
     static final int TAB_STATIONS = 1;
     static final int TAB_QUICK = 2;
     static final int TAB_BBS = 3;
-    static final int TAB_SETTINGS = 4;
+    static final int TAB_MAP = 4;
     static final int TAB_BANANAS = 5;
+    static final int TAB_SETTINGS = 6;
 
     // JungleBBS internet client (v0.2.23, BBS tab): terminal
     // state lives here so switching tabs keeps the session
@@ -425,6 +477,59 @@ public class MainActivity extends Activity {
     private EditText bbsRadioGatewayInput;
     private EditText bbsRadioCommandInput;
     private Button bbsRadioConnectButton;
+    // One-screen BBS terminal (v0.2.42-test): LED row +
+    // route switch (radio room / internet), real activity
+    // timestamps for the TX/RX LEDs.
+    private LinearLayout bbsLedRow;
+    private final java.util.Map<String, TextView> bbsLeds =
+            new java.util.HashMap<>();
+    private long bbsLastTxAtMs;
+    private long bbsLastRxAtMs;
+    private boolean bbsGatewayHeard;
+    private boolean bbsShowInternet;
+    private LinearLayout bbsRadioPanel;
+    private LinearLayout bbsInternetPanel;
+    // Chat-style BBS composer (v0.2.44-test): + options
+    // panel above the composer, connect-stage ticker.
+    private ScrollView bbsOptionsScroll;
+    private LinearLayout bbsOptionsPanel;
+    private boolean bbsOptionsOpen;
+    private Button bbsPlusButton;
+    private Button bbsSendButton;
+    private EditText bbsServerInput;
+    private EditText bbsUserInput;
+    private EditText bbsPassInput;
+    private CheckBox bbsRememberBox;
+    private final java.util.Map<String, Button>
+            bbsOptionButtons = new java.util.HashMap<>();
+    private final java.util.Map<String, TextView>
+            bbsOptionHints = new java.util.HashMap<>();
+    private BbsTerminalState.ConnectStage bbsConnectStage =
+            BbsTerminalState.ConnectStage.IDLE;
+    private String bbsConnectGateway = "";
+    private long bbsConnectStartedAtMs;
+    private long bbsConnectLastTickSec = -1;
+    private Runnable bbsConnectTicker;
+    /** Splash view: full-bleed, negative inset margins. */
+    private View splashView;
+    // Station map (v0.2.42-test): view + selection survive
+    // incoming stations without a rebuild jump.
+    private StationMapView stationMapView;
+    private LinearLayout mapDetailCard;
+    private TextView mapCountView;
+    // Fullscreen map chrome (v0.2.46-test): overlay boxes
+    // toggle with empty-map tap / eye button, session only.
+    private boolean mapChromeVisible = true;
+    private View mapInfoBox;
+    private View mapControlsBox;
+    // Heard-stations bar (v0.2.47-test): fixed row under
+    // the map, never an overlay through it.
+    private View mapHeardBar;
+    private LinearLayout mapHeardRow;
+    private String mapFocusIdentity = "";
+    private Button mapEyeButton;
+    private Boolean bbsDebugEnabled;
+    private String mapSelected = "";
     // Public offgrid room (v0.2.26, BbsPublic): default
     // radio route, no internet login/grant/pairing. The
     // legacy grant flow below only runs when the operator
@@ -796,7 +901,16 @@ public class MainActivity extends Activity {
                 });
             }
             @Override public void onAck(String from, int msgId, int bitmap, Double snr) {
-                ui.post(() -> handleAudioAck(from, msgId));
+                ui.post(() -> handleAudioAck(from, msgId, snr,
+                        null, false));
+            }
+            @Override public void onAckEx(String from, int msgId,
+                    int bitmap, Double txSnr, Double rxSnr,
+                    boolean relayed) {
+                // RX = modem SNR of the ACK frame itself,
+                // TX = SNR the peer reported for us.
+                ui.post(() -> handleAudioAck(from, msgId,
+                        txSnr, rxSnr, relayed));
             }
             @Override public void onDelivery(int msgId, boolean ok, boolean confirmed,
                                              boolean broadcast) {
@@ -808,7 +922,7 @@ public class MainActivity extends Activity {
             @Override public void onPong(String from, Double snr) {
                 // PONG is station status, never a chat bubble
                 // or unread badge (v0.2.37 ping).
-                ui.post(() -> handlePong(from));
+                ui.post(() -> handlePong(from, snr));
             }
             @Override public void onCq(String from, String text, Double snr) {
                 ui.post(() -> {
@@ -1885,8 +1999,7 @@ public class MainActivity extends Activity {
      */
     private void pingStation(String identity) {
         if (connectionMode == 1) {
-            toast("Ping is audio-mode only — the Monkey "
-                    + "Talkie link has no ping operation");
+            pingStationBt(identity);
             return;
         }
         if (!pingTracker.start(identity,
@@ -1912,8 +2025,63 @@ public class MainActivity extends Activity {
         refreshPingPopup();
     }
 
+    /**
+     * Bluetooth ping (v0.2.48): the link has no PING/PONG
+     * operation and that stays true — instead the radio
+     * sends a directed JL1 message with the text PING
+     * (visible as a bubble here and at the peer, no fake
+     * button, no protocol change) and the peer station's
+     * automatic ACK is the answer. RTT is tap-to-ACK;
+     * the radio owns retries. One at a time per station.
+     */
+    private void pingStationBt(String identity) {
+        if (!bt.isReady()) {
+            toast("Ping needs the Monkey Talkie connected "
+                    + "(Settings)");
+            return;
+        }
+        if (!pingTracker.start(identity,
+                System.currentTimeMillis(),
+                PingTracker.BT_TIMEOUT_MS,
+                PingTracker.Kind.ACK)) {
+            toast("Ping to " + identity
+                    + " already waiting for ACK");
+            return;
+        }
+        btConsole("> Ping " + identity + ": directed PING "
+                + "message via Monkey Talkie, waiting for "
+                + "auto-ACK");
+        sendViaMonkey(SendRouter.Route.BT_DIRECTED, "PING",
+                identity, -1, "Ping");
+        String msg = "📡 Ping to " + identity + " sent via "
+                + "Monkey Talkie — waiting for ACK";
+        setStatus(msg);
+        toast(msg);
+        refreshPingPopup();
+        if (identity.equals(mapSelected)) refreshMapDetail();
+    }
+
+    /** Auto-ACK on a BT ping's PING message: close it out. */
+    private void handlePingAck(String from) {
+        long rtt = pingTracker.onAck(from,
+                System.currentTimeMillis());
+        if (rtt < 0) return;
+        recordPingResult(from, true, rtt, "ACK");
+        String msg = "📡 ACK ✓ from " + from + " · "
+                + String.format(Locale.US, "%.1f",
+                        rtt / 1000.0)
+                + " s — station reachable (ping answered)";
+        btConsole(msg);
+        setStatus(msg);
+        toast(msg);
+        refreshPingPopup();
+        if (from.equals(mapSelected)) refreshMapDetail();
+    }
+
     /** Decoded PONG addressed to us: close the ping out. */
-    private void handlePong(String from) {
+    private void handlePong(String from, Double snr) {
+        // PONG frame SNR = how well we hear them (RX).
+        if (snr != null) noteStation(from, snr, "");
         long rtt = pingTracker.onPong(from,
                 System.currentTimeMillis());
         if (rtt < 0) {
@@ -1921,6 +2089,7 @@ public class MainActivity extends Activity {
             // that), nothing else to show.
             return;
         }
+        recordPingResult(from, true, rtt, "PONG");
         String msg = "📡 PONG from " + from + " · "
                 + String.format(Locale.US, "%.1f",
                         rtt / 1000.0) + " s round trip";
@@ -1933,8 +2102,9 @@ public class MainActivity extends Activity {
     private void pingTimeoutTick() {
         for (String identity : pingTracker.expire(
                 System.currentTimeMillis())) {
-            String msg = "📡 No PONG from " + identity
-                    + " — ping timed out";
+            recordPingResult(identity, false, -1, "");
+            String msg = "📡 No answer from " + identity
+                    + " — ping timed out (no PONG/ACK)";
             setStatus(msg);
             toast(msg);
             refreshPingPopup();
@@ -1948,12 +2118,280 @@ public class MainActivity extends Activity {
         }
         boolean pending = pingTracker.isPending(
                 pingPopupIdentity);
-        pingButton.setEnabled(connectionMode == 0 && !pending);
+        pingButton.setEnabled(!pending);
         if (pending) {
+            boolean ackKind = pingTracker.kindOf(
+                    pingPopupIdentity)
+                    == PingTracker.Kind.ACK;
             pingStatusView.setText("📡 Ping sent — waiting "
-                    + "for PONG from " + pingPopupIdentity
-                    + "…");
+                    + "for " + (ackKind ? "ACK" : "PONG")
+                    + " from " + pingPopupIdentity + "…");
+        } else {
+            Station s = stations.get(
+                    ChatRouting.stationKey(pingPopupIdentity));
+            if (s != null && s.lastPingAt > 0) {
+                pingStatusView.setText("📡 Last ping "
+                        + new SimpleDateFormat("HH:mm:ss",
+                                Locale.US).format(
+                                        new Date(s.lastPingAt))
+                        + (s.lastPingOk
+                                ? " · " + s.lastPingKind + " ✓ "
+                                        + String.format(Locale.US,
+                                                "%.1f",
+                                                s.lastPingRttMs
+                                                        / 1000.0)
+                                        + " s"
+                                : " · no answer")
+                        + " (" + s.pingOkCount + "/"
+                        + s.pingCount + " answered)");
+            }
         }
+    }
+
+    /**
+     * Drop any heard-station entry for our own station
+     * (v0.2.50-test attribution fix, field 2026-12-31:
+     * a ping to the gateway put RX on our own handheld).
+     * Own entries can predate the identity being known
+     * (history restore, own echo before the radio STATUS
+     * landed), so render paths and identity arrival call
+     * this too. Another SSID of our operator stays.
+     */
+    private void pruneOwnStation() {
+        String me = effectiveIdentity();
+        if (me == null || me.isEmpty()) return;
+        java.util.Iterator<Map.Entry<String, Station>> it =
+                stations.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, Station> e = it.next();
+            if (ChatRouting.isOwnStation(e.getKey(), me)
+                    || ChatRouting.isOwnStation(
+                            e.getValue().identity, me)) {
+                it.remove();
+            }
+        }
+        if (ChatRouting.isOwnStation(mapSelected, me)) {
+            mapSelected = "";
+        }
+    }
+
+    /**
+     * Station entry for identity, created when absent;
+     * null when identity may not be a heard station
+     * (our own station, "?", broadcast) — callers must
+     * cope, our own call never gets an entry.
+     */
+    private Station stationFor(String identity) {
+        if (!ChatRouting.isHeardStation(identity,
+                effectiveIdentity())) {
+            pruneOwnStation();
+            return null;
+        }
+        String key = ChatRouting.stationKey(identity);
+        Station s = stations.get(key);
+        if (s == null) {
+            s = new Station();
+            s.identity = key;
+            stations.put(key, s);
+        }
+        return s;
+    }
+
+    /** Peer-reported SNR for our signal (ACK payload). */
+    private void noteTxSnr(String from, Double snr) {
+        if (from == null || snr == null) return;
+        Station s = stationFor(from);
+        if (s == null) return;
+        s.txSnr = snr;
+        s.txSnrAt = System.currentTimeMillis();
+    }
+
+    /**
+     * ACK heard from {@code from}: RX SNR (how well we
+     * heard the ACK frame) + last-heard + TX SNR (how
+     * well they heard us, from the ACK payload / log y)
+     * all land on the ACKing station — never on our own
+     * station (the ACK's destination). A relayed ACK
+     * (via annotation / relay flag) proves reachability
+     * and updates last-heard/ACK time, but its SNR
+     * values are the repeater path, not direct readings,
+     * so they are not stored as RX/TX.
+     */
+    private void noteAckStation(String from, Double rxSnr,
+                                Double txSnr, String via) {
+        Station s = stationFor(from);
+        if (s == null) return;
+        long now = System.currentTimeMillis();
+        s.lastAckAt = now;
+        s.lastAt = now;
+        if (via != null && !via.isEmpty()) {
+            s.viaRelay = true;
+            s.lastVia = ChatRouting.stationKey(via);
+            return;
+        }
+        if (rxSnr != null) {
+            s.snr = rxSnr;
+            s.snrAt = now;
+            s.viaRelay = false;
+            s.lastVia = "";
+        }
+        if (txSnr != null) {
+            s.txSnr = txSnr;
+            s.txSnrAt = now;
+        }
+    }
+
+    /**
+     * Ping finished (ACK/PONG/timeout): per-station
+     * history + a system result bubble in All messages
+     * (and the directed chat), persisted in history.
+     * Clearly our own measurement, never a station
+     * message; no unread, no resend.
+     */
+    private void recordPingResult(String identity,
+                                  boolean ok, long rttMs,
+                                  String kind) {
+        long now = System.currentTimeMillis();
+        Station s = stationFor(identity);
+        String peer = s != null ? s.identity
+                : ChatRouting.stationKey(identity);
+        if (s != null) {
+            s.lastPingAt = now;
+            s.lastPingOk = ok;
+            s.lastPingRttMs = ok ? rttMs : -1;
+            s.lastPingKind = kind == null ? "" : kind;
+            s.pingCount++;
+            if (ok) s.pingOkCount++;
+        }
+        Msg m = new Msg();
+        m.systemPing = true;
+        m.mine = true;
+        m.from = effectiveIdentity();
+        m.dst = peer;
+        m.chatKey = peer;
+        m.text = SignalMeter.pingResultText(peer, ok,
+                rttMs, kind);
+        m.status = SignalMeter.PING_RESULT_STATUS;
+        m.at = now;
+        m.msgId = -1;
+        m.rawText = null;
+        chatFor(peer).add(m);
+        allMessages.add(m);
+        registerHistory(m);
+        if (currentTab == 0) refreshChat();
+        if (currentTab == 1) showTab(1);
+        if (currentTab == TAB_MAP) refreshMapData();
+    }
+
+    /** RX reading: direct-frame SNR, else decode bound. */
+    private SignalMeter.Reading rxReading(Station s) {
+        return SignalMeter.reading(s.snr,
+                !s.viaRelay && s.lastAt > 0);
+    }
+
+    /** TX reading: peer-reported ACK SNR, else bound. */
+    private SignalMeter.Reading txReading(Station s) {
+        return SignalMeter.reading(s.txSnr,
+                s.lastAckAt > 0 || s.pingOkCount > 0);
+    }
+
+    /**
+     * Compact RX/TX S-meters (v0.2.50-test): six segments,
+     * four yellow then two red at max, sized to actually
+     * read at a glance (compact 12x12 dp, big 18x16 dp).
+     * Unknown = grey empty + "—", proven-decode bound
+     * labelled honestly.
+     */
+    private View signalMeters(Station s, boolean big) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(signalMeterRow("RX", rxReading(s), big));
+        col.addView(signalMeterRow("TX", txReading(s), big));
+        col.setContentDescription("Signal " + s.identity
+                + ": RX " + rxReading(s).label()
+                + ", TX " + txReading(s).label());
+        return col;
+    }
+
+    private View signalMeterRow(String label,
+                                SignalMeter.Reading r,
+                                boolean big) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lab = text(label, big ? 13 : 11, INK_MUTED);
+        lab.setTypeface(Typeface.DEFAULT_BOLD);
+        lab.setPadding(0, 0, dp(4), 0);
+        row.addView(lab);
+        for (int i = 0; i < SignalMeter.SEGMENTS; i++) {
+            View seg = new View(this);
+            boolean lit = i < r.lit;
+            int color = !lit
+                    ? Color.parseColor("#D8D2C0")
+                    : "red".equals(SignalMeter.segmentKind(i))
+                            ? RED : YELLOW;
+            seg.setBackground(rounded(color, dp(2),
+                    Color.parseColor("#B9B096")));
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            dp(big ? 18 : 12),
+                            dp(big ? 16 : 12));
+            lp.rightMargin = dp(2);
+            lp.topMargin = dp(1);
+            lp.bottomMargin = dp(1);
+            row.addView(seg, lp);
+        }
+        TextView val = text(r.label(), big ? 13 : 11,
+                INK_MUTED);
+        val.setPadding(dp(3), 0, 0, 0);
+        row.addView(val);
+        return row;
+    }
+
+    /** Ping + signal history lines for station details. */
+    private String pingHistoryText(Station s) {
+        StringBuilder sb = new StringBuilder();
+        SimpleDateFormat fmt = new SimpleDateFormat(
+                "HH:mm:ss", Locale.US);
+        if (s.lastPingAt > 0) {
+            sb.append("Last ping ")
+                    .append(fmt.format(new Date(s.lastPingAt)))
+                    .append(s.lastPingOk
+                            ? " · " + s.lastPingKind + " ✓ "
+                                    + String.format(Locale.US,
+                                            "%.1f",
+                                            s.lastPingRttMs
+                                                    / 1000.0) + " s"
+                            : " · no answer (timeout)")
+                    .append(" · ").append(s.pingOkCount)
+                    .append("/").append(s.pingCount)
+                    .append(" answered\n");
+        } else {
+            sb.append("No ping yet — tap 📡 Ping.\n");
+        }
+        sb.append("RX (we hear them): ")
+                .append(rxReading(s).label());
+        if (s.snr != null && s.snrAt > 0) {
+            sb.append(" at ")
+                    .append(fmt.format(new Date(s.snrAt)));
+        }
+        sb.append("\nTX (they hear us): ")
+                .append(txReading(s).label());
+        if (s.txSnr != null && s.txSnrAt > 0) {
+            sb.append(" reported in ACK at ")
+                    .append(fmt.format(new Date(s.txSnrAt)));
+        }
+        if (s.snr == null || s.txSnr == null) {
+            // Honest fallback: older firmware reports no
+            // SNR, and a direction with no frame/ACK yet
+            // has nothing to measure. With CAP_JL1_SNR
+            // firmware both directions fill from the log.
+            sb.append("\n≥ decode is the proven minimum,"
+                    + " not a measured level (no SNR"
+                    + " reported yet — older radio firmware"
+                    + " reports none).");
+        }
+        return sb.toString();
     }
 
     /**
@@ -2451,7 +2889,14 @@ public class MainActivity extends Activity {
     private final FerriteClient.Listener ferriteListener =
             new FerriteClient.Listener() {
         @Override public void onConsole(String line) {
-            ui.post(() -> btConsole(line));
+            ui.post(() -> {
+                btConsole(line);
+                if (line != null
+                        && line.contains("link parser dropped")
+                        && bbsPublicSession.active()) {
+                    bbsDebug(false, line);
+                }
+            });
         }
         @Override public void onSendQueue(int waiting, int inFlight) {
             ui.post(() -> {
@@ -2554,9 +2999,13 @@ public class MainActivity extends Activity {
                 handleBtJl1(record, jl1, live);
             });
         }
-        @Override public void onBbsFrame(byte[] frame) {
+        @Override public void onBbsFrame(byte[] frame,
+                                         Double snrDb) {
             // Raw 0xC/0xD from the radio: BBS terminal only,
             // never a chat bubble or the event-log chats.
+            // SNR attribution (v0.2.50-test) runs beside the
+            // BBS flow and never blocks or alters it.
+            ui.post(() -> noteBbsFrameSnr(frame, snrDb));
             synchronized (bbsRadioLock) {
                 if (bbsRadioTransport != null
                         && (bbsRadioSession.pending()
@@ -2568,6 +3017,10 @@ public class MainActivity extends Activity {
         @Override public void onJl1Status(FerriteLink.Jl1Status status) {
             ui.post(() -> {
                 radioStatus = status;
+                // Radio identity (re)known: our own station
+                // is not a heard station, drop any entry
+                // created before the identity landed.
+                pruneOwnStation();
                 configurePsk();
                 if (radioIdentityView != null) {
                     radioIdentityView.setText(radioIdentityText());
@@ -2623,6 +3076,42 @@ public class MainActivity extends Activity {
         }
     };
 
+    /**
+     * BBS frame SNR attribution (v0.2.50-test): RX SNR
+     * (trailing EVENT kind 9 byte, CAP_JL1_SNR firmware)
+     * lands on the gateway station that sent the frame;
+     * a 0xD ACK's payload byte 6 is the gateway-reported
+     * SNR for our signal (TX, 0x80 = unknown). A relayed
+     * frame's values are the repeater path and are not
+     * stored as direct readings; our own station never
+     * gets an entry. Runs regardless of BBS session
+     * state — a heard gateway is a heard station — and
+     * never touches the BBS flow itself.
+     */
+    private void noteBbsFrameSnr(byte[] frame, Double rxSnr) {
+        Jl1Protocol.Frame decoded =
+                Jl1Protocol.decodeFrame(frame);
+        if (decoded == null || decoded.relayed()) return;
+        if (!ChatRouting.isHeardStation(decoded.src,
+                effectiveIdentity())) {
+            pruneOwnStation();
+            return;
+        }
+        noteStation(decoded.src, rxSnr, "");
+        if (decoded.type == BbsRadio.TYPE_ACK) {
+            Jl1Protocol.AckPayload ack =
+                    Jl1Protocol.decodeAckPayload(
+                            decoded.corePayload());
+            if (ack != null && ack.snrDb != null) {
+                noteTxSnr(decoded.src, ack.snrDb);
+            }
+            Station s = stationFor(decoded.src);
+            if (s != null) {
+                s.lastAckAt = System.currentTimeMillis();
+            }
+        }
+    }
+
     /** A JL1 message the radio decoded, from its event log. */
     private void handleBtJl1(FerriteLink.LogRecord record,
                              FerriteLink.Jl1Log jl1, boolean live) {
@@ -2632,8 +3121,13 @@ public class MainActivity extends Activity {
         if (jl1.ack) {
             // ACK is never a chat bubble (v0.2.15): the green
             // check lands on the sent directed bubble. No
-            // unread, no sound, no station entry for an ACK.
-            handleAck(jl1.from, jl1.dst, jl1.ackMsgId);
+            // unread, no sound. SNR (v0.2.50-test): RX from
+            // record x + TX from record y land on the ACKing
+            // station (jl1.from, e.g. the gateway), never on
+            // our own station (jl1.dst); a [via …] relay ACK
+            // stores no direct SNR.
+            handleAck(jl1.from, jl1.dst, jl1.ackMsgId,
+                    jl1.rxSnrDb, jl1.ackSnrDb, jl1.relayVia);
             return;
         }
         if (!record.isPart()) {
@@ -2707,8 +3201,12 @@ public class MainActivity extends Activity {
         btIncomingRadioUnread = record.isUnread();
         Incoming in;
         try {
+            // RX SNR from record x (null on older firmware):
+            // addIncoming plots it on the sender, except a
+            // relay copy's SNR stays in the relay detail and
+            // an own echo never becomes a heard station.
             in = addIncoming(jl1.from, jl1.dst, jl1.broadcast,
-                    btText, null, null, false, -1,
+                    btText, jl1.rxSnrDb, null, false, -1,
                     btEncrypted, btDecrypted, "", null, "");
         } finally {
             btIncomingSeq = -1;
@@ -2788,10 +3286,36 @@ public class MainActivity extends Activity {
                 chatFor(m.chatKey).add(m);
                 if (m.alsoChannel) chatFor(BROADCAST).add(m);
                 allMessages.add(m);
+                if (m.systemPing) {
+                    SignalMeter.ParsedPing pp =
+                            SignalMeter.parsePingResult(
+                                    m.text, m.status);
+                    if (pp != null && m.dst != null
+                            && !"*".equals(m.dst)) {
+                        Station st = stationFor(m.dst);
+                        if (st == null) {
+                            // Ping result for our own station:
+                            // bubble stays, no heard entry.
+                            continue;
+                        }
+                        st.pingCount++;
+                        if (pp.ok) st.pingOkCount++;
+                        if (m.at >= st.lastPingAt) {
+                            st.lastPingAt = m.at;
+                            st.lastPingOk = pp.ok;
+                            st.lastPingRttMs = pp.rttMs;
+                            st.lastPingKind = m.text.contains(
+                                    "PONG") ? "PONG" : "ACK";
+                        }
+                        if (st.lastAt == 0) st.lastAt = m.at;
+                    }
+                }
                 if (!m.mine) {
                     // Heard stations come back with the history
                     // (no PSK re-report for old messages).
-                    if (m.from != null && !"?".equals(m.from)) {
+                    if (m.from != null && !"?".equals(m.from)
+                            && ChatRouting.isHeardStation(m.from,
+                                    effectiveIdentity())) {
                         Station station = stations.get(m.from);
                         if (station == null) {
                             station = new Station();
@@ -2805,12 +3329,8 @@ public class MainActivity extends Activity {
                         if (m.at >= station.lastAt) {
                             station.lastAt = m.at;
                             if (m.snr != null) station.snr = m.snr;
-                            Distance.Parsed heard =
-                                    Distance.parse(m.text);
-                            if (heard != null
-                                    && !heard.grid.isEmpty()) {
-                                station.grid = heard.grid;
-                            }
+                            applyStationLocation(station,
+                                    Distance.parse(m.text));
                         }
                     }
                     // A retransmission right after the restart
@@ -2825,6 +3345,7 @@ public class MainActivity extends Activity {
                     }
                 }
             }
+            pruneOwnStation();
             unread.restore(history.unreadCounts());
         } catch (Throwable t) {
             history = new MessageHistory();
@@ -2850,6 +3371,7 @@ public class MainActivity extends Activity {
         m.status = r.status;
         m.failReason = r.failReason;
         m.mine = r.mine;
+        m.systemPing = SignalMeter.isPingResultStatus(r.status);
         m.ack = r.ack;
         m.viaBt = r.viaBt;
         m.encrypted = (r.status != null && r.status.contains("🔒"))
@@ -3681,7 +4203,7 @@ public class MainActivity extends Activity {
                                     : "")
                             + ", origin " + parsed.origin);
             noteStationRelayed(parsed.origin, parsed.via,
-                    heardGrid(parsed.text, ""));
+                    heardLocation(parsed.text, ""));
             // The head row goes, its log seqs move to the
             // original: read-sync and seq-dedupe keep working
             // on the merged bubble, no unread confusion.
@@ -3711,7 +4233,7 @@ public class MainActivity extends Activity {
                         + ", origin " + parsed.origin
                         + "; original not heard here");
         noteStationRelayed(parsed.origin, parsed.via,
-                heardGrid(parsed.text, ""));
+                heardLocation(parsed.text, ""));
         syncMessage(head);
         if (currentTab == 0) refreshChat();
         return false;
@@ -3776,19 +4298,32 @@ public class MainActivity extends Activity {
                                              Double snr) {
         String d = detail == null ? "" : detail.trim();
         if (snr == null) return d;
-        String snrText = "Repeat SNR " + String.format(
-                Locale.US, "%.0f", snr) + " dB (repeater path)";
+        String snrText = "Repeat SNR "
+                + SignalMeter.formatDb(snr.doubleValue())
+                + " (repeater path)";
         return d.isEmpty() ? snrText : d + "\n" + snrText;
     }
 
     /** Originator grid from message/prefix text, or "". */
     private static String heardGrid(String text, String prefix) {
+        Distance.Parsed heard = heardLocation(text, prefix);
+        return heard == null ? "" : heard.grid;
+    }
+
+    /**
+     * Originator location from message/prefix text: GPS
+     * coordinates when sent (precise), else grid centre.
+     * Relay copies carry the originator's location, so the
+     * map plots the originator — never the repeater.
+     */
+    private static Distance.Parsed heardLocation(
+            String text, String prefix) {
         Distance.Parsed heard = Distance.parse(text);
         if (heard == null && prefix != null
                 && !prefix.isEmpty()) {
             heard = Distance.parse(prefix.trim());
         }
-        return heard == null ? "" : heard.grid;
+        return heard;
     }
 
     /**
@@ -3836,7 +4371,7 @@ public class MainActivity extends Activity {
                 // and the repeat SNR does not overwrite the
                 // originator's direct SNR.
                 noteStationRelayed(rp.origin, rp.via,
-                        heardGrid(rp.text, prefix));
+                        heardLocation(rp.text, prefix));
                 attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = original;
@@ -3896,7 +4431,7 @@ public class MainActivity extends Activity {
                                         + viaAnn.origin,
                                 snr));
                 noteStationRelayed(viaAnn.origin, viaAnn.via,
-                        heardGrid(viaAnn.text, prefix));
+                        heardLocation(viaAnn.text, prefix));
                 attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
                 in.msg = original;
@@ -3974,7 +4509,7 @@ public class MainActivity extends Activity {
                             relay != null
                                     && !relay.lastRelay.isEmpty()
                                     ? relay.lastRelay : relayVia,
-                            heardGrid(text, prefix));
+                            heardLocation(text, prefix));
                 }
                 attachLogSeq(original, btIncomingSeq);
                 Incoming in = new Incoming();
@@ -4006,7 +4541,7 @@ public class MainActivity extends Activity {
                 in.msg = repeatBubble;
                 in.duplicate = true;
                 noteStation(repeatBubble.from, snr,
-                        heardGrid(text, prefix));
+                        heardLocation(text, prefix));
                 if (currentTab == 0) refreshChat();
                 return in;
             }
@@ -4020,7 +4555,7 @@ public class MainActivity extends Activity {
             if (existing != null) {
                 existing.repeatCount = deduped.count;
                 existing.at = now;
-                if (snr != null && !relayedCopy) {
+                if (snr != null && !relayedCopy && !ownEcho) {
                     existing.snr = snr;
                 }
                 if (relay != null && relay.relayed()) {
@@ -4041,10 +4576,10 @@ public class MainActivity extends Activity {
                 // and never overwrites the direct SNR.
                 if (relayedCopy) {
                     noteStationRelayed(existing.from, relayVia,
-                            heardGrid(text, prefix));
+                            heardLocation(text, prefix));
                 } else {
                     noteStation(existing.from, snr,
-                            heardGrid(text, prefix));
+                            heardLocation(text, prefix));
                 }
                 if (currentTab == 0) refreshChat();
                 return in;
@@ -4062,8 +4597,9 @@ public class MainActivity extends Activity {
         m.at = now;
         // A relayed first copy: the measured SNR is the
         // repeater's RF path, kept in the relay detail, not
-        // shown as the originator's SNR.
-        m.snr = relayedCopy ? null : snr;
+        // shown as the originator's SNR. An own echo's SNR
+        // is how we heard ourselves — not a station reading.
+        m.snr = relayedCopy || ownEcho ? null : snr;
         // Own station heard with no original bubble here
         // (sent from the radio itself): still our message,
         // right-hand bubble, never a stranger on the left.
@@ -4140,13 +4676,13 @@ public class MainActivity extends Activity {
         // grid; no repeater station, no SNR overwrite.
         if (relayedCopy) {
             noteStationRelayed(m.from, relayVia,
-                    heardGrid(text, prefix));
+                    heardLocation(text, prefix));
         } else {
-            noteStation(m.from, snr, heardGrid(text, prefix));
+            noteStation(m.from, snr, heardLocation(text, prefix));
         }
         if (currentTab == 0) refreshChat();
         setStatus("Heard " + m.from + (snr != null
-                ? " · SNR " + String.format(Locale.US, "%.0f", snr) + " dB" : ""));
+                ? " · SNR " + SignalMeter.formatDb(snr.doubleValue()) : ""));
         in.msg = m;
         in.duplicate = false;
         return in;
@@ -4237,7 +4773,9 @@ public class MainActivity extends Activity {
      * to another station, for an unknown/old message, or a
      * repeat is a console note only.
      */
-    private void handleAck(String from, String ackDst, int ackMsgId) {
+    private void handleAck(String from, String ackDst,
+                           int ackMsgId, Double rxSnr,
+                           Double txSnr, String relayVia) {
         String me = effectiveIdentity();
         boolean identityKnown = connectionMode == 0
                 || (radioStatus != null && radioStatus.identityKnown
@@ -4249,6 +4787,7 @@ public class MainActivity extends Activity {
                     + " overheard (not for " + me + ") — no bubble");
             return;
         }
+        noteAckStation(from, rxSnr, txSnr, relayVia);
         AckTracker.Result r = ackTracker.onAck(from, ackMsgId,
                 System.currentTimeMillis());
         if (!r.matched()) {
@@ -4257,7 +4796,8 @@ public class MainActivity extends Activity {
                     + " matches no recent sent message — console only");
             return;
         }
-        Msg m = (Msg) r.entry.ref;
+        Msg m = r.entry.ref instanceof Msg
+                ? (Msg) r.entry.ref : null;
         if (m != null) {
             m.status = "ACK received \u2713 from " + from;
             m.failReason = "";
@@ -4273,6 +4813,11 @@ public class MainActivity extends Activity {
             setStatus("ACK \u2713 from " + from);
         }
         if (currentTab == 0) refreshChat();
+        // BT ping: this ACK answers the directed PING
+        // message — close the ping out with its RTT.
+        if (!r.duplicate && "PING".equals(r.entry.text)) {
+            handlePingAck(from);
+        }
     }
 
     /**
@@ -4281,7 +4826,15 @@ public class MainActivity extends Activity {
      * a failed bubble) and always a visible note — an ACK that
      * matches nothing says so instead of vanishing silently.
      */
-    private void handleAudioAck(String from, int msgId) {
+    private void handleAudioAck(String from, int msgId,
+                                Double txSnr, Double rxSnr,
+                                boolean relayed) {
+        // TX = ACK payload SNR (how well the peer heard
+        // us), RX = modem SNR of the ACK frame itself;
+        // both on the ACKing station, never our own, and
+        // a relayed ACK stores no direct readings.
+        noteAckStation(from, rxSnr, txSnr,
+                relayed ? "repeater" : "");
         AckTracker.Result r = ackTracker.onAck(from, msgId,
                 System.currentTimeMillis());
         if (!r.matched()) {
@@ -4364,12 +4917,27 @@ public class MainActivity extends Activity {
      * A repeater heard this way — its own HELLO beacon, CQ or
      * chat — is a station in its own right.
      */
-    private void noteStation(String identity, Double snr, String grid) {
+    private void noteStation(String identity, Double snr,
+                             String grid) {
+        noteStation(identity, snr,
+                Distance.parseGrid(grid));
+    }
+
+    private void noteStation(String identity, Double snr,
+                             Distance.Parsed heard) {
+        // Our own station is never a heard station
+        // (v0.2.50-test): an own echo must not plot RX
+        // SNR / last-heard / a PSK spot on ourselves.
+        if (!ChatRouting.isHeardStation(identity,
+                effectiveIdentity())) {
+            pruneOwnStation();
+            return;
+        }
         String key = ChatRouting.stationKey(identity);
         Station s = stations.get(key);
         if (s == null) { s = new Station(); s.identity = key; stations.put(key, s); }
-        if (snr != null) s.snr = snr;
-        if (grid != null && !grid.isEmpty()) s.grid = grid;
+        if (snr != null) { s.snr = snr; s.snrAt = System.currentTimeMillis(); }
+        applyStationLocation(s, heard);
         s.viaRelay = false;
         s.lastVia = "";
         s.lastAt = System.currentTimeMillis();
@@ -4378,6 +4946,24 @@ public class MainActivity extends Activity {
                     snr == null ? null : (int) Math.round(snr));
         }
         if (currentTab == 1) showTab(1);
+        if (currentTab == TAB_MAP) refreshMapData();
+    }
+
+    /**
+     * Store a heard location on a station: GPS wins over a
+     * grid centre, a grid never downgrades known GPS, and
+     * no location heard leaves the old one standing.
+     */
+    private static void applyStationLocation(
+            Station s, Distance.Parsed heard) {
+        if (s == null || heard == null) return;
+        if (!heard.grid.isEmpty()) s.grid = heard.grid;
+        if (heard.precise || !s.precise || !s.hasPos) {
+            s.hasPos = true;
+            s.precise = heard.precise;
+            s.lat = heard.lat;
+            s.lon = heard.lon;
+        }
     }
 
     /**
@@ -4388,17 +4974,26 @@ public class MainActivity extends Activity {
      * path) never overwrites the originator's direct SNR or
      * distance — it lives in the bubble's relay detail.
      */
-    private void noteStationRelayed(String originator, String via,
-                                    String grid) {
+    private void noteStationRelayed(String originator,
+                                    String via, String grid) {
+        noteStationRelayed(originator, via,
+                Distance.parseGrid(grid));
+    }
+
+    private void noteStationRelayed(String originator,
+                                    String via,
+                                    Distance.Parsed heard) {
         String key = ChatRouting.stationKey(originator);
-        if (key.isEmpty() || "?".equals(key)) return;
-        // Own station is not a heard station (v0.2.37 audit).
-        if (ChatRouting.sameStation(key, effectiveIdentity())) {
+        // Own station is not a heard station (v0.2.37
+        // audit, v0.2.50-test filter).
+        if (!ChatRouting.isHeardStation(key,
+                effectiveIdentity())) {
+            pruneOwnStation();
             return;
         }
         Station s = stations.get(key);
         if (s == null) { s = new Station(); s.identity = key; stations.put(key, s); }
-        if (grid != null && !grid.isEmpty()) s.grid = grid;
+        applyStationLocation(s, heard);
         s.viaRelay = true;
         s.lastVia = via == null ? "" : ChatRouting.stationKey(via);
         s.lastAt = System.currentTimeMillis();
@@ -4408,6 +5003,7 @@ public class MainActivity extends Activity {
             psk.heard(key, s.grid, null);
         }
         if (currentTab == 1) showTab(1);
+        if (currentTab == TAB_MAP) refreshMapData();
     }
 
     // ------------------------------------------------------------ UI shell
@@ -4537,27 +5133,27 @@ public class MainActivity extends Activity {
         root.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Dark bottom bar like the mockup: Chat / Stations /
-        // BBS / Bananas / Settings, yellow for the open tab.
-        // Bananas (v0.2.41) just shows a banana. Quick Send
-        // has no tab any more — the composer's + opens the
-        // templates — but its page stays reachable from the
-        // chooser's Edit button, so the hidden button keeps
-        // the tab indices (and BBS visibility) unchanged.
+        // Dark bottom bar: Chat / Stations / BBS / 🌍 Map /
+        // 🍌 Bananas / ⚙️ Settings (v0.2.42-test), yellow
+        // for the open tab. Icon-first labels keep six tabs
+        // whole on small screens. Quick Send has no tab any
+        // more — the composer's + opens the templates — but
+        // its page stays reachable from the chooser's Edit
+        // button, so the hidden button keeps working.
         LinearLayout tabs = new LinearLayout(this);
         tabs.setBackgroundColor(HEADER_BG);
         tabs.setPadding(0, dp(2), 0, dp(2));
         String[] names = {"💬 Chat", "📻 Stations",
-                "Quick Send", "📋 BBS", "⚙ Settings",
-                "🍌 Bananas"};
+                "Quick Send", "📋 BBS", "🌍 Map",
+                "🍌 Bananas", "⚙️"};
         tabButtons = new Button[names.length];
         for (int i = 0; i < names.length; i++) {
             final int index = i;
             Button b = new Button(this);
             b.setText(names[i]);
-            // Five visible tabs in Monkey Talkie mode:
+            // Six visible tabs in Monkey Talkie mode:
             // keep labels whole on small screens.
-            b.setTextSize(12);
+            b.setTextSize(11);
             b.setAllCaps(false);
             b.setSingleLine(true);
             b.setMinWidth(0);
@@ -4565,6 +5161,14 @@ public class MainActivity extends Activity {
             b.setPadding(dp(1), dp(8), dp(1), dp(8));
             b.setBackgroundColor(Color.TRANSPARENT);
             b.setOnClickListener(v -> showTab(index));
+            if (i == TAB_SETTINGS) {
+                b.setContentDescription("Settings");
+            } else if (i == TAB_MAP) {
+                b.setContentDescription(
+                        "Map of heard stations");
+            } else if (i == TAB_BANANAS) {
+                b.setContentDescription("Bananas");
+            }
             if (i == TAB_QUICK) b.setVisibility(View.GONE);
             tabButtons[i] = b;
             tabs.addView(b, new LinearLayout.LayoutParams(0,
@@ -4649,9 +5253,35 @@ public class MainActivity extends Activity {
             Insets bars = insets.getInsets(
                     WindowInsets.Type.systemBars());
             Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            int bottomPad = KeyboardInsets.bottomPadding(
+                    bars.bottom, ime.bottom);
             v.setPadding(bars.left, bars.top, bars.right,
-                    KeyboardInsets.bottomPadding(bars.bottom,
-                            ime.bottom));
+                    bottomPad);
+            if (splashView != null
+                    && splashView.getLayoutParams()
+                            instanceof FrameLayout.LayoutParams) {
+                // Splash is full-bleed: cancel the root
+                // inset padding with negative margins so
+                // the ape image reaches every edge — no
+                // black bars top/bottom (2026-12-31).
+                FrameLayout.LayoutParams lp =
+                        (FrameLayout.LayoutParams)
+                                splashView.getLayoutParams();
+                lp.leftMargin = -bars.left;
+                lp.topMargin = -bars.top;
+                lp.rightMargin = -bars.right;
+                lp.bottomMargin = -bottomPad;
+                splashView.setLayoutParams(lp);
+            }
+            if (KeyboardInsets.isKeyboardVisible(ime.bottom)
+                    && currentTab == TAB_BBS) {
+                // BBS login/command fields stay visible
+                // above the keyboard (2026-12-31).
+                View focused = getCurrentFocus();
+                if (focused instanceof EditText) {
+                    scrollBbsFieldIntoView(focused);
+                }
+            }
             if (composerQuick != null) {
                 // Keyboard closed: Quick comes back even when
                 // the composer keeps focus (back gesture).
@@ -4786,2290 +5416,3333 @@ public class MainActivity extends Activity {
         card.setBackground(rounded(PANEL, dp(16), LINE));
         card.setPadding(dp(12), dp(10), dp(12), dp(12));
         card.setOnClickListener(v -> { });
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("📻 Waterfall — radio band scope",
-                16, TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleRow.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button close = new Button(this);
-        close.setText("✕");
-        close.setTextSize(16);
-        close.setAllCaps(false);
-        close.setMinWidth(0);
-        close.setMinimumWidth(0);
-        close.setPadding(dp(14), dp(4), dp(14), dp(6));
-        close.setTextColor(TEXT);
-        close.setBackground(rounded(SECONDARY, dp(12),
-                SECONDARY_BORDER));
-        close.setContentDescription("Close waterfall");
-        close.setOnClickListener(v -> hideBtScopeOverlay());
-        titleRow.addView(close);
-        card.addView(titleRow);
-        // Honest warning first: this is the radio's scope,
-        // and JL1 pauses while it runs.
-        TextView warn = text(
-                "⚠ Starting opens the scope screen on the "
-                        + "radio. While it runs, JL1 receive and "
-                        + "automatic transmit (ACK/repeat) pause "
-                        + "on the radio. Sending a chat stops "
-                        + "the waterfall first.",
-                13, AMBER);
-        warn.setPadding(0, dp(4), 0, dp(4));
-        card.addView(warn);
-        btScopeStatus = text("", 13, MUTED);
-        card.addView(btScopeStatus);
-        btScopeView = new ScopeWaterfallView(this);
-        LinearLayout.LayoutParams viewLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(360));
-        viewLp.topMargin = dp(8);
-        card.addView(btScopeView, viewLp);
-        // Step choices (contract: tuning steps from 5 kHz).
-        LinearLayout stepRow = new LinearLayout(this);
-        stepRow.setOrientation(LinearLayout.HORIZONTAL);
-        stepRow.setGravity(Gravity.CENTER_VERTICAL);
-        stepRow.setPadding(0, dp(8), 0, 0);
-        stepRow.addView(text("Step ", 13, MUTED));
-        int[] steps = {500, 625, 1250, 2500};
-        String[] stepNames = {"5", "6.25", "12.5", "25"};
-        for (int i = 0; i < steps.length; i++) {
-            final int step = steps[i];
-            Button b = new Button(this);
-            b.setText(stepNames[i] + " kHz");
-            b.setTextSize(12);
-            b.setAllCaps(false);
-            b.setSingleLine(true);
-            b.setMinWidth(0);
-            b.setMinimumWidth(0);
-            b.setPadding(dp(8), dp(6), dp(8), dp(6));
-            b.setTextColor(TEXT);
-            b.setBackground(rounded(SECONDARY, dp(12),
-                    SECONDARY_BORDER));
-            b.setOnClickListener(v -> {
-                btScopeStep10Hz = step;
-                if (btScopeWantRunning) startBtScope();
-                updateBtScopeUi();
-            });
-            LinearLayout.LayoutParams lp =
-                    new LinearLayout.LayoutParams(0,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            1f);
-            lp.leftMargin = dp(6);
-            stepRow.addView(b, lp);
-        }
-        card.addView(stepRow);
-        btScopeToggle = actionButton("▶ Start waterfall");
-        btScopeToggle.setOnClickListener(v -> {
-            if (btScopeWantRunning) {
-                stopBtScope("Waterfall stopped");
-            } else {
-                startBtScope();
+        LinearLayout linearLayout = card;
+        FrameLayout frameLayout = overlay;
+        int i = 8;
+        LinearLayout linearLayout2 = new LinearLayout(this);
+        linearLayout2.setOrientation(0);
+        linearLayout2.setGravity(16);
+        int i2 = TEXT;
+        TextView text = text("📻 Waterfall — radio band scope", 16, i2);
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        linearLayout2.addView(text, new LinearLayout.LayoutParams(0, -2, 1.0f));
+        Button button = new Button(this);
+        button.setText("✕");
+        button.setTextSize(16.0f);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(14), dp(4), dp(14), dp(6));
+        button.setTextColor(i2);
+        button.setBackground(rounded(SECONDARY, dp(12), SECONDARY_BORDER));
+        button.setContentDescription("Close waterfall");
+        button.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda85
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m86lambda$buildBtScopeOverlay$40$nldxjunglejl1MainActivity(view);
             }
         });
-        card.addView(btScopeToggle);
-        FrameLayout.LayoutParams cardLp =
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER);
-        cardLp.setMargins(dp(14), dp(24), dp(14), dp(24));
-        overlay.addView(card, cardLp);
-        return overlay;
+        linearLayout2.addView(button);
+        linearLayout.addView(linearLayout2);
+        TextView text2 = text("⚠ Starting opens the scope screen on the radio. While it runs, JL1 receive and automatic transmit (ACK/repeat) pause on the radio. Sending a chat stops the waterfall first.", 13, AMBER);
+        text2.setPadding(0, dp(4), 0, dp(4));
+        linearLayout.addView(text2);
+        int i3 = MUTED;
+        TextView text3 = text("", 13, i3);
+        this.btScopeStatus = text3;
+        linearLayout.addView(text3);
+        this.btScopeView = new ScopeWaterfallView(this);
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, dp(360));
+        layoutParams.topMargin = dp(8);
+        linearLayout.addView(this.btScopeView, layoutParams);
+        LinearLayout linearLayout3 = new LinearLayout(this);
+        linearLayout3.setOrientation(0);
+        linearLayout3.setGravity(16);
+        linearLayout3.setPadding(0, dp(8), 0, 0);
+        linearLayout3.addView(text("Step ", 13, i3));
+        int[] iArr = {500, 625, 1250, 2500};
+        String[] strArr = {"5", "6.25", "12.5", "25"};
+        int i4 = 0;
+        for (int i5 = 4; i4 < i5; i5 = 4) {
+            final int i6 = iArr[i4];
+            Button button2 = new Button(this);
+            button2.setText(strArr[i4] + " kHz");
+            button2.setTextSize(12.0f);
+            button2.setAllCaps(false);
+            button2.setSingleLine(true);
+            button2.setMinWidth(0);
+            button2.setMinimumWidth(0);
+            button2.setPadding(dp(i), dp(6), dp(i), dp(6));
+            button2.setTextColor(TEXT);
+            button2.setBackground(rounded(SECONDARY, dp(12), SECONDARY_BORDER));
+            button2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda86
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m87lambda$buildBtScopeOverlay$41$nldxjunglejl1MainActivity(i6, view);
+                }
+            });
+            LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+            layoutParams2.leftMargin = dp(6);
+            linearLayout3.addView(button2, layoutParams2);
+            i4++;
+            i = 8;
+        }
+        linearLayout.addView(linearLayout3);
+        Button actionButton = actionButton("▶ Start waterfall");
+        this.btScopeToggle = actionButton;
+        actionButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda87
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m88lambda$buildBtScopeOverlay$42$nldxjunglejl1MainActivity(view);
+            }
+        });
+        linearLayout.addView(this.btScopeToggle);
+        FrameLayout.LayoutParams layoutParams3 = new FrameLayout.LayoutParams(-1, -2, 17);
+        layoutParams3.setMargins(dp(14), dp(24), dp(14), dp(24));
+        frameLayout.addView(linearLayout, layoutParams3);
+        return frameLayout;
+    }
+
+    /* renamed from: lambda$buildBtScopeOverlay$38$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m85lambda$buildBtScopeOverlay$38$nldxjunglejl1MainActivity(View view) {
+        hideBtScopeOverlay();
+    }
+
+    static /* synthetic */ void lambdaBuildBtScopeOverlay39(View view) {
+    }
+
+    /* renamed from: lambda$buildBtScopeOverlay$40$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m86lambda$buildBtScopeOverlay$40$nldxjunglejl1MainActivity(View view) {
+        hideBtScopeOverlay();
+    }
+
+    /* renamed from: lambda$buildBtScopeOverlay$41$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m87lambda$buildBtScopeOverlay$41$nldxjunglejl1MainActivity(int i, View view) {
+        this.btScopeStep10Hz = i;
+        if (this.btScopeWantRunning) {
+            startBtScope();
+        }
+        updateBtScopeUi();
+    }
+
+    /* renamed from: lambda$buildBtScopeOverlay$42$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m88lambda$buildBtScopeOverlay$42$nldxjunglejl1MainActivity(View view) {
+        if (this.btScopeWantRunning) {
+            stopBtScope("Waterfall stopped");
+        } else {
+            startBtScope();
+        }
     }
 
     private void showBtScopeOverlay() {
-        if (connectionMode != 1 || btScopeOverlay == null
-                || !Boolean.TRUE.equals(btScopeAvailable)) {
+        if (this.connectionMode != 1 || this.btScopeOverlay == null || !Boolean.TRUE.equals(this.btScopeAvailable)) {
             return;
         }
-        btScopeOverlay.setVisibility(View.VISIBLE);
-        btScopeOverlay.bringToFront();
-        // Refresh the head (running on radio? joined?) at
-        // lowest priority; opening alone starts nothing.
-        ferrite.scopeRead((status, head, reason) -> ui.post(() -> {
-            if (status == FerriteLink.STATUS_OK && head != null) {
-                btScopeHead = head;
+        this.btScopeOverlay.setVisibility(0);
+        this.btScopeOverlay.bringToFront();
+        this.ferrite.scopeRead(new FerriteClient.ScopeCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda180
+            @Override // nl.dxjungle.jl1.FerriteClient.ScopeCallback
+            public final void onDone(int i, FerriteLink.ScopeHead scopeHead, String str) {
+                MainActivity.this.m218lambda$showBtScopeOverlay$44$nldxjunglejl1MainActivity(i, scopeHead, str);
             }
-            updateBtScopeUi();
-        }));
+        });
+        updateBtScopeUi();
+    }
+
+    /* renamed from: lambda$showBtScopeOverlay$44$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m218lambda$showBtScopeOverlay$44$nldxjunglejl1MainActivity(final int i, final FerriteLink.ScopeHead scopeHead, String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda213
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m217lambda$showBtScopeOverlay$43$nldxjunglejl1MainActivity(i, scopeHead);
+            }
+        });
+    }
+
+    /* renamed from: lambda$showBtScopeOverlay$43$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m217lambda$showBtScopeOverlay$43$nldxjunglejl1MainActivity(int i, FerriteLink.ScopeHead scopeHead) {
+        if (i == 0 && scopeHead != null) {
+            this.btScopeHead = scopeHead;
+        }
         updateBtScopeUi();
     }
 
     private void hideBtScopeOverlay() {
-        // Leaving the view stops our scope (JL1 resumes).
         stopBtScope(null);
-        if (btScopeOverlay != null) {
-            btScopeOverlay.setVisibility(View.GONE);
+        FrameLayout frameLayout = this.btScopeOverlay;
+        if (frameLayout != null) {
+            frameLayout.setVisibility(8);
         }
     }
 
     private void startBtScope() {
-        if (connectionMode != 1 || bt == null || !bt.isReady()) {
+        BtManager btManager;
+        if (this.connectionMode != 1 || (btManager = this.bt) == null || !btManager.isReady()) {
             setBtScopeStatus("Monkey Talkie not connected");
             return;
         }
-        btScopeWantRunning = true;
+        this.btScopeWantRunning = true;
         setBtScopeStatus("Starting waterfall on the radio…");
         updateBtScopeUi();
-        // Centre on the radio-reported JL1 frequency when
-        // known, else 0 = the radio's active slot. Bars 60
-        // is full resolution at normal Bluetooth pacing.
-        long centre = radioStatus != null
-                && radioStatus.freq10Hz > 0
-                ? radioStatus.freq10Hz : 0;
-        ferrite.scopeStart(centre, btScopeStep10Hz, 60,
-                (status, head, reason) -> ui.post(() -> {
-                    if (status == FerriteLink.STATUS_OK
-                            && head != null) {
-                        btScopeHead = head;
-                        if (btScopeView != null) {
-                            btScopeView.setHead(head);
-                        }
-                        setBtScopeStatus(head.running()
-                                && head.yours()
-                                ? "Waterfall running — JL1 "
-                                        + "receive/transmit "
-                                        + "paused on the radio"
-                                : "Scope state: " + scopeHeadText());
-                        scheduleBtScopeKeepalive();
-                    } else {
-                        btScopeWantRunning = false;
-                        setBtScopeStatus("Waterfall not started: "
-                                + (reason == null
-                                        || reason.isEmpty()
-                                        ? FerriteLink
-                                                .statusName(status)
-                                        : reason));
-                    }
-                    updateBtScopeUi();
-                }));
+        FerriteLink.Jl1Status jl1Status = this.radioStatus;
+        long j = 0;
+        if (jl1Status != null && jl1Status.freq10Hz > 0) {
+            j = this.radioStatus.freq10Hz;
+        }
+        this.ferrite.scopeStart(j, this.btScopeStep10Hz, 60, new FerriteClient.ScopeCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda125
+            @Override // nl.dxjungle.jl1.FerriteClient.ScopeCallback
+            public final void onDone(int i, FerriteLink.ScopeHead scopeHead, String str) {
+                MainActivity.this.m230lambda$startBtScope$46$nldxjunglejl1MainActivity(i, scopeHead, str);
+            }
+        });
     }
 
-    /**
-     * Stop our scope if wanted/running. {@code note} goes
-     * to the status line when non-null. Safe to call when
-     * nothing runs (no frame is sent then).
-     */
-    private void stopBtScope(String note) {
-        cancelBtScopeKeepalive();
-        if (!btScopeWantRunning) return;
-        btScopeWantRunning = false;
-        if (note != null) setBtScopeStatus(note);
-        updateBtScopeUi();
-        if (connectionMode == 1 && bt != null && bt.isReady()) {
-            ferrite.scopeStop((status, head, reason) ->
-                    ui.post(() -> {
-                        if (head != null) btScopeHead = head;
-                        if (status != FerriteLink.STATUS_OK) {
-                            btConsole("Waterfall stop answered "
-                                    + FerriteLink
-                                            .statusName(status)
-                                    + (reason == null
-                                            || reason.isEmpty()
-                                            ? "" : ": " + reason)
-                                    + " — the radio closes it "
-                                    + "itself after 10 s quiet");
-                        }
-                        updateBtScopeUi();
-                    }));
+    /* renamed from: lambda$startBtScope$46$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m230lambda$startBtScope$46$nldxjunglejl1MainActivity(final int i, final FerriteLink.ScopeHead scopeHead, final String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda198
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m229lambda$startBtScope$45$nldxjunglejl1MainActivity(i, scopeHead, str);
+            }
+        });
+    }
+
+    /* renamed from: lambda$startBtScope$45$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m229lambda$startBtScope$45$nldxjunglejl1MainActivity(int i, FerriteLink.ScopeHead scopeHead, String str) {
+        String str2;
+        if (i == 0 && scopeHead != null) {
+            this.btScopeHead = scopeHead;
+            ScopeWaterfallView scopeWaterfallView = this.btScopeView;
+            if (scopeWaterfallView != null) {
+                scopeWaterfallView.setHead(scopeHead);
+            }
+            if (scopeHead.running() && scopeHead.yours()) {
+                str2 = "Waterfall running — JL1 receive/transmit paused on the radio";
+            } else {
+                str2 = "Scope state: " + scopeHeadText();
+            }
+            setBtScopeStatus(str2);
+            scheduleBtScopeKeepalive();
+        } else {
+            this.btScopeWantRunning = false;
+            StringBuilder append = new StringBuilder().append("Waterfall not started: ");
+            if (str == null || str.isEmpty()) {
+                str = FerriteLink.statusName(i);
+            }
+            setBtScopeStatus(append.append(str).toString());
         }
+        updateBtScopeUi();
+    }
+
+    private void stopBtScope(String str) {
+        BtManager btManager;
+        cancelBtScopeKeepalive();
+        if (this.btScopeWantRunning) {
+            this.btScopeWantRunning = false;
+            if (str != null) {
+                setBtScopeStatus(str);
+            }
+            updateBtScopeUi();
+            if (this.connectionMode == 1 && (btManager = this.bt) != null && btManager.isReady()) {
+                this.ferrite.scopeStop(new FerriteClient.ScopeCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda207
+                    @Override // nl.dxjungle.jl1.FerriteClient.ScopeCallback
+                    public final void onDone(int i, FerriteLink.ScopeHead scopeHead, String str2) {
+                        MainActivity.this.m232lambda$stopBtScope$48$nldxjunglejl1MainActivity(i, scopeHead, str2);
+                    }
+                });
+            }
+        }
+    }
+
+    /* renamed from: lambda$stopBtScope$48$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m232lambda$stopBtScope$48$nldxjunglejl1MainActivity(final int i, final FerriteLink.ScopeHead scopeHead, final String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda206
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m231lambda$stopBtScope$47$nldxjunglejl1MainActivity(scopeHead, i, str);
+            }
+        });
+    }
+
+    /* renamed from: lambda$stopBtScope$47$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m231lambda$stopBtScope$47$nldxjunglejl1MainActivity(FerriteLink.ScopeHead scopeHead, int i, String str) {
+        if (scopeHead != null) {
+            this.btScopeHead = scopeHead;
+        }
+        if (i != 0) {
+            btConsole("Waterfall stop answered " + FerriteLink.statusName(i) + ((str == null || str.isEmpty()) ? "" : ": " + str) + " — the radio closes it itself after 10 s quiet");
+        }
+        updateBtScopeUi();
     }
 
     private void scheduleBtScopeKeepalive() {
         cancelBtScopeKeepalive();
-        if (!btScopeWantRunning) return;
-        btScopeKeepalive = () -> {
-            if (!btScopeWantRunning) return;
-            // Empty read = keepalive + head refresh. The
-            // subscribe renew also counts as session
-            // traffic, so this never needs to jump the
-            // queue ahead of chat.
-            ferrite.scopeRead((status, head, reason) ->
-                    ui.post(() -> {
-                        if (status == FerriteLink.STATUS_OK
-                                && head != null) {
-                            btScopeHead = head;
-                            if (!head.running()
-                                    || !head.yours()) {
-                                btScopeWantRunning = false;
-                                setBtScopeStatus(
-                                        "Waterfall stopped on "
-                                                + "the radio");
-                            }
-                            updateBtScopeUi();
-                        }
-                    }));
+        if (this.btScopeWantRunning) {
+            Runnable runnable = new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda46
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.m200lambda$scheduleBtScopeKeepalive$51$nldxjunglejl1MainActivity();
+                }
+            };
+            this.btScopeKeepalive = runnable;
+            this.ui.postDelayed(runnable, FerriteClient.HELLO_TIMEOUT_MS);
+        }
+    }
+
+    /* renamed from: lambda$scheduleBtScopeKeepalive$51$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m200lambda$scheduleBtScopeKeepalive$51$nldxjunglejl1MainActivity() {
+        if (this.btScopeWantRunning) {
+            this.ferrite.scopeRead(new FerriteClient.ScopeCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda50
+                @Override // nl.dxjungle.jl1.FerriteClient.ScopeCallback
+                public final void onDone(int i, FerriteLink.ScopeHead scopeHead, String str) {
+                    MainActivity.this.m199lambda$scheduleBtScopeKeepalive$50$nldxjunglejl1MainActivity(i, scopeHead, str);
+                }
+            });
             scheduleBtScopeKeepalive();
-        };
-        ui.postDelayed(btScopeKeepalive, 5000);
+        }
+    }
+
+    /* renamed from: lambda$scheduleBtScopeKeepalive$50$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m199lambda$scheduleBtScopeKeepalive$50$nldxjunglejl1MainActivity(final int i, final FerriteLink.ScopeHead scopeHead, String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda61
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m198lambda$scheduleBtScopeKeepalive$49$nldxjunglejl1MainActivity(i, scopeHead);
+            }
+        });
+    }
+
+    /* renamed from: lambda$scheduleBtScopeKeepalive$49$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m198lambda$scheduleBtScopeKeepalive$49$nldxjunglejl1MainActivity(int i, FerriteLink.ScopeHead scopeHead) {
+        if (i == 0 && scopeHead != null) {
+            this.btScopeHead = scopeHead;
+            if (!scopeHead.running() || !scopeHead.yours()) {
+                this.btScopeWantRunning = false;
+                setBtScopeStatus("Waterfall stopped on the radio");
+            }
+            updateBtScopeUi();
+        }
     }
 
     private void cancelBtScopeKeepalive() {
-        if (btScopeKeepalive != null) {
-            ui.removeCallbacks(btScopeKeepalive);
-            btScopeKeepalive = null;
+        Runnable runnable = this.btScopeKeepalive;
+        if (runnable != null) {
+            this.ui.removeCallbacks(runnable);
+            this.btScopeKeepalive = null;
         }
     }
 
-    private void handleBtScopeEvent(
-            FerriteLink.ScopeEvent event) {
-        if (event == null || event.head == null) return;
-        btScopeHead = event.head;
-        if (!btScopeWantRunning) {
-            // Late event after STOP: reflect state, draw
-            // nothing, never auto-restart.
+    /* JADX INFO: Access modifiers changed from: private */
+    public void handleBtScopeEvent(FerriteLink.ScopeEvent scopeEvent) {
+        FrameLayout frameLayout;
+        if (scopeEvent == null || scopeEvent.head == null) {
+            return;
+        }
+        this.btScopeHead = scopeEvent.head;
+        if (!this.btScopeWantRunning) {
             updateBtScopeUi();
             return;
         }
-        if (!event.head.running()) {
-            // BACK/PTT on the radio or quiet timeout.
-            btScopeWantRunning = false;
+        if (!scopeEvent.head.running()) {
+            this.btScopeWantRunning = false;
             cancelBtScopeKeepalive();
-            setBtScopeStatus("Waterfall stopped on the radio "
-                    + "— JL1 receive/transmit resumed");
+            setBtScopeStatus("Waterfall stopped on the radio — JL1 receive/transmit resumed");
             updateBtScopeUi();
             return;
         }
-        if (btScopeView != null
-                && btScopeOverlay != null
-                && btScopeOverlay.getVisibility()
-                        == View.VISIBLE) {
-            if (event.hasSweep()) {
-                btScopeView.pushSweep(event);
+        if (this.btScopeView != null && (frameLayout = this.btScopeOverlay) != null && frameLayout.getVisibility() == 0) {
+            if (scopeEvent.hasSweep()) {
+                this.btScopeView.pushSweep(scopeEvent);
             } else {
-                btScopeView.setHead(event.head);
+                this.btScopeView.setHead(scopeEvent.head);
             }
         }
         updateBtScopeUi();
     }
 
-    private void resetBtScopeForDisconnect() {
-        // The radio closes a link-opened scope itself on
-        // session end; locally forget everything and
-        // re-probe on the next ready session.
+    /* JADX INFO: Access modifiers changed from: private */
+    public void resetBtScopeForDisconnect() {
         cancelBtScopeKeepalive();
-        btScopeWantRunning = false;
-        btScopeAvailable = null;
-        btScopeHead = null;
-        if (btScopeOverlay != null) {
-            btScopeOverlay.setVisibility(View.GONE);
+        this.btScopeWantRunning = false;
+        this.btScopeAvailable = null;
+        this.btScopeHead = null;
+        FrameLayout frameLayout = this.btScopeOverlay;
+        if (frameLayout != null) {
+            frameLayout.setVisibility(8);
         }
         refreshBtScopeRow();
     }
 
     private String scopeHeadText() {
-        FerriteLink.ScopeHead h = btScopeHead;
-        if (h == null) return "unknown";
-        if (!h.running()) return "not running";
-        StringBuilder sb = new StringBuilder();
-        sb.append(String.format(Locale.US, "%.3f MHz",
-                h.centreMHz()));
-        sb.append(" · span ").append(String.format(Locale.US,
-                "%.0f kHz", h.spanKHz()));
-        sb.append(" · ").append(h.bars).append(" bars");
-        if (h.listening()) {
-            sb.append(" · listening ")
-                    .append(String.format(Locale.US, "%.3f MHz",
-                            h.listen10Hz * 10.0 / 1_000_000.0))
-                    .append(h.squelchOpen() ? " (open)" : "");
+        FerriteLink.ScopeHead scopeHead = this.btScopeHead;
+        if (scopeHead == null) {
+            return "unknown";
         }
-        if (!h.yours()) {
+        if (!scopeHead.running()) {
+            return "not running";
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "%.3f MHz", Double.valueOf(scopeHead.centreMHz())));
+        sb.append(" · span ").append(String.format(Locale.US, "%.0f kHz", Double.valueOf(scopeHead.spanKHz())));
+        sb.append(" · ").append(scopeHead.bars).append(" bars");
+        if (scopeHead.listening()) {
+            sb.append(" · listening ").append(String.format(Locale.US, "%.3f MHz", Double.valueOf((scopeHead.listen10Hz * 10.0d) / 1000000.0d))).append(scopeHead.squelchOpen() ? " (open)" : "");
+        }
+        if (!scopeHead.yours()) {
             sb.append(" · scope already running on radio");
         }
         return sb.toString();
     }
 
-    private void setBtScopeStatus(String text) {
-        if (btScopeStatus != null) btScopeStatus.setText(text);
+    private void setBtScopeStatus(String str) {
+        TextView textView = this.btScopeStatus;
+        if (textView != null) {
+            textView.setText(str);
+        }
     }
 
     private void updateBtScopeUi() {
-        if (btScopeToggle != null) {
-            btScopeToggle.setText(btScopeWantRunning
-                    ? "■ Stop waterfall"
-                    : "▶ Start waterfall");
+        FerriteLink.ScopeHead scopeHead;
+        String str;
+        Button button = this.btScopeToggle;
+        if (button != null) {
+            if (this.btScopeWantRunning) {
+                str = "■ Stop waterfall";
+            } else {
+                str = "▶ Start waterfall";
+            }
+            button.setText(str);
         }
-        if (btScopeStatus != null && btScopeHead != null
-                && btScopeWantRunning) {
-            btScopeStatus.setText("Waterfall running — JL1 "
-                    + "paused on the radio · " + scopeHeadText());
-        } else if (btScopeStatus != null
-                && !btScopeWantRunning && btScopeHead != null
-                && btScopeHead.running()
-                && !btScopeHead.yours()) {
-            btScopeStatus.setText(
-                    "Scope already running on the radio — "
-                            + "Start joins it. " + scopeHeadText());
+        TextView textView = this.btScopeStatus;
+        if (textView != null && this.btScopeHead != null && this.btScopeWantRunning) {
+            textView.setText("Waterfall running — JL1 paused on the radio · " + scopeHeadText());
+        } else if (textView != null && !this.btScopeWantRunning && (scopeHead = this.btScopeHead) != null && scopeHead.running() && !this.btScopeHead.yours()) {
+            this.btScopeStatus.setText("Scope already running on the radio — Start joins it. " + scopeHeadText());
         }
         refreshBtScopeRow();
     }
 
-    /**
-     * Full scope+waterfall overlay (v0.2.37): dimmed
-     * backdrop, big card with the existing AudioScopeView
-     * (CW colours, clipping banner). Tap beside the card
-     * (or ✕, or Back) closes it; the chat underneath —
-     * scroll position, composer, keyboard — is untouched
-     * and incoming messages keep landing behind it.
-     */
     private FrameLayout buildScopeOverlay() {
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(
-                Color.argb(170, 4, 10, 6));
-        overlay.setVisibility(View.GONE);
-        overlay.setOnClickListener(v -> hideScopeOverlay());
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(PANEL, dp(16), LINE));
-        card.setPadding(dp(12), dp(10), dp(12), dp(12));
-        // Taps on the card itself do not close it.
-        card.setOnClickListener(v -> { });
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(
-                "📻 Audio scope + waterfall", 16, TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleRow.addView(title, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button close = new Button(this);
-        close.setText("✕");
-        close.setTextSize(16);
-        close.setAllCaps(false);
-        close.setMinWidth(0);
-        close.setMinimumWidth(0);
-        close.setPadding(dp(14), dp(4), dp(14), dp(6));
-        close.setTextColor(TEXT);
-        close.setBackground(rounded(SECONDARY, dp(12),
-                SECONDARY_BORDER));
-        close.setContentDescription("Close waterfall");
-        close.setOnClickListener(v -> hideScopeOverlay());
-        titleRow.addView(close);
-        card.addView(titleRow);
-        card.addView(text("Tap beside this panel to go back "
-                + "to the chat. Red banner = clipping, "
-                + "turn the audio down.", 13, MUTED));
-        if (scope != null) {
-            LinearLayout.LayoutParams scopeLp =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(430));
-            scopeLp.topMargin = dp(8);
-            card.addView(scope, scopeLp);
+        FrameLayout frameLayout = new FrameLayout(this);
+        frameLayout.setBackgroundColor(Color.argb(170, 4, 10, 6));
+        frameLayout.setVisibility(8);
+        frameLayout.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda95
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m137lambda$buildScopeOverlay$52$nldxjunglejl1MainActivity(view);
+            }
+        });
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.setBackground(rounded(PANEL, dp(16), LINE));
+        linearLayout.setPadding(dp(12), dp(10), dp(12), dp(12));
+        linearLayout.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda96
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.lambda$buildScopeOverlay$53(view);
+            }
+        });
+        LinearLayout linearLayout2 = new LinearLayout(this);
+        linearLayout2.setOrientation(0);
+        linearLayout2.setGravity(16);
+        int i = TEXT;
+        TextView text = text("📻 Audio scope + waterfall", 16, i);
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        linearLayout2.addView(text, new LinearLayout.LayoutParams(0, -2, 1.0f));
+        Button button = new Button(this);
+        button.setText("✕");
+        button.setTextSize(16.0f);
+        button.setAllCaps(false);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(14), dp(4), dp(14), dp(6));
+        button.setTextColor(i);
+        button.setBackground(rounded(SECONDARY, dp(12), SECONDARY_BORDER));
+        button.setContentDescription("Close waterfall");
+        button.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda97
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m138lambda$buildScopeOverlay$54$nldxjunglejl1MainActivity(view);
+            }
+        });
+        linearLayout2.addView(button);
+        linearLayout.addView(linearLayout2);
+        linearLayout.addView(text("Tap beside this panel to go back to the chat. Red banner = clipping, turn the audio down.", 13, MUTED));
+        if (this.scope != null) {
+            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, dp(430));
+            layoutParams.topMargin = dp(8);
+            linearLayout.addView(this.scope, layoutParams);
         }
-        FrameLayout.LayoutParams cardLp =
-                new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.CENTER);
-        cardLp.setMargins(dp(14), dp(24), dp(14), dp(24));
-        overlay.addView(card, cardLp);
-        return overlay;
+        FrameLayout.LayoutParams layoutParams2 = new FrameLayout.LayoutParams(-1, -2, 17);
+        layoutParams2.setMargins(dp(14), dp(24), dp(14), dp(24));
+        frameLayout.addView(linearLayout, layoutParams2);
+        return frameLayout;
+    }
+
+    /* renamed from: lambda$buildScopeOverlay$52$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m137lambda$buildScopeOverlay$52$nldxjunglejl1MainActivity(View view) {
+        hideScopeOverlay();
+    }
+
+    static /* synthetic */ void lambda$buildScopeOverlay$53(View view) {
+    }
+
+    /* renamed from: lambda$buildScopeOverlay$54$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m138lambda$buildScopeOverlay$54$nldxjunglejl1MainActivity(View view) {
+        hideScopeOverlay();
     }
 
     private void showScopeOverlay() {
-        if (connectionMode != 0 || scopeOverlay == null) {
+        FrameLayout frameLayout;
+        if (this.connectionMode != 0 || (frameLayout = this.scopeOverlay) == null) {
             return;
         }
-        scopeOverlay.setVisibility(View.VISIBLE);
-        scopeOverlay.bringToFront();
-        if (scope != null) scope.invalidate();
+        frameLayout.setVisibility(0);
+        this.scopeOverlay.bringToFront();
+        AudioScopeView audioScopeView = this.scope;
+        if (audioScopeView != null) {
+            audioScopeView.invalidate();
+        }
     }
 
     private void hideScopeOverlay() {
-        if (scopeOverlay != null) {
-            scopeOverlay.setVisibility(View.GONE);
+        FrameLayout frameLayout = this.scopeOverlay;
+        if (frameLayout != null) {
+            frameLayout.setVisibility(8);
         }
     }
 
-    /**
-     * BBS tab exists only in Monkey Talkie (Bluetooth) mode
-     * (v0.2.25): BBS via radio goes through the radio, and
-     * the internet login/grants flow lives inside that same
-     * tab. In Audio mode the tab is hidden entirely; sitting
-     * on it while switching to Audio lands back on Chats.
-     */
     private void applyBbsTabVisibility() {
-        if (tabButtons != null
-                && tabButtons.length > TAB_BBS) {
-            tabButtons[TAB_BBS].setVisibility(
-                    connectionMode == 1
-                            ? View.VISIBLE : View.GONE);
+        Button[] buttonArr = this.tabButtons;
+        if (buttonArr != null && buttonArr.length > 3) {
+            buttonArr[3].setVisibility(this.connectionMode == 1 ? 0 : 8);
         }
-        if (connectionMode != 1 && currentTab == TAB_BBS) {
-            showTab(TAB_CHATS);
+        if (this.connectionMode != 1 && this.currentTab == 3) {
+            showTab(0);
         }
     }
 
-    private void showTab(int tab) {
-        if (tab == TAB_BBS && connectionMode != 1) {
-            tab = TAB_CHATS; // BBS is Bluetooth-mode only
+    /* JADX INFO: Access modifiers changed from: private */
+    public void showTab(int i) {
+        Typeface typeface;
+        int i2 = 0;
+        if (i == 3 && this.connectionMode != 1) {
+            i = 0;
         }
-        currentTab = tab;
-        if (tab == 0) markChatRead(currentChat);
-        for (int i = 0; i < tabButtons.length; i++) {
-            tabButtons[i].setTextColor(i == tab ? YELLOW : MUTED);
-            tabButtons[i].setTypeface(i == tab
-                    ? Typeface.DEFAULT_BOLD
-                    : Typeface.DEFAULT);
+        this.currentTab = i;
+        if (i == 0) {
+            markChatRead(this.currentChat);
         }
-        content.removeAllViews();
-        switch (tab) {
-            case 0: content.addView(buildChatsTab()); break;
-            case 1: content.addView(buildStationsTab()); break;
-            case 2: content.addView(buildQuickTab()); break;
-            case TAB_BBS: content.addView(buildBbsTab()); break;
-            case TAB_BANANAS:
-                content.addView(buildBananasTab()); break;
-            default: content.addView(buildSettingsTab()); break;
+        while (true) {
+            Button[] buttonArr = this.tabButtons;
+            if (i2 >= buttonArr.length) {
+                break;
+            }
+            buttonArr[i2].setTextColor(i2 == i ? YELLOW : MUTED);
+            Button button = this.tabButtons[i2];
+            if (i2 == i) {
+                typeface = Typeface.DEFAULT_BOLD;
+            } else {
+                typeface = Typeface.DEFAULT;
+            }
+            button.setTypeface(typeface);
+            i2++;
+        }
+        this.content.removeAllViews();
+        switch (i) {
+            case 0:
+                this.content.addView(buildChatsTab());
+                break;
+            case 1:
+                this.content.addView(buildStationsTab());
+                break;
+            case 2:
+                this.content.addView(buildQuickTab());
+                break;
+            case 3:
+                this.content.addView(buildBbsTab());
+                break;
+            case 4:
+                this.content.addView(buildMapTab());
+                break;
+            case 5:
+                this.content.addView(buildBananasTab());
+                break;
+            default:
+                this.content.addView(buildSettingsTab());
+                break;
         }
         updateUnreadBadges();
     }
 
-    /**
-     * Bananas (v0.2.41): the bottom-bar extra the
-     * operator asked for. It shows a banana. That is all it
-     * does — no radio, no settings, no hidden function.
-     * Keep things Monkey Proof. 🍌
-     */
     private View buildBananasTab() {
         LinearLayout page = page();
         page.setBackgroundColor(CREAM);
-        page.setGravity(Gravity.CENTER);
-        TextView banana = text("🍌", 150, INK);
-        banana.setGravity(Gravity.CENTER);
-        banana.setContentDescription("A banana");
-        page.addView(banana, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView caption = text("Bananas", 22, INK);
-        caption.setGravity(Gravity.CENTER);
-        caption.setTypeface(Typeface.DEFAULT_BOLD);
-        page.addView(caption, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView sub = text(
-                "DX Jungle · dxjungle.nl — keep things "
-                        + "Monkey Proof", 13, INK_MUTED);
-        sub.setGravity(Gravity.CENTER);
-        page.addView(sub, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.setGravity(17);
+        int i = INK;
+        TextView text = text("🍌", 150, i);
+        text.setGravity(17);
+        text.setContentDescription("A banana");
+        page.addView(text, new LinearLayout.LayoutParams(-1, -2));
+        TextView text2 = text("Bananas", 22, i);
+        text2.setGravity(17);
+        text2.setTypeface(Typeface.DEFAULT_BOLD);
+        page.addView(text2, new LinearLayout.LayoutParams(-1, -2));
+        int i2 = INK_MUTED;
+        TextView text3 = text("DX Jungle · dxjungle.nl — keep things Monkey Proof", 13, i2);
+        text3.setGravity(17);
+        page.addView(text3, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.setGravity(17);
+        linearLayout.setBackground(rounded(CREAM_PANEL, dp(16), CREAM_LINE));
+        linearLayout.setPadding(dp(18), dp(14), dp(18), dp(14));
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
+        layoutParams.topMargin = dp(22);
+        layoutParams.leftMargin = dp(10);
+        layoutParams.rightMargin = dp(10);
+        TextView text4 = text("🙏 Thanks to our early-days testers", 16, Color.parseColor("#14532D"));
+        text4.setTypeface(Typeface.DEFAULT_BOLD);
+        text4.setGravity(17);
+        linearLayout.addView(text4);
+        TextView text5 = text("PD1RGW · PD1PM · 19PD01 · 19PD02 · 19PD51 · PD1IVO", 17, i);
+        text5.setTypeface(Typeface.DEFAULT_BOLD);
+        text5.setGravity(17);
+        text5.setPadding(0, dp(8), 0, dp(4));
+        linearLayout.addView(text5);
+        TextView text6 = text("You tested JL1 Chat from the very first days — this banana is yours too. One jungle, one app. 🐒🍌", 13, i2);
+        text6.setGravity(17);
+        linearLayout.addView(text6);
+        page.addView(linearLayout, layoutParams);
         return page;
     }
 
-    // ------------------------------------------------------------ Chats tab
-    private View buildChatsTab() {
-        LinearLayout page = page();
-        // Light cream chat surface (mockup); the chips bar,
-        // message rows and composer sit on it, edge to edge.
-        page.setBackgroundColor(CREAM);
-        page.setPadding(0, 0, 0, 0);
-        // Conversation picker (MeshCore-style list, compact
-        // chips row). Horizontally scrollable: every heard
-        // station/conversation stays reachable by swiping the
-        // bar, however many chips there are (field photo
-        // 2026-12-25: All messages/Channel/19XX51 squeezed and
-        // cut off — the row sat in a vertical ScrollView, so
-        // the chips were compressed to the screen width instead
-        // of scrolling sideways). Chips keep their natural
-        // width (single line, wrap-content), unread badges and
-        // long-press-to-clear ride along unchanged, and the
-        // selected chip is scrolled into view below.
-        LinearLayout picker = new LinearLayout(this);
-        chatPickerLayout = picker;
-        picker.setOrientation(LinearLayout.HORIZONTAL);
-        picker.setPadding(dp(10), dp(8), dp(2), dp(8));
-        HorizontalScrollView pickerScroll =
+    private Distance.Parsed ownMapPosition() {
+        if (this.connectionMode == 1) {
+            FerriteLink.Jl1Status jl1Status = this.radioStatus;
+            if (jl1Status == null || !jl1Status.identityKnown) {
+                return null;
+            }
+            if (this.radioStatus.hasPos) {
+                return new Distance.Parsed(this.radioStatus.lat, this.radioStatus.lon, true, this.radioStatus.grid == null ? "" : this.radioStatus.grid);
+            }
+            return Distance.parseGrid(this.radioStatus.grid);
+        }
+        Distance.Parsed parseGrid = Distance.parseGrid(this.grid);
+        if (parseGrid != null) {
+            return parseGrid;
+        }
+        if (!hasFreshPhoneFix()) {
+            return null;
+        }
+        double d = this.phoneLat;
+        double d2 = this.phoneLon;
+        return new Distance.Parsed(d, d2, true, SendLocation.maidenhead(d, d2));
+    }
+
+    private String ownMapLabel() {
+        String effectiveIdentity = effectiveIdentity();
+        return (effectiveIdentity == null || effectiveIdentity.isEmpty()) ? "YOU" : effectiveIdentity;
+    }
+
+    private List<StationMapView.Marker> mapMarkers() {
+        pruneOwnStation();
+        ArrayList arrayList = new ArrayList();
+        for (Station station : this.stations.values()) {
+            if (station.hasPos && !ChatRouting.sameStation(station.identity, effectiveIdentity())) {
+                arrayList.add(new StationMapView.Marker(station.identity, station.lat, station.lon, station.precise, BitmapFactory.decodeResource(getResources(), avatarResId(station.identity))));
+            }
+        }
+        return arrayList;
+    }
+
+    /* JADX INFO: Access modifiers changed from: private */
+    public void refreshMapData() {
+        if (this.stationMapView == null) {
+            return;
+        }
+        Distance.Parsed ownMapPosition = ownMapPosition();
+        StationMapView stationMapView = this.stationMapView;
+        List<StationMapView.Marker> mapMarkers = mapMarkers();
+        boolean z = ownMapPosition != null;
+        double d = VuMeter.CEIL_DBFS;
+        double d2 = ownMapPosition == null ? 0.0d : ownMapPosition.lat;
+        if (ownMapPosition != null) {
+            d = ownMapPosition.lon;
+        }
+        stationMapView.setData(mapMarkers, z, d2, d, ownMapLabel(), this.mapSelected);
+        if (this.mapCountView != null) {
+            int total = 0;
+            for (Station s : this.stations.values()) {
+                if (!ChatRouting.sameStation(s.identity,
+                        effectiveIdentity())) total++;
+            }
+            int plotted = mapMarkers.size();
+            this.mapCountView.setText(total + " station"
+                    + (total == 1 ? "" : "s") + " heard · "
+                    + plotted + " plotted · "
+                    + Math.max(0, total - plotted)
+                    + " no position"
+                    + (z ? " · you in the middle"
+                            : " · your position unknown"));
+        }
+        refreshHeardBar();
+        refreshMapDetail();
+    }
+
+    /**
+     * Fullscreen map (v0.2.46-test): the canvas fills the
+     * whole tab (bottom bar stays), controls/info/detail
+     * are overlay boxes on top. Tap empty map or the eye
+     * button to hide/show the chrome (immersive); marker
+     * taps always open the detail and show chrome; an
+     * empty tap with detail open closes the detail first.
+     */
+    private View buildMapTab() {
+        // Map fills the tab above a fixed heard-stations
+        // bar (v0.2.47-test): the bar sits under the map,
+        // never floating through it.
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#0B1F14"));
+        FrameLayout mapFrame = new FrameLayout(this);
+        root.addView(mapFrame, new LinearLayout.LayoutParams(
+                -1, 0, 1.0f));
+        StationMapView map = new StationMapView(this);
+        this.stationMapView = map;
+        map.setContentDescription(
+                "Offline map of heard JL1 stations");
+        map.setOnStationTap(identity -> {
+            this.mapSelected = identity;
+            this.mapChromeVisible = true;
+            if (this.stationMapView != null) {
+                this.stationMapView.setSelected(identity);
+            }
+            refreshMapDetail();
+            applyMapChrome();
+        });
+        map.setOnEmptyTap(() -> {
+            boolean detailOpen = this.mapSelected != null
+                    && !this.mapSelected.isEmpty()
+                    && this.stations.containsKey(
+                            this.mapSelected);
+            if (MapMath.emptyTapAction(detailOpen
+                    && this.mapChromeVisible)
+                    == MapMath.TAP_CLOSE_DETAIL) {
+                this.mapSelected = "";
+                if (this.stationMapView != null) {
+                    this.stationMapView.setSelected("");
+                }
+                refreshMapDetail();
+            } else {
+                this.mapChromeVisible =
+                        MapMath.chromeAfterEmptyTap(
+                                this.mapChromeVisible,
+                                detailOpen
+                                        && this.mapChromeVisible);
+            }
+            applyMapChrome();
+        });
+        mapFrame.addView(map,
+                new FrameLayout.LayoutParams(-1, -1));
+        map.post(() -> {
+            refreshMapData();
+            Station focus = this.stations.get(
+                    this.mapFocusIdentity);
+            if (focus != null && focus.hasPos
+                    && this.stationMapView != null) {
+                this.stationMapView.focusOn(
+                        focus.lat, focus.lon);
+            }
+            this.mapFocusIdentity = "";
+            refreshHeardBar();
+            refreshMapDetail();
+            applyMapChrome();
+        });
+
+        // Info box, top-left overlay.
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setBackground(rounded(
+                Color.argb(215, 250, 243, 225), dp(14),
+                Color.parseColor("#2E6B45")));
+        info.setPadding(dp(12), dp(8), dp(12), dp(8));
+        TextView title = text("🌍 Heard stations", 17,
+                Color.parseColor("#14532D"));
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        info.addView(title);
+        Distance.Parsed own = ownMapPosition();
+        String ownText;
+        if (own == null) {
+            ownText = this.connectionMode == 1
+                    ? "Your position: unknown — radio has "
+                            + "not reported grid/GPS yet."
+                    : "Your position: unknown — set a grid "
+                            + "in ⚙️ or allow phone GPS.";
+        } else {
+            ownText = "You: " + ownMapLabel() + " · "
+                    + (own.grid.isEmpty() ? ""
+                            : own.grid + " · ")
+                    + (own.precise
+                            ? SendLocation.formatCoordinates(
+                                    own.lat, own.lon)
+                            : "≈ grid centre")
+                    + (this.connectionMode == 1
+                            ? " (radio)" : " (app/phone)");
+        }
+        info.addView(text(ownText, 12, INK_MUTED));
+        this.mapCountView = text("", 12,
+                Color.parseColor("#14532D"));
+        this.mapCountView.setTypeface(Typeface.DEFAULT_BOLD);
+        info.addView(this.mapCountView);
+        FrameLayout.LayoutParams infoLp =
+                new FrameLayout.LayoutParams(-2, -2);
+        infoLp.gravity = android.view.Gravity.TOP
+                | android.view.Gravity.START;
+        infoLp.setMargins(dp(10), dp(10), dp(76), dp(10));
+        mapFrame.addView(info, infoLp);
+        this.mapInfoBox = info;
+
+        // Controls, top-right overlay (eye always visible).
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        Button fit = creamButton("◎ Fit", false);
+        fit.setOnClickListener(v -> {
+            if (this.stationMapView != null) {
+                this.stationMapView.fit();
+            }
+        });
+        Button minus = creamButton("−", false);
+        minus.setOnClickListener(v -> {
+            if (this.stationMapView != null) {
+                this.stationMapView.zoomBy(0.6d);
+            }
+        });
+        Button plus = creamButton("+", false);
+        plus.setOnClickListener(v -> {
+            if (this.stationMapView != null) {
+                this.stationMapView.zoomBy(1.6d);
+            }
+        });
+        controls.addView(fit);
+        controls.addView(minus);
+        controls.addView(plus);
+        FrameLayout.LayoutParams ctlLp =
+                new FrameLayout.LayoutParams(-2, -2);
+        ctlLp.gravity = android.view.Gravity.TOP
+                | android.view.Gravity.END;
+        ctlLp.setMargins(dp(10), dp(58), dp(10), dp(10));
+        mapFrame.addView(controls, ctlLp);
+        this.mapControlsBox = controls;
+
+        Button eye = creamButton("👁", false);
+        eye.setContentDescription("Show or hide map controls");
+        eye.setOnClickListener(v -> {
+            this.mapChromeVisible = !this.mapChromeVisible;
+            applyMapChrome();
+        });
+        FrameLayout.LayoutParams eyeLp =
+                new FrameLayout.LayoutParams(-2, -2);
+        eyeLp.gravity = android.view.Gravity.TOP
+                | android.view.Gravity.END;
+        eyeLp.setMargins(dp(10), dp(10), dp(10), dp(10));
+        mapFrame.addView(eye, eyeLp);
+        this.mapEyeButton = eye;
+
+        // Heard-stations bar: fixed row under the map
+        // (v0.2.47-test), horizontally scrollable, one
+        // compact row of avatar + call + distance chips.
+        HorizontalScrollView heardScroll =
                 new HorizontalScrollView(this);
-        chatPickerScroll = pickerScroll;
-        pickerScroll.setHorizontalScrollBarEnabled(false);
-        pickerScroll.setHorizontalFadingEdgeEnabled(true);
-        pickerScroll.addView(picker, new HorizontalScrollView
-                .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
-        chatPickerButtons.clear();
-        java.util.List<String> pickerKeys = new ArrayList<>();
-        pickerKeys.add(UnreadChats.ALL);
-        pickerKeys.addAll(chats.keySet());
-        for (String key : pickerKeys) {
-            Button b = chatChip(chatChipLabel(key), key.equals(currentChat));
-            b.setOnClickListener(v -> {
-                // Station chip: straight to that chat, composer
-                // targeted + focused. All/Channel just open.
-                if (StationTap.forChatChip(key, effectiveIdentity()).directed) {
-                    openStationChat(key);
+        heardScroll.setHorizontalScrollBarEnabled(false);
+        heardScroll.setBackgroundColor(
+                Color.parseColor("#123524"));
+        LinearLayout heardRow = new LinearLayout(this);
+        heardRow.setOrientation(LinearLayout.HORIZONTAL);
+        heardRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        heardRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+        heardScroll.addView(heardRow,
+                new FrameLayout.LayoutParams(-2, -2));
+        root.addView(heardScroll,
+                new LinearLayout.LayoutParams(-1, -2));
+        this.mapHeardBar = heardScroll;
+        this.mapHeardRow = heardRow;
+        refreshHeardBar();
+
+        // Detail card, bottom overlay.
+        LinearLayout detail = new LinearLayout(this);
+        detail.setOrientation(LinearLayout.VERTICAL);
+        this.mapDetailCard = detail;
+        FrameLayout.LayoutParams detailLp =
+                new FrameLayout.LayoutParams(-1, -2);
+        detailLp.gravity = android.view.Gravity.BOTTOM;
+        detailLp.setMargins(dp(10), dp(10), dp(10), dp(10));
+        mapFrame.addView(detail, detailLp);
+        refreshMapDetail();
+        applyMapChrome();
+        return root;
+    }
+
+    /**
+     * Rebuild the heard-stations bar under the map
+     * (v0.2.47-test): every heard station (own excluded),
+     * newest first, avatar + call + distance, or
+     * "no position yet". Tap selects, centres and opens
+     * the detail. Never overlays the map.
+     */
+    private void refreshHeardBar() {
+        pruneOwnStation();
+        if (this.mapHeardRow == null) return;
+        this.mapHeardRow.removeAllViews();
+        ArrayList<Station> heard = new ArrayList<>();
+        for (Station station : this.stations.values()) {
+            if (!ChatRouting.sameStation(station.identity,
+                    effectiveIdentity())) {
+                heard.add(station);
+            }
+        }
+        heard.sort((a, b) -> Long.compare(b.lastAt, a.lastAt));
+        if (heard.isEmpty()) {
+            TextView empty = text(
+                    "No stations heard yet", 13, MUTED);
+            empty.setPadding(dp(6), dp(8), dp(6), dp(8));
+            this.mapHeardRow.addView(empty);
+            return;
+        }
+        Distance.Parsed own = ownMapPosition();
+        for (Station station : heard) {
+            boolean selected = station.identity.equals(
+                    this.mapSelected);
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            chip.setBackground(rounded(
+                    selected ? YELLOW : CREAM, dp(16),
+                    Color.parseColor("#2E6B45")));
+            chip.setPadding(dp(6), dp(4), dp(10), dp(4));
+            chip.setContentDescription("Heard station "
+                    + station.identity
+                    + (station.hasPos
+                            ? ", show on map"
+                            : ", no position yet"));
+            ImageView avatar = new ImageView(this);
+            avatar.setImageResource(
+                    avatarResId(station.identity));
+            LinearLayout.LayoutParams avLp =
+                    new LinearLayout.LayoutParams(
+                            dp(30), dp(30));
+            avLp.rightMargin = dp(6);
+            chip.addView(avatar, avLp);
+            LinearLayout labels = new LinearLayout(this);
+            labels.setOrientation(LinearLayout.VERTICAL);
+            TextView call = text(station.identity, 13,
+                    nameColor(station.identity));
+            call.setTypeface(Typeface.DEFAULT_BOLD);
+            labels.addView(call);
+            String sub;
+            if (!station.hasPos) {
+                sub = "no position yet";
+            } else if (own != null) {
+                sub = MapMath.distanceLabel(
+                        Distance.distanceKm(own.lat, own.lon,
+                                station.lat, station.lon),
+                        station.precise && own.precise);
+            } else {
+                sub = station.grid.isEmpty()
+                        ? "position heard"
+                        : (station.precise ? "" : "≈")
+                                + station.grid;
+            }
+            labels.addView(text(sub, 11, INK_MUTED));
+            labels.addView(signalMeters(station, false));
+            chip.addView(labels);
+            chip.setOnClickListener(v ->
+                    selectStationOnMap(station, true));
+            LinearLayout.LayoutParams chipLp =
+                    new LinearLayout.LayoutParams(-2, -2);
+            chipLp.rightMargin = dp(8);
+            this.mapHeardRow.addView(chip, chipLp);
+        }
+    }
+
+    /** Select a station on the map; focus it when asked. */
+    private void selectStationOnMap(Station station,
+                                    boolean focus) {
+        this.mapSelected = station.identity;
+        this.mapChromeVisible = true;
+        if (this.stationMapView != null) {
+            this.stationMapView.setSelected(
+                    station.identity);
+            if (focus && station.hasPos) {
+                this.stationMapView.focusOn(
+                        station.lat, station.lon);
+            }
+        }
+        refreshHeardBar();
+        refreshMapDetail();
+        applyMapChrome();
+    }
+
+    /** Show/hide map overlay chrome (eye stays visible). */
+    private void applyMapChrome() {
+        int vis = this.mapChromeVisible
+                ? View.VISIBLE : View.GONE;
+        if (this.mapInfoBox != null) {
+            this.mapInfoBox.setVisibility(vis);
+        }
+        if (this.mapControlsBox != null) {
+            this.mapControlsBox.setVisibility(vis);
+        }
+        if (this.mapHeardBar != null) {
+            this.mapHeardBar.setVisibility(vis);
+        }
+        if (this.mapDetailCard != null) {
+            boolean detailOpen = this.mapSelected != null
+                    && this.stations.containsKey(
+                            this.mapSelected);
+            this.mapDetailCard.setVisibility(
+                    this.mapChromeVisible && detailOpen
+                            ? View.VISIBLE : View.GONE);
+        }
+        if (this.mapEyeButton != null) {
+            this.mapEyeButton.setText(
+                    this.mapChromeVisible ? "👁" : "🙈");
+        }
+    }
+
+    /* renamed from: lambda$buildMapTab$55$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m110lambda$buildMapTab$55$nldxjunglejl1MainActivity(View view) {
+        StationMapView stationMapView = this.stationMapView;
+        if (stationMapView != null) {
+            stationMapView.fit();
+        }
+    }
+
+    /* renamed from: lambda$buildMapTab$56$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m111lambda$buildMapTab$56$nldxjunglejl1MainActivity(View view) {
+        StationMapView stationMapView = this.stationMapView;
+        if (stationMapView != null) {
+            stationMapView.zoomBy(0.6d);
+        }
+    }
+
+    /* renamed from: lambda$buildMapTab$57$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m112lambda$buildMapTab$57$nldxjunglejl1MainActivity(View view) {
+        StationMapView stationMapView = this.stationMapView;
+        if (stationMapView != null) {
+            stationMapView.zoomBy(1.6d);
+        }
+    }
+
+    /* renamed from: lambda$buildMapTab$58$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m113lambda$buildMapTab$58$nldxjunglejl1MainActivity(String str) {
+        this.mapSelected = str;
+        StationMapView stationMapView = this.stationMapView;
+        if (stationMapView != null) {
+            stationMapView.setSelected(str);
+        }
+        refreshMapDetail();
+    }
+
+    /* renamed from: lambda$buildMapTab$59$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m114lambda$buildMapTab$59$nldxjunglejl1MainActivity(Station station, View view) {
+        this.mapSelected = station.identity;
+        refreshMapDetail();
+    }
+
+    private void refreshMapDetail() {
+        LinearLayout linearLayout;
+        String str;
+        String str2;
+        LinearLayout linearLayout2 = this.mapDetailCard;
+        if (linearLayout2 == null) {
+            return;
+        }
+        pruneOwnStation();
+        linearLayout2.removeAllViews();
+        final Station station = this.stations.get(this.mapSelected);
+        LinearLayout creamCard = creamCard();
+        if (station != null) {
+            LinearLayout linearLayout3 = new LinearLayout(this);
+            linearLayout3.setOrientation(0);
+            linearLayout3.setGravity(16);
+            ImageView imageView = new ImageView(this);
+            imageView.setImageResource(avatarResId(station.identity));
+            imageView.setContentDescription("Monkey avatar of " + station.identity);
+            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(dp(52), dp(52));
+            layoutParams.rightMargin = dp(12);
+            linearLayout3.addView(imageView, layoutParams);
+            LinearLayout linearLayout4 = new LinearLayout(this);
+            linearLayout4.setOrientation(1);
+            TextView text = text(station.identity, 19, nameColor(station.identity));
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            linearLayout4.addView(text);
+            SimpleDateFormat simpleDateFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
+            StringBuilder sb = new StringBuilder();
+            sb.append("Last heard ").append(simpleDateFormat.format(new Date(station.lastAt)));
+            if (station.viaRelay) {
+                sb.append(" · ↻ via ").append(station.lastVia.isEmpty() ? "repeater" : station.lastVia).append(" (originator plotted)");
+            }
+            if (station.snr != null) {
+                sb.append(" · SNR ").append(SignalMeter.formatDb(station.snr.doubleValue()));
+            }
+            String sb2 = sb.toString();
+            int i = INK_MUTED;
+            linearLayout4.addView(text(sb2, 13, i));
+            if (station.hasPos) {
+                if (station.precise) {
+                    str = "📍 GPS " + SendLocation.formatCoordinates(station.lat, station.lon) + (station.grid.isEmpty() ? "" : " · " + station.grid);
                 } else {
-                    openChat(key);
+                    str = "📍 ≈ " + station.grid + " (grid centre)";
+                }
+                linearLayout4.addView(text(str, 14, INK));
+                Distance.Parsed ownMapPosition = ownMapPosition();
+                if (ownMapPosition != null) {
+                    TextView text2 = text("🧭 " + MapMath.distanceHeading(Distance.distanceKm(ownMapPosition.lat, ownMapPosition.lon, station.lat, station.lon), Distance.bearingDeg(ownMapPosition.lat, ownMapPosition.lon, station.lat, station.lon), station.precise && ownMapPosition.precise), 18, Color.parseColor("#14532D"));
+                    text2.setTypeface(Typeface.DEFAULT_BOLD);
+                    linearLayout = linearLayout4;
+                    linearLayout.addView(text2);
+                } else {
+                    linearLayout = linearLayout4;
+                    linearLayout.addView(text("Distance/heading need your own position first.", 13, i));
+                }
+            } else {
+                linearLayout = linearLayout4;
+                linearLayout.addView(text("No position yet — this station has not sent a grid/GPS.", 14, i));
+            }
+            linearLayout3.addView(linearLayout, new LinearLayout.LayoutParams(0, -2, 1.0f));
+            Button creamButton = creamButton("💬 Chat", true);
+            creamButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda132
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m195lambda$refreshMapDetail$60$nldxjunglejl1MainActivity(station, view);
                 }
             });
-            // Long-press a chat chip clears that chat (with
-            // confirmation); All messages clears everything.
-            b.setOnLongClickListener(v -> {
-                confirmClearChat(key);
-                return true;
+            linearLayout3.addView(creamButton);
+            boolean pingPending = this.pingTracker
+                    .isPending(station.identity);
+            Button pingBtn = creamButton(pingPending
+                    ? "📡 …" : "📡 Ping", false);
+            pingBtn.setEnabled(!pingPending
+                    && !ChatRouting.sameStation(
+                            station.identity,
+                            effectiveIdentity()));
+            pingBtn.setOnClickListener(v -> {
+                pingStation(station.identity);
+                refreshMapDetail();
             });
-            chatPickerButtons.put(key, b);
-            picker.addView(b);
+            linearLayout3.addView(pingBtn);
+            Button closeButton = creamButton("✕", false);
+            closeButton.setContentDescription(
+                    "Close station details");
+            closeButton.setOnClickListener(v -> {
+                this.mapSelected = "";
+                if (this.stationMapView != null) {
+                    this.stationMapView.setSelected("");
+                }
+                refreshMapDetail();
+                applyMapChrome();
+            });
+            linearLayout3.addView(closeButton);
+            creamCard.addView(linearLayout3);
+            creamCard.addView(signalMeters(station, true));
+            creamCard.addView(text(pingHistoryText(station),
+                    13, INK_MUTED));
+            this.mapDetailCard.addView(creamCard);
+            applyMapChrome();
+            return;
         }
-        Button newChat = chatChip("+ Station", false);
-        newChat.setOnClickListener(v -> promptNewChat());
-        picker.addView(newChat);
-        Button clearChat = chatChip(UnreadChats.ALL.equals(currentChat)
-                ? "\uD83D\uDDD1 Clear all" : "\uD83D\uDDD1 Clear chat",
-                false);
-        clearChat.setOnClickListener(v ->
-                confirmClearChat(currentChat));
-        picker.addView(clearChat);
-        page.addView(pickerScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (this.stations.isEmpty()) {
+            str2 = "Nobody heard yet. Stations appear here when a JL1 frame with a grid or GPS is decoded.";
+        } else {
+            str2 = "Tap a station on the map for distance + heading. Drag to pan, pinch or +/− to zoom.";
+        }
+        creamCard.addView(text(str2, 14, INK_MUTED));
+        this.mapDetailCard.addView(creamCard);
+    }
 
-        chatScroll = new ScrollView(this);
-        chatList = new LinearLayout(this);
-        chatList.setOrientation(LinearLayout.VERTICAL);
-        chatList.setPadding(dp(12), dp(8), dp(12), dp(8));
-        chatScroll.addView(chatList);
-        // (Re)opening the chat page — tab return or chat
-        // switch — starts at the newest message.
-        chatForceScrollBottom = true;
-        chatNewBelow = 0;
-        chatScroll.setOnScrollChangeListener(
-                (v, x, y, oldX, oldY) -> {
-                    // Reader scrolled back down themselves:
-                    // nothing is waiting below any more.
-                    if (chatNewBelow > 0 && chatNearBottom()) {
-                        chatNewBelow = 0;
-                        updateChatNewBelowPill();
-                    }
-                });
-        FrameLayout chatFrame = new FrameLayout(this);
-        chatFrame.addView(chatScroll, new FrameLayout
-                .LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
-        // Subtle pill over the list bottom while scrolled
-        // back with new messages underneath; tap = jump.
-        chatNewBelowButton = new Button(this);
-        chatNewBelowButton.setAllCaps(false);
-        chatNewBelowButton.setSingleLine(true);
-        chatNewBelowButton.setTextSize(13);
-        chatNewBelowButton.setTypeface(Typeface.DEFAULT_BOLD);
-        chatNewBelowButton.setTextColor(YELLOW_TEXT);
-        chatNewBelowButton.setBackground(rounded(YELLOW, dp(18),
-                CREAM_LINE));
-        chatNewBelowButton.setPadding(dp(16), dp(6), dp(16),
-                dp(6));
-        chatNewBelowButton.setContentDescription(
-                "New messages below — tap to jump to them");
-        chatNewBelowButton.setVisibility(View.GONE);
-        chatNewBelowButton.setOnClickListener(v -> {
-            chatNewBelow = 0;
-            updateChatNewBelowPill();
-            if (chatScroll != null) {
-                chatScroll.post(() -> chatScroll
-                        .fullScroll(View.FOCUS_DOWN));
+    /* renamed from: lambda$refreshMapDetail$60$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m195lambda$refreshMapDetail$60$nldxjunglejl1MainActivity(Station station, View view) {
+        openStationChat(station.identity);
+    }
+
+    private View buildChatsTab() {
+        LinearLayout page = page();
+        page.setBackgroundColor(CREAM);
+        page.setPadding(0, 0, 0, 0);
+        LinearLayout linearLayout = new LinearLayout(this);
+        this.chatPickerLayout = linearLayout;
+        linearLayout.setOrientation(0);
+        linearLayout.setPadding(dp(10), dp(8), dp(2), dp(8));
+        HorizontalScrollView horizontalScrollView = new HorizontalScrollView(this);
+        this.chatPickerScroll = horizontalScrollView;
+        horizontalScrollView.setHorizontalScrollBarEnabled(false);
+        horizontalScrollView.setHorizontalFadingEdgeEnabled(true);
+        horizontalScrollView.addView(linearLayout, new FrameLayout.LayoutParams(-2, -2));
+        this.chatPickerButtons.clear();
+        ArrayList<String> arrayList = new ArrayList();
+        arrayList.add("__all__");
+        arrayList.addAll(this.chats.keySet());
+        for (final String str : arrayList) {
+            Button chatChip = chatChip(chatChipLabel(str), str.equals(this.currentChat));
+            chatChip.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda52
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m89lambda$buildChatsTab$61$nldxjunglejl1MainActivity(str, view);
+                }
+            });
+            chatChip.setOnLongClickListener(new View.OnLongClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda53
+                @Override // android.view.View.OnLongClickListener
+                public final boolean onLongClick(View view) {
+                    return MainActivity.this.m90lambda$buildChatsTab$62$nldxjunglejl1MainActivity(str, view);
+                }
+            });
+            this.chatPickerButtons.put(str, chatChip);
+            linearLayout.addView(chatChip);
+        }
+        Button chatChip2 = chatChip("+ Station", false);
+        chatChip2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda54
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m91lambda$buildChatsTab$63$nldxjunglejl1MainActivity(view);
             }
         });
-        FrameLayout.LayoutParams pillLp = new FrameLayout
-                .LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        pillLp.bottomMargin = dp(10);
-        chatFrame.addView(chatNewBelowButton, pillLp);
-        page.addView(chatFrame, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        composerCounter = text("", 12, INK_MUTED);
-        composerCounter.setGravity(android.view.Gravity.END);
-        composerCounter.setPadding(dp(10), dp(4), dp(14), 0);
-        composerCounter.setVisibility(View.GONE);
-        page.addView(composerCounter);
-        // Composer like the mockup: round + on the left
-        // (Quick Send templates), white pill text field,
-        // yellow Send on the right. The + hides while typing
-        // so the field gets the width on a small screen;
-        // Send never moves (2026-12-25 keyboard rule).
-        LinearLayout composerRow = new LinearLayout(this);
-        composerRow.setGravity(Gravity.CENTER_VERTICAL);
-        composerRow.setPadding(dp(10), dp(6), dp(10), dp(10));
-        Button quick = new Button(this);
-        quick.setText("+");
-        quick.setTextSize(20);
-        quick.setAllCaps(false);
-        quick.setSingleLine(true);
-        quick.setMinWidth(0);
-        quick.setMinimumWidth(0);
-        quick.setPadding(dp(14), dp(4), dp(14), dp(6));
-        quick.setTextColor(INK);
-        quick.setTypeface(Typeface.DEFAULT_BOLD);
-        quick.setBackground(rounded(CREAM_PANEL, dp(22),
-                CREAM_LINE));
-        quick.setContentDescription(
-                "Quick Send — pick a template for this chat");
-        quick.setOnClickListener(v -> showQuickChooser());
-        LinearLayout.LayoutParams quickLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        quickLp.rightMargin = dp(8);
-        composerQuick = quick;
-        composerRow.addView(quick, quickLp);
-        composer = new EditText(this);
-        composer.setHint(UnreadChats.ALL.equals(currentChat)
-                || BROADCAST.equals(currentChat)
-                ? "Message to all stations…" : "Message to " + currentChat + "…");
-        composer.setTextColor(INK);
-        composer.setHintTextColor(INK_MUTED);
-        composer.setBackground(rounded(CREAM_PANEL, dp(22),
-                CREAM_LINE));
-        composer.setPadding(dp(16), dp(10), dp(16), dp(10));
-        composer.setOnFocusChangeListener((v, hasFocus) -> {
-            // Typing: hide the + so the text field gets the
-            // full width; Send always stays. The + returns
-            // when focus leaves or the keyboard closes
-            // (2026-12-25).
-            if (composerQuick != null) {
-                composerQuick.setVisibility(hasFocus
-                        ? View.GONE : View.VISIBLE);
-            }
-            if (hasFocus && chatScroll != null
-                    && chatNearBottom()) {
-                chatScroll.postDelayed(() ->
-                        chatScroll.fullScroll(View.FOCUS_DOWN), 250);
+        linearLayout.addView(chatChip2);
+        Button chatChip3 = chatChip("__all__".equals(this.currentChat) ? "🗑 Clear all" : "🗑 Clear chat", false);
+        chatChip3.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda55
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m92lambda$buildChatsTab$64$nldxjunglejl1MainActivity(view);
             }
         });
-        composer.addTextChangedListener(
-                new android.text.TextWatcher() {
-                    @Override public void beforeTextChanged(
-                            CharSequence s, int a, int b, int c) { }
-                    @Override public void onTextChanged(
-                            CharSequence s, int a, int b, int c) {
-                        updateComposerCounter();
-                    }
-                    @Override public void afterTextChanged(
-                            android.text.Editable s) { }
-                });
-        composerRow.addView(composer, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button send = new Button(this);
-        send.setText("Send");
-        send.setAllCaps(false);
-        send.setSingleLine(true);
-        send.setMinWidth(0);
-        send.setMinimumWidth(0);
-        send.setPadding(dp(18), dp(10), dp(18), dp(10));
-        send.setTextColor(YELLOW_TEXT);
-        send.setTypeface(Typeface.DEFAULT_BOLD);
-        send.setBackground(rounded(YELLOW, dp(22)));
-        send.setOnClickListener(v -> sendComposerText());
-        LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sendLp.leftMargin = dp(8);
-        composerRow.addView(send, sendLp);
-        page.addView(composerRow);
+        linearLayout.addView(chatChip3);
+        page.addView(horizontalScrollView, new LinearLayout.LayoutParams(-1, -2));
+        this.chatScroll = new ScrollView(this);
+        LinearLayout linearLayout2 = new LinearLayout(this);
+        this.chatList = linearLayout2;
+        linearLayout2.setOrientation(1);
+        this.chatList.setPadding(dp(12), dp(8), dp(12), dp(8));
+        this.chatScroll.addView(this.chatList);
+        this.chatForceScrollBottom = true;
+        this.chatNewBelow = 0;
+        this.chatScroll.setOnScrollChangeListener(new View.OnScrollChangeListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda56
+            @Override // android.view.View.OnScrollChangeListener
+            public final void onScrollChange(View view, int i, int i2, int i3, int i4) {
+                MainActivity.this.m93lambda$buildChatsTab$65$nldxjunglejl1MainActivity(view, i, i2, i3, i4);
+            }
+        });
+        FrameLayout frameLayout = new FrameLayout(this);
+        frameLayout.addView(this.chatScroll, new FrameLayout.LayoutParams(-1, -1));
+        Button button = new Button(this);
+        this.chatNewBelowButton = button;
+        button.setAllCaps(false);
+        this.chatNewBelowButton.setSingleLine(true);
+        this.chatNewBelowButton.setTextSize(13.0f);
+        this.chatNewBelowButton.setTypeface(Typeface.DEFAULT_BOLD);
+        Button button2 = this.chatNewBelowButton;
+        int i = YELLOW_TEXT;
+        button2.setTextColor(i);
+        Button button3 = this.chatNewBelowButton;
+        int i2 = YELLOW;
+        int dp = dp(18);
+        int i3 = CREAM_LINE;
+        button3.setBackground(rounded(i2, dp, i3));
+        this.chatNewBelowButton.setPadding(dp(16), dp(6), dp(16), dp(6));
+        this.chatNewBelowButton.setContentDescription("New messages below — tap to jump to them");
+        this.chatNewBelowButton.setVisibility(8);
+        this.chatNewBelowButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda57
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m95lambda$buildChatsTab$67$nldxjunglejl1MainActivity(view);
+            }
+        });
+        FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(-2, -2, 81);
+        layoutParams.bottomMargin = dp(10);
+        frameLayout.addView(this.chatNewBelowButton, layoutParams);
+        page.addView(frameLayout, new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        int i4 = INK_MUTED;
+        TextView text = text("", 12, i4);
+        this.composerCounter = text;
+        text.setGravity(8388613);
+        this.composerCounter.setPadding(dp(10), dp(4), dp(14), 0);
+        this.composerCounter.setVisibility(8);
+        page.addView(this.composerCounter);
+        LinearLayout linearLayout3 = new LinearLayout(this);
+        linearLayout3.setGravity(16);
+        linearLayout3.setPadding(dp(10), dp(6), dp(10), dp(10));
+        Button button4 = new Button(this);
+        button4.setText("+");
+        button4.setTextSize(20.0f);
+        button4.setAllCaps(false);
+        button4.setSingleLine(true);
+        button4.setMinWidth(0);
+        button4.setMinimumWidth(0);
+        button4.setPadding(dp(14), dp(4), dp(14), dp(6));
+        int i5 = INK;
+        button4.setTextColor(i5);
+        button4.setTypeface(Typeface.DEFAULT_BOLD);
+        int i6 = CREAM_PANEL;
+        button4.setBackground(rounded(i6, dp(22), i3));
+        button4.setContentDescription("Quick Send — pick a template for this chat");
+        button4.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda58
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m96lambda$buildChatsTab$68$nldxjunglejl1MainActivity(view);
+            }
+        });
+        LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(-2, -2);
+        layoutParams2.rightMargin = dp(8);
+        this.composerQuick = button4;
+        linearLayout3.addView(button4, layoutParams2);
+        EditText editText = new EditText(this);
+        this.composer = editText;
+        editText.setHint(("__all__".equals(this.currentChat) || "*".equals(this.currentChat)) ? "Message to all stations…" : "Message to " + this.currentChat + "…");
+        this.composer.setTextColor(i5);
+        this.composer.setHintTextColor(i4);
+        this.composer.setBackground(rounded(i6, dp(22), i3));
+        this.composer.setPadding(dp(16), dp(10), dp(16), dp(10));
+        this.composer.setOnFocusChangeListener(new View.OnFocusChangeListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda59
+            @Override // android.view.View.OnFocusChangeListener
+            public final void onFocusChange(View view, boolean z) {
+                MainActivity.this.m98lambda$buildChatsTab$70$nldxjunglejl1MainActivity(view, z);
+            }
+        });
+        this.composer.addTextChangedListener(new TextWatcher() { // from class: nl.dxjungle.jl1.MainActivity.7
+            @Override // android.text.TextWatcher
+            public void beforeTextChanged(CharSequence charSequence, int i7, int i8, int i9) {
+            }
 
+            @Override // android.text.TextWatcher
+            public void onTextChanged(CharSequence charSequence, int i7, int i8, int i9) {
+                MainActivity.this.updateComposerCounter();
+            }
+
+            @Override // android.text.TextWatcher
+            public void afterTextChanged(Editable editable) {
+            }
+        });
+        linearLayout3.addView(this.composer, new LinearLayout.LayoutParams(0, -2, 1.0f));
+        Button button5 = new Button(this);
+        button5.setText("Send");
+        button5.setAllCaps(false);
+        button5.setSingleLine(true);
+        button5.setMinWidth(0);
+        button5.setMinimumWidth(0);
+        button5.setPadding(dp(18), dp(10), dp(18), dp(10));
+        button5.setTextColor(i);
+        button5.setTypeface(Typeface.DEFAULT_BOLD);
+        button5.setBackground(rounded(i2, dp(22)));
+        button5.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda60
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m99lambda$buildChatsTab$71$nldxjunglejl1MainActivity(view);
+            }
+        });
+        LinearLayout.LayoutParams layoutParams3 = new LinearLayout.LayoutParams(-2, -2);
+        layoutParams3.leftMargin = dp(8);
+        linearLayout3.addView(button5, layoutParams3);
+        page.addView(linearLayout3);
         refreshChat();
-        // The selected conversation starts in view, even when
-        // its chip sits far down the scrollable bar.
-        scrollChatChipIntoView(currentChat);
+        scrollChatChipIntoView(this.currentChat);
         return page;
+    }
+
+    /* renamed from: lambda$buildChatsTab$61$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m89lambda$buildChatsTab$61$nldxjunglejl1MainActivity(String str, View view) {
+        if (StationTap.forChatChip(str, effectiveIdentity()).directed) {
+            openStationChat(str);
+        } else {
+            openChat(str);
+        }
+    }
+
+    /* renamed from: lambda$buildChatsTab$62$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ boolean m90lambda$buildChatsTab$62$nldxjunglejl1MainActivity(String str, View view) {
+        confirmClearChat(str);
+        return true;
+    }
+
+    /* renamed from: lambda$buildChatsTab$63$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m91lambda$buildChatsTab$63$nldxjunglejl1MainActivity(View view) {
+        promptNewChat();
+    }
+
+    /* renamed from: lambda$buildChatsTab$64$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m92lambda$buildChatsTab$64$nldxjunglejl1MainActivity(View view) {
+        confirmClearChat(this.currentChat);
+    }
+
+    /* renamed from: lambda$buildChatsTab$65$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m93lambda$buildChatsTab$65$nldxjunglejl1MainActivity(View view, int i, int i2, int i3, int i4) {
+        if (this.chatNewBelow > 0 && chatNearBottom()) {
+            this.chatNewBelow = 0;
+            updateChatNewBelowPill();
+        }
+    }
+
+    /* renamed from: lambda$buildChatsTab$67$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m95lambda$buildChatsTab$67$nldxjunglejl1MainActivity(View view) {
+        this.chatNewBelow = 0;
+        updateChatNewBelowPill();
+        ScrollView scrollView = this.chatScroll;
+        if (scrollView != null) {
+            scrollView.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda93
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.m94lambda$buildChatsTab$66$nldxjunglejl1MainActivity();
+                }
+            });
+        }
+    }
+
+    /* renamed from: lambda$buildChatsTab$66$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m94lambda$buildChatsTab$66$nldxjunglejl1MainActivity() {
+        this.chatScroll.fullScroll(130);
+    }
+
+    /* renamed from: lambda$buildChatsTab$68$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m96lambda$buildChatsTab$68$nldxjunglejl1MainActivity(View view) {
+        showQuickChooser();
+    }
+
+    /* renamed from: lambda$buildChatsTab$70$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m98lambda$buildChatsTab$70$nldxjunglejl1MainActivity(View view, boolean z) {
+        Button button = this.composerQuick;
+        if (button != null) {
+            button.setVisibility(z ? 8 : 0);
+        }
+        if (z && this.chatScroll != null && chatNearBottom()) {
+            this.chatScroll.postDelayed(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda220
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.m97lambda$buildChatsTab$69$nldxjunglejl1MainActivity();
+                }
+            }, 250L);
+        }
+    }
+
+    /* renamed from: lambda$buildChatsTab$69$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m97lambda$buildChatsTab$69$nldxjunglejl1MainActivity() {
+        this.chatScroll.fullScroll(130);
+    }
+
+    /* renamed from: lambda$buildChatsTab$71$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m99lambda$buildChatsTab$71$nldxjunglejl1MainActivity(View view) {
+        sendComposerText();
     }
 
     private void promptNewChat() {
-        EditText input = new EditText(this);
-        input.setHint("Callsign, e.g. PD1XYZ or PD1XYZ-7");
-        input.setInputType(InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        new AlertDialog.Builder(this)
-                .setTitle("Directed chat")
-                .setMessage("Messages to a station ask for an ACK.")
-                .setView(input)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Open", (d, w) -> {
-                    String call = Jl1Protocol.normalizeIdentity(
-                            input.getText().toString());
-                    if (call.isEmpty()
-                            || Jl1Protocol.isBroadcastIdentity(
-                                    call)) {
-                        toast("Not a station identity — use a"
-                                + " callsign, optionally with an"
-                                + " APRS SSID -0 to -15"
-                                + " (e.g. PD1XYZ-7)");
-                        return;
-                    }
-                    openStationChat(call);
-                })
-                .show();
+        final EditText editText = new EditText(this);
+        editText.setHint("Callsign, e.g. PD1XYZ or PD1XYZ-7");
+        editText.setInputType(Jl1Protocol.MAX_MESSAGE_BYTES);
+        new AlertDialog.Builder(this).setTitle("Directed chat").setMessage("Messages to a station ask for an ACK.").setView(editText).setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton("Open", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda45
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.m185lambda$promptNewChat$72$nldxjunglejl1MainActivity(editText, dialogInterface, i);
+            }
+        }).show();
     }
 
-    /**
-     * Scroll the chips bar so one conversation chip is fully
-     * in view (selected on open; a brand-new heard station on
-     * arrival, so its unread badge is seen instead of hiding
-     * off-screen). No-op when the picker is not on screen.
-     */
-    private void scrollChatChipIntoView(String key) {
-        if (chatPickerScroll == null || chatPickerLayout == null) {
+    /* renamed from: lambda$promptNewChat$72$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m185lambda$promptNewChat$72$nldxjunglejl1MainActivity(EditText editText, DialogInterface dialogInterface, int i) {
+        String normalizeIdentity = Jl1Protocol.normalizeIdentity(editText.getText().toString());
+        if (normalizeIdentity.isEmpty() || Jl1Protocol.isBroadcastIdentity(normalizeIdentity)) {
+            toast("Not a station identity — use a callsign, optionally with an APRS SSID -0 to -15 (e.g. PD1XYZ-7)");
+        } else {
+            openStationChat(normalizeIdentity);
+        }
+    }
+
+    private void scrollChatChipIntoView(String str) {
+        final Button button;
+        if (this.chatPickerScroll == null || this.chatPickerLayout == null || (button = this.chatPickerButtons.get(str)) == null) {
             return;
         }
-        Button chip = chatPickerButtons.get(key);
-        if (chip == null) return;
-        chatPickerScroll.post(() -> {
-            if (chip.getParent() != chatPickerLayout) return;
-            int target = Math.max(0, chip.getLeft() - dp(12));
-            chatPickerScroll.smoothScrollTo(target, 0);
+        this.chatPickerScroll.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda214
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m204lambda$scrollChatChipIntoView$73$nldxjunglejl1MainActivity(button);
+            }
         });
     }
 
-    /**
-     * Quick Send chooser behind the composer's ⚡ Quick button:
-     * all 16 templates (favourite starred, edited slots
-     * marked), one tap sends to the open chat — directed in a
-     * station chat, broadcast in Channel/All messages — via
-     * sendQuick, so stock/edited and Audio/Bluetooth behaviour
-     * is identical to the Quick Send tab. The title names the
-     * destination, and the bubble + header status give the
-     * feedback right here in Chats.
-     */
-    private void showQuickChooser() {
-        final String dst = UnreadChats.ALL.equals(currentChat)
-                ? BROADCAST : currentChat;
-        LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(16), dp(4), dp(16), dp(12));
-        list.addView(text(BROADCAST.equals(dst)
-                ? "Sends to Channel (all stations)."
-                : "Sends directed to " + dst + " (asks for an "
-                        + "ACK).", 13, MUTED));
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(list);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("⚡ Quick Send → "
-                        + (BROADCAST.equals(dst) ? "Channel" : dst))
-                .setView(scroll)
-                // Quick Send has no bottom tab any more (the
-                // composer's + is its home); editing, the
-                // favourite and reset live on its page, one
-                // tap from here.
-                .setNeutralButton("✎ Edit templates",
-                        (d, w) -> showTab(TAB_QUICK))
-                .setNegativeButton("Cancel", null)
-                .create();
-        for (int i = 0; i < QuickTemplates.COUNT; i++) {
-            final int index = i;
-            Button b = actionButton(String.format(Locale.US,
-                    "%02d  %s%s%s", i + 1, quickTemplates[i],
-                    i == favourite ? "  ★" : "",
-                    QuickTemplates.isStock(quickTemplates, i)
-                            ? "" : "  (edited)"));
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> {
-                dialog.dismiss();
-                sendQuick(index, dst);
-            });
-            list.addView(b);
+    /* renamed from: lambda$scrollChatChipIntoView$73$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m204lambda$scrollChatChipIntoView$73$nldxjunglejl1MainActivity(Button button) {
+        if (button.getParent() != this.chatPickerLayout) {
+            return;
         }
-        dialog.show();
+        this.chatPickerScroll.smoothScrollTo(Math.max(0, button.getLeft() - dp(12)), 0);
     }
 
-    /**
-     * Group-chat rows like the mockup (v0.2.36): round
-     * monkey avatar left, sender identity in colour + time
-     * next to it, message text underneath — so in Channel
-     * every message says who sent it, however many stations
-     * are active (field finding 2026-12-27). Own messages
-     * get the same row with your own monkey and identity;
-     * the ACK check / retry state / RP-\u21bb stay on the
-     * row, and tap/long-press still opens the details
-     * (grid, GPS, distance, SNR, exact on-air text). In All
-     * messages the destination rides along in the identity
-     * line instead of a separate grouping header.
-     */
-    /** True when the chat view sits (nearly) at the bottom. */
+    private void showQuickChooser() {
+        String str;
+        final String str2 = "__all__".equals(this.currentChat) ? "*" : this.currentChat;
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.setPadding(dp(16), dp(4), dp(16), dp(12));
+        if ("*".equals(str2)) {
+            str = "Sends to Channel (all stations).";
+        } else {
+            str = "Sends directed to " + str2 + " (asks for an ACK).";
+        }
+        linearLayout.addView(text(str, 13, MUTED));
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.addView(linearLayout);
+        final AlertDialog create = new AlertDialog.Builder(this).setTitle("⚡ Quick Send → " + ("*".equals(str2) ? "Channel" : str2)).setView(scrollView).setNeutralButton("✎ Edit templates", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda112
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.m223lambda$showQuickChooser$74$nldxjunglejl1MainActivity(dialogInterface, i);
+            }
+        }).setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).create();
+        int i = 0;
+        while (i < 16) {
+            final int fi = i;
+            Locale locale = Locale.US;
+            Object[] objArr = new Object[4];
+            int i2 = i + 1;
+            objArr[0] = Integer.valueOf(i2);
+            String[] strArr = this.quickTemplates;
+            objArr[1] = strArr[i];
+            String str3 = "";
+            objArr[2] = i == this.favourite ? "  ★" : "";
+            if (!QuickTemplates.isStock(strArr, i)) {
+                str3 = "  (edited)";
+            }
+            objArr[3] = str3;
+            Button actionButton = actionButton(String.format(locale, "%02d  %s%s%s", objArr));
+            actionButton.setGravity(8388627);
+            actionButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda113
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m224lambda$showQuickChooser$75$nldxjunglejl1MainActivity(create, fi, str2, view);
+                }
+            });
+            linearLayout.addView(actionButton);
+            i = i2;
+        }
+        create.show();
+    }
+
+    /* renamed from: lambda$showQuickChooser$74$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m223lambda$showQuickChooser$74$nldxjunglejl1MainActivity(DialogInterface dialogInterface, int i) {
+        showTab(2);
+    }
+
+    /* renamed from: lambda$showQuickChooser$75$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m224lambda$showQuickChooser$75$nldxjunglejl1MainActivity(AlertDialog alertDialog, int i, String str, View view) {
+        alertDialog.dismiss();
+        sendQuick(i, str);
+    }
+
     private boolean chatNearBottom() {
-        if (chatScroll == null || chatList == null) return true;
-        return ChatScrollPolicy.isNearBottom(
-                chatScroll.getScrollY(), chatScroll.getHeight(),
-                chatList.getHeight(),
-                dp(ChatScrollPolicy.NEAR_BOTTOM_DP));
+        ScrollView scrollView = this.chatScroll;
+        if (scrollView == null || this.chatList == null) {
+            return true;
+        }
+        return ChatScrollPolicy.isNearBottom(scrollView.getScrollY(), this.chatScroll.getHeight(), this.chatList.getHeight(), dp(96));
     }
 
     private void updateChatNewBelowPill() {
-        if (chatNewBelowButton == null) return;
-        if (chatNewBelow > 0) {
-            chatNewBelowButton.setText(
-                    ChatScrollPolicy.indicatorLabel(chatNewBelow));
-            chatNewBelowButton.setVisibility(View.VISIBLE);
-            chatNewBelowButton.bringToFront();
-        } else {
-            chatNewBelowButton.setVisibility(View.GONE);
+        Button button = this.chatNewBelowButton;
+        if (button == null) {
+            return;
         }
+        int i = this.chatNewBelow;
+        if (i > 0) {
+            button.setText(ChatScrollPolicy.indicatorLabel(i));
+            this.chatNewBelowButton.setVisibility(0);
+            this.chatNewBelowButton.bringToFront();
+            return;
+        }
+        button.setVisibility(8);
     }
 
-    private void refreshChat() {
-        if (chatList == null) return;
-        // Scroll policy (v0.2.41): capture where the
-        // operator is BEFORE the rebuild. The old code
-        // full-scrolled on every render, so any incoming
-        // message, ACK tick or catch-up burst yanked a
-        // reader back to the last message.
-        final boolean sameChat =
-                currentChat.equals(chatRenderedKey);
-        final int prevCount = chatRenderedCount;
-        final boolean nearBottomBefore = chatNearBottom();
-        final int scrollYBefore = chatScroll == null
-                ? 0 : chatScroll.getScrollY();
-        final boolean forceBottom = chatForceScrollBottom
-                || !sameChat;
-        chatList.removeAllViews();
-        List<Msg> list = UnreadChats.ALL.equals(currentChat)
-                ? allMessages : chatFor(currentChat);
-        if (list.isEmpty()) {
-            TextView empty = text(connectionMode == 1
-                    ? "No messages yet.\n\nJL1 the Monkey Talkie "
-                            + "decodes lands here; send a message, CQ "
-                            + "or a Quick Send template via Bluetooth."
-                    : "No messages yet.\n\nPut the phone near your radio "
-                            + "speaker, watch the audio scope come alive, "
-                            + "or send a Quick Send template like QRV JL1.",
-                    15, INK_MUTED);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(16), dp(40), dp(16), dp(16));
-            chatList.addView(empty);
+    /* JADX INFO: Access modifiers changed from: private */
+    /* JADX WARN: Type inference failed for: r11v4 */
+    /* JADX WARN: Type inference failed for: r11v5, types: [boolean, int] */
+    /* JADX WARN: Type inference failed for: r11v6 */
+    public void refreshChat() {
+        List<Msg> chatFor;
+        boolean r11;
+        int i;
+        boolean z;
+        int i2;
+        boolean z2;
+        int i3;
+        LinearLayout linearLayout;
+        int i4;
+        int i5;
+        String sb;
+        String str;
+        if (this.chatList == null) {
+            return;
         }
-        boolean allView = UnreadChats.ALL.equals(currentChat);
-        SimpleDateFormat timeFmt =
-                new SimpleDateFormat("HH:mm", Locale.US);
-        for (Msg m : list) {
-            String identity = m.from == null
-                    || m.from.trim().isEmpty()
-                    ? effectiveIdentity() : m.from.trim();
-            if (identity.isEmpty()) identity = callsign;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setPadding(dp(2), dp(7), dp(2), dp(7));
-            ImageView avatar = new ImageView(this);
-            avatar.setImageResource(avatarResId(identity));
-            avatar.setContentDescription(
-                    "Monkey avatar of " + identity);
-            LinearLayout.LayoutParams avatarLp =
-                    new LinearLayout.LayoutParams(dp(46), dp(46));
-            avatarLp.rightMargin = dp(10);
-            row.addView(avatar, avatarLp);
-            LinearLayout col = new LinearLayout(this);
-            col.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout head = new LinearLayout(this);
-            head.setOrientation(LinearLayout.HORIZONTAL);
-            head.setGravity(Gravity.CENTER_VERTICAL);
-            String name = m.mine
-                    ? identity + " (you)" : identity;
-            if (allView) {
-                name += "  \u2192  " + (BROADCAST.equals(m.dst)
-                        ? "Channel" : m.dst);
+        boolean equals = this.currentChat.equals(this.chatRenderedKey);
+        int i6 = this.chatRenderedCount;
+        boolean chatNearBottom = chatNearBottom();
+        ScrollView scrollView = this.chatScroll;
+        int i7 = 0;
+        int scrollY = scrollView == null ? 0 : scrollView.getScrollY();
+        boolean z3 = this.chatForceScrollBottom || !equals;
+        this.chatList.removeAllViews();
+        if (!"__all__".equals(this.currentChat)) {
+            chatFor = chatFor(this.currentChat);
+        } else {
+            chatFor = this.allMessages;
+        }
+        if (chatFor.isEmpty()) {
+            if (this.connectionMode == 1) {
+                str = "No messages yet.\n\nJL1 the Monkey Talkie decodes lands here; send a message, CQ or a Quick Send template via Bluetooth.";
+            } else {
+                str = "No messages yet.\n\nPut the phone near your radio speaker, watch the audio scope come alive, or send a Quick Send template like QRV JL1.";
             }
-            TextView nameView = text(name, 15,
-                    nameColor(identity));
-            nameView.setTypeface(Typeface.DEFAULT_BOLD);
-            head.addView(nameView);
-            TextView timeView = text(
-                    timeFmt.format(new Date(m.at)), 12,
-                    INK_MUTED);
-            timeView.setPadding(dp(8), 0, 0, 0);
-            head.addView(timeView);
-            if (m.unread && !m.mine) {
-                TextView dot = text(" \u25cf", 11, RED);
-                head.addView(dot);
+            TextView text = text(str, 15, INK_MUTED);
+            text.setGravity(17);
+            text.setPadding(dp(16), dp(40), dp(16), dp(16));
+            this.chatList.addView(text);
+        }
+        boolean equals2 = "__all__".equals(this.currentChat);
+        SimpleDateFormat simpleDateFormat = new SimpleDateFormat("HH:mm", Locale.US);
+        Iterator<Msg> it = chatFor.iterator();
+        while (it.hasNext()) {
+            final Msg next = it.next();
+            String effectiveIdentity = (next.from == null || next.from.trim().isEmpty()) ? effectiveIdentity() : next.from.trim();
+            if (effectiveIdentity.isEmpty()) {
+                effectiveIdentity = this.callsign;
             }
-            col.addView(head);
-            String clean = MessageDisplay.cleanText(m.text, m.from, m.ack);
-            TextView body = text(clean, 16, INK);
-            body.setPadding(0, dp(1), 0, 0);
-            col.addView(body);
-            if (m.encrypted
-                    && !clean.contains("Encrypted message")) {
-                col.addView(text("\uD83D\uDD12 encrypted", 11,
-                        INK_MUTED));
+            LinearLayout linearLayout2 = new LinearLayout(this);
+            linearLayout2.setOrientation(i7);
+            Iterator<Msg> it2 = it;
+            linearLayout2.setPadding(dp(2), dp(7), dp(2), dp(7));
+            ImageView imageView = new ImageView(this);
+            imageView.setImageResource(avatarResId(effectiveIdentity));
+            imageView.setContentDescription("Monkey avatar of " + effectiveIdentity);
+            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(dp(46), dp(46));
+            layoutParams.rightMargin = dp(10);
+            linearLayout2.addView(imageView, layoutParams);
+            LinearLayout linearLayout3 = new LinearLayout(this);
+            linearLayout3.setOrientation(1);
+            LinearLayout linearLayout4 = new LinearLayout(this);
+            linearLayout4.setOrientation(0);
+            linearLayout4.setGravity(16);
+            String str2 = next.systemPing
+                    ? "📡 Ping result"
+                    : next.mine ? effectiveIdentity + " (you)" : effectiveIdentity;
+            if (next.systemPing) {
+                linearLayout2.setBackground(rounded(
+                        Color.parseColor("#FFF3C4"), dp(12),
+                        Color.parseColor("#E8BC60")));
             }
-            // Repeated via relay/RP (v0.2.25): \u21bb + count
-            // + via on the one row; hop/path detail behind
-            // the tap. Never a second row.
-            String relay = relayLabel(m);
-            if (!relay.isEmpty()) {
-                col.addView(text(relay, 11,
-                        Color.parseColor("#3F7A1E")));
+            if (equals2) {
+                z = equals2;
+                str2 = str2 + "  →  " + ("*".equals(next.dst) ? "Channel" : next.dst);
+            } else {
+                z = equals2;
             }
-            // ACK state on the sent row itself (v0.2.15):
-            // pending \u2026, green check, or the failure
-            // reason. An ACK never appears as its own row.
-            if (m.mine && m.ackEntry != null
-                    && m.ackEntry.state == AckTracker.State.ACKED) {
-                col.addView(text("\u2713 delivered", 12,
-                        Color.parseColor("#3F7A1E")));
-            } else if (m.mine && m.ackEntry != null
-                    && m.ackEntry.state
-                            == AckTracker.State.GAVE_UP) {
-                col.addView(text("\u26a0 " + AckRetry
-                        .gaveUpLabel(m.ackEntry.maxAttempts > 0
-                                ? m.ackEntry.maxAttempts
-                                : ackAttempts), 12,
-                        Color.parseColor("#B45309")));
-            } else if (m.mine && m.resend.state()
-                    == ResendState.State.WAITING) {
-                // Split part behind the one in flight
-                // (v0.2.38): sends automatically in order,
-                // no Resend button to overtake with.
-                col.addView(text("… " + (m.status == null
-                        ? "waiting" : m.status), 11, INK_MUTED));
-            } else if (m.mine && m.failReason != null
-                    && !m.failReason.isEmpty()) {
-                col.addView(text("\u26a0 " + m.failReason, 12,
-                        Color.parseColor("#B45309")));
+            TextView text2 = text(str2, 15, nameColor(effectiveIdentity));
+            text2.setTypeface(Typeface.DEFAULT_BOLD);
+            linearLayout4.addView(text2);
+            String format = simpleDateFormat.format(new Date(next.at));
+            int i8 = INK_MUTED;
+            TextView text3 = text(format, 12, i8);
+            SimpleDateFormat simpleDateFormat2 = simpleDateFormat;
+            text3.setPadding(dp(8), 0, 0, 0);
+            linearLayout4.addView(text3);
+            if (next.unread && !next.mine) {
+                linearLayout4.addView(text(" ●", 11, RED));
             }
-            // Resend on the row itself (v0.2.37): a message
-            // the radio never accepted (not connected, link
-            // dropped, refusal) gets a tap target here, not
-            // only behind the details. User tap only —
-            // auto-reconnect never retransmits.
-            if (m.resend.canResend(m.mine,
-                    m.rawText != null && !m.rawText.isEmpty())) {
-                Button resend = creamButton(
-                        "↻ Resend", true);
-                resend.setTextSize(13);
-                resend.setContentDescription(
-                        "Resend this message");
-                LinearLayout.LayoutParams resendLp =
-                        new LinearLayout.LayoutParams(
-                                ViewGroup.LayoutParams
-                                        .WRAP_CONTENT,
-                                ViewGroup.LayoutParams
-                                        .WRAP_CONTENT);
-                resendLp.topMargin = dp(4);
-                resend.setLayoutParams(resendLp);
-                resend.setOnClickListener(v -> {
-                    resend.setEnabled(false);
-                    resend.setText("Resending…");
-                    resendNotSent(m);
-                    if (currentTab == 0) refreshChat();
+            linearLayout3.addView(linearLayout4);
+            String cleanText = MessageDisplay.cleanText(next.text, next.from, next.ack);
+            TextView text4 = text(cleanText, 16, INK);
+            text4.setPadding(0, dp(1), 0, 0);
+            linearLayout3.addView(text4);
+            if (next.encrypted && !cleanText.contains("Encrypted message")) {
+                linearLayout3.addView(text("🔒 encrypted", 11, i8));
+            }
+            String relayLabel = relayLabel(next);
+            if (relayLabel.isEmpty()) {
+                i2 = scrollY;
+            } else {
+                i2 = scrollY;
+                linearLayout3.addView(text(relayLabel, 11, Color.parseColor("#3F7A1E")));
+            }
+            if (next.mine && next.ackEntry != null && next.ackEntry.state == AckTracker.State.ACKED) {
+                linearLayout3.addView(text("✓ delivered", 12, Color.parseColor("#3F7A1E")));
+                z2 = chatNearBottom;
+            } else {
+                if (!next.mine || next.ackEntry == null) {
+                    z2 = chatNearBottom;
+                } else {
+                    z2 = chatNearBottom;
+                    if (next.ackEntry.state == AckTracker.State.GAVE_UP) {
+                        StringBuilder append = new StringBuilder().append("⚠ ");
+                        if (next.ackEntry.maxAttempts > 0) {
+                            i3 = next.ackEntry.maxAttempts;
+                        } else {
+                            i3 = this.ackAttempts;
+                        }
+                        linearLayout3.addView(text(append.append(AckRetry.gaveUpLabel(i3)).toString(), 12, Color.parseColor("#B45309")));
+                    }
+                }
+                if (next.mine && next.resend.state() == ResendState.State.WAITING) {
+                    linearLayout3.addView(text("… " + (next.status == null ? "waiting" : next.status), 11, i8));
+                } else if (next.mine && next.failReason != null && !next.failReason.isEmpty()) {
+                    linearLayout3.addView(text("⚠ " + next.failReason, 12, Color.parseColor("#B45309")));
+                }
+            }
+            if (next.resend.canResend(next.mine, (next.rawText == null || next.rawText.isEmpty()) ? false : true)) {
+                final Button creamButton = creamButton("↻ Resend", true);
+                creamButton.setTextSize(13.0f);
+                creamButton.setContentDescription("Resend this message");
+                LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(-2, -2);
+                layoutParams2.topMargin = dp(4);
+                creamButton.setLayoutParams(layoutParams2);
+                creamButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda208
+                    @Override // android.view.View.OnClickListener
+                    public final void onClick(View view) {
+                        MainActivity.this.m190lambda$refreshChat$76$nldxjunglejl1MainActivity(creamButton, next, view);
+                    }
                 });
-                col.addView(resend);
-            } else if (m.mine && m.resend.state()
-                    == ResendState.State.RESENDING) {
-                col.addView(text("… resending", 11, INK_MUTED));
+                linearLayout3.addView(creamButton);
+            } else if (next.mine && next.resend.state() == ResendState.State.RESENDING) {
+                linearLayout3.addView(text("… resending", 11, i8));
             }
-            if (m.mine && m.ackEntry != null
-                    && m.ackEntry.state == AckTracker.State.PENDING
-                    && (m.failReason == null
-                            || m.failReason.isEmpty())) {
-                // Show what the app is doing (v0.2.16): Audio
-                // attempt x/N + countdown, BT radio waiting
-                // time (radio retries, app does not resend).
-                long now = System.currentTimeMillis();
-                String pendingLabel = m.viaBt
-                        ? "\u2026 " + AckRetry.radioWaitingLabel(
-                                m.at, now)
-                        : "\u2026 " + AckRetry.waitingLabel(
-                                Math.max(1, m.ackEntry.attempt),
-                                m.ackEntry.maxAttempts > 0
-                                        ? m.ackEntry.maxAttempts
-                                        : ackAttempts,
-                                m.ackEntry.nextAttemptAt, now);
-                col.addView(text(pendingLabel, 11, INK_MUTED));
+            if (!next.mine || next.ackEntry == null || next.ackEntry.state != AckTracker.State.PENDING) {
+                linearLayout = linearLayout3;
+            } else if (next.failReason == null || next.failReason.isEmpty()) {
+                linearLayout = linearLayout3;
+                long currentTimeMillis = System.currentTimeMillis();
+                if (next.viaBt) {
+                    sb = "… " + AckRetry.radioWaitingLabel(next.at, currentTimeMillis);
+                    i5 = i8;
+                } else {
+                    StringBuilder append2 = new StringBuilder().append("… ");
+                    int max = Math.max(1, next.ackEntry.attempt);
+                    if (next.ackEntry.maxAttempts > 0) {
+                        i4 = next.ackEntry.maxAttempts;
+                    } else {
+                        i4 = this.ackAttempts;
+                    }
+                    i5 = i8;
+                    sb = append2.append(AckRetry.waitingLabel(max, i4, next.ackEntry.nextAttemptAt, currentTimeMillis)).toString();
+                }
+                linearLayout.addView(text(sb, 11, i5));
+            } else {
+                linearLayout = linearLayout3;
             }
-            row.addView(col, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            row.setContentDescription(identity + ": " + clean
-                    + ". Tap for details.");
-            row.setOnClickListener(v -> showMessageDetails(m));
-            row.setOnLongClickListener(v -> {
-                showMessageDetails(m);
-                return true;
+            linearLayout2.addView(linearLayout, new LinearLayout.LayoutParams(0, -2, 1.0f));
+            linearLayout2.setContentDescription(effectiveIdentity + ": " + cleanText + ". Tap for details.");
+            linearLayout2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda209
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m191lambda$refreshChat$77$nldxjunglejl1MainActivity(next, view);
+                }
             });
-            chatList.addView(row, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            linearLayout2.setOnLongClickListener(new View.OnLongClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda210
+                @Override // android.view.View.OnLongClickListener
+                public final boolean onLongClick(View view) {
+                    return MainActivity.this.m192lambda$refreshChat$78$nldxjunglejl1MainActivity(next, view);
+                }
+            });
+            this.chatList.addView(linearLayout2, new LinearLayout.LayoutParams(-1, -2));
+            it = it2;
+            equals2 = z;
+            simpleDateFormat = simpleDateFormat2;
+            scrollY = i2;
+            chatNearBottom = z2;
+            i7 = 0;
         }
-        int newCount = sameChat
-                ? Math.max(0, list.size() - prevCount) : 0;
-        chatRenderedKey = currentChat;
-        chatRenderedCount = list.size();
-        chatForceScrollBottom = false;
-        ChatScrollPolicy.Action action = ChatScrollPolicy
-                .decide(nearBottomBefore, forceBottom, newCount);
-        if (action == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM) {
-            chatNewBelow = 0;
-            updateChatNewBelowPill();
-            if (chatScroll != null) {
-                chatScroll.post(() -> chatScroll
-                        .fullScroll(View.FOCUS_DOWN));
-            }
+        boolean z4 = chatNearBottom;
+        final int i9 = scrollY;
+        if (equals) {
+            r11 = false;
+            i = Math.max(0, chatFor.size() - i6);
         } else {
-            if (action == ChatScrollPolicy.Action
-                    .KEEP_POSITION_NEW_BELOW) {
-                chatNewBelow += newCount;
-            }
+            r11 = false;
+            i = 0;
+        }
+        this.chatRenderedKey = this.currentChat;
+        this.chatRenderedCount = chatFor.size();
+        this.chatForceScrollBottom = r11;
+        ChatScrollPolicy.Action decide = ChatScrollPolicy.decide(z4, z3, i);
+        if (decide == ChatScrollPolicy.Action.SCROLL_TO_BOTTOM) {
+            this.chatNewBelow = 0;
             updateChatNewBelowPill();
-            if (chatScroll != null) {
-                // The rebuild may have clamped scrollY while
-                // the list was empty; put the reader back
-                // exactly where they were.
-                chatScroll.post(() -> chatScroll
-                        .scrollTo(0, scrollYBefore));
+            ScrollView scrollView2 = this.chatScroll;
+            if (scrollView2 != null) {
+                scrollView2.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda211
+                    @Override // java.lang.Runnable
+                    public final void run() {
+                        MainActivity.this.m193lambda$refreshChat$79$nldxjunglejl1MainActivity();
+                    }
+                });
+                return;
             }
+            return;
+        }
+        if (decide == ChatScrollPolicy.Action.KEEP_POSITION_NEW_BELOW) {
+            this.chatNewBelow += i;
+        }
+        updateChatNewBelowPill();
+        ScrollView scrollView3 = this.chatScroll;
+        if (scrollView3 != null) {
+            scrollView3.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda212
+                @Override // java.lang.Runnable
+                public final void run() {
+                    MainActivity.this.m194lambda$refreshChat$80$nldxjunglejl1MainActivity(i9);
+                }
+            });
         }
     }
 
-    /**
-     * Everything the clean bubble hides, one tap away: who, to
-     * whom, when, grid/GPS as sent, distance/bearing when
-     * computable, SNR, ACK/delivery status, retransmissions and
-     * the exact on-air text. Reply/Open chat jumps to the
-     * directed chat ready to send (the old All-messages tap).
-     */
-    private void showMessageDetails(Msg m) {
-        MessageDisplay.Display display =
-                MessageDisplay.display(m.text, m.from, m.ack);
-        StringBuilder sb = new StringBuilder();
-        sb.append("From: ").append(m.mine
-                ? "You (" + m.from + ")" : m.from).append('\n');
-        sb.append("To: ").append(BROADCAST.equals(m.dst)
-                ? "Channel (all stations)" : m.dst).append('\n');
-        sb.append("Time: ").append(new SimpleDateFormat(
-                "dd MMM HH:mm:ss", Locale.US).format(new Date(m.at)))
-                .append('\n');
-        String grid = display.grid;
-        Station station = stations.get(m.from);
-        if (grid.isEmpty() && station != null && !station.grid.isEmpty()) {
-            grid = station.grid;
+    /* renamed from: lambda$refreshChat$76$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m190lambda$refreshChat$76$nldxjunglejl1MainActivity(Button button, Msg msg, View view) {
+        button.setEnabled(false);
+        button.setText("Resending…");
+        resendNotSent(msg);
+        if (this.currentTab == 0) {
+            refreshChat();
         }
-        if (!grid.isEmpty()) sb.append("Grid: ").append(grid).append('\n');
+    }
+
+    /* renamed from: lambda$refreshChat$77$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m191lambda$refreshChat$77$nldxjunglejl1MainActivity(Msg msg, View view) {
+        showMessageDetails(msg);
+    }
+
+    /* renamed from: lambda$refreshChat$78$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ boolean m192lambda$refreshChat$78$nldxjunglejl1MainActivity(Msg msg, View view) {
+        showMessageDetails(msg);
+        return true;
+    }
+
+    /* renamed from: lambda$refreshChat$79$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m193lambda$refreshChat$79$nldxjunglejl1MainActivity() {
+        this.chatScroll.fullScroll(130);
+    }
+
+    /* renamed from: lambda$refreshChat$80$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m194lambda$refreshChat$80$nldxjunglejl1MainActivity(int i) {
+        this.chatScroll.scrollTo(0, i);
+    }
+
+    private void showMessageDetails(final Msg msg) {
+        int i;
+        int i2;
+        String waitingLabel;
+        MessageDisplay.Display display = MessageDisplay.display(msg.text, msg.from, msg.ack);
+        StringBuilder sb = new StringBuilder();
+        sb.append("From: ").append(msg.mine ? "You (" + msg.from + ")" : msg.from).append('\n');
+        sb.append("To: ").append("*".equals(msg.dst) ? "Channel (all stations)" : msg.dst).append('\n');
+        sb.append("Time: ").append(new SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).format(new Date(msg.at))).append('\n');
+        String str = display.grid;
+        Station station = this.stations.get(msg.from);
+        if (str.isEmpty() && station != null && !station.grid.isEmpty()) {
+            str = station.grid;
+        }
+        if (!str.isEmpty()) {
+            sb.append("Grid: ").append(str).append('\n');
+        }
         if (!display.gps.isEmpty()) {
             sb.append("GPS: ").append(display.gps).append('\n');
         }
-        if (!m.mine) {
-            Distance.Parsed heard = Distance.parse(m.text);
-            if (heard == null && !grid.isEmpty()) {
-                heard = Distance.parseGrid(grid);
+        if (!msg.mine) {
+            Distance.Parsed parse = Distance.parse(msg.text);
+            if (parse == null && !str.isEmpty()) {
+                parse = Distance.parseGrid(str);
             }
-            String distance = distanceLabel(heard);
-            if (!distance.isEmpty()) {
-                sb.append("Distance: ").append(distance).append('\n');
+            String distanceLabel = distanceLabel(parse);
+            if (!distanceLabel.isEmpty()) {
+                sb.append("Distance: ").append(distanceLabel).append('\n');
             }
         }
-        if (m.snr != null) {
-            sb.append("SNR: ").append(String.format(Locale.US,
-                    "%.0f", m.snr)).append(" dB\n");
+        if (msg.snr != null) {
+            sb.append("SNR: ").append(SignalMeter.formatDb(msg.snr.doubleValue())).append("\n");
         }
-        if (m.ackEntry != null) {
+        if (msg.ackEntry != null) {
             sb.append("ACK: ");
-            long now = System.currentTimeMillis();
-            switch (m.ackEntry.state) {
+            long currentTimeMillis = System.currentTimeMillis();
+            switch (msg.ackEntry.state) {
                 case ACKED:
-                    sb.append("received \u2713");
-                    if (m.ackEntry.ackAt > 0) {
-                        sb.append(" at ").append(new SimpleDateFormat(
-                                "HH:mm:ss", Locale.US).format(
-                                        new Date(m.ackEntry.ackAt)));
+                    sb.append("received ✓");
+                    if (msg.ackEntry.ackAt > 0) {
+                        sb.append(" at ").append(new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(msg.ackEntry.ackAt)));
+                        break;
                     }
                     break;
                 case GAVE_UP:
-                    sb.append(AckRetry.gaveUpLabel(
-                            m.ackEntry.maxAttempts > 0
-                                    ? m.ackEntry.maxAttempts
-                                    : ackAttempts));
-                    sb.append("\nSend again below resends it "
-                            + "manually as a new message.");
+                    if (msg.ackEntry.maxAttempts > 0) {
+                        i = msg.ackEntry.maxAttempts;
+                    } else {
+                        i = this.ackAttempts;
+                    }
+                    sb.append(AckRetry.gaveUpLabel(i));
+                    sb.append("\nSend again below resends it manually as a new message.");
                     break;
                 case FAILED:
-                    sb.append("failed — ")
-                            .append(m.ackEntry.failReason);
+                    sb.append("failed — ").append(msg.ackEntry.failReason);
                     break;
                 case UNKNOWN:
                     sb.append(AckRetry.unknownLabel());
-                    sb.append("\nSend again below resends it "
-                            + "manually as a new message.");
+                    sb.append("\nSend again below resends it manually as a new message.");
                     break;
                 default:
-                    sb.append(m.viaBt
-                            ? AckRetry.radioWaitingLabel(m.at, now)
-                            : AckRetry.waitingLabel(
-                                    Math.max(1, m.ackEntry.attempt),
-                                    m.ackEntry.maxAttempts > 0
-                                            ? m.ackEntry.maxAttempts
-                                            : ackAttempts,
-                                    m.ackEntry.nextAttemptAt, now));
+                    if (msg.viaBt) {
+                        waitingLabel = AckRetry.radioWaitingLabel(msg.at, currentTimeMillis);
+                    } else {
+                        int max = Math.max(1, msg.ackEntry.attempt);
+                        if (msg.ackEntry.maxAttempts > 0) {
+                            i2 = msg.ackEntry.maxAttempts;
+                        } else {
+                            i2 = this.ackAttempts;
+                        }
+                        waitingLabel = AckRetry.waitingLabel(max, i2, msg.ackEntry.nextAttemptAt, currentTimeMillis);
+                    }
+                    sb.append(waitingLabel);
                     break;
             }
             sb.append('\n');
         }
-        if (m.status != null && !m.status.isEmpty()) {
-            sb.append("Status: ").append(m.status).append('\n');
+        if (msg.status != null && !msg.status.isEmpty()) {
+            sb.append("Status: ").append(msg.status).append('\n');
         }
-        if (m.repeatCount > 1) {
-            sb.append("Heard ").append(m.repeatCount)
-                    .append("x (retransmitted)\n");
+        if (msg.repeatCount > 1) {
+            sb.append("Heard ").append(msg.repeatCount).append("x (retransmitted)\n");
         }
-        if (m.relayCount > 0) {
-            sb.append("↻ Repeated ").append(m.relayCount)
-                    .append("x");
-            if (m.relayVia != null && !m.relayVia.isEmpty()) {
-                sb.append(" via ").append(m.relayVia);
+        if (msg.relayCount > 0) {
+            sb.append("↻ Repeated ").append(msg.relayCount).append("x");
+            if (msg.relayVia != null && !msg.relayVia.isEmpty()) {
+                sb.append(" via ").append(msg.relayVia);
             }
             sb.append('\n');
-            if (m.relayDetail != null
-                    && !m.relayDetail.isEmpty()) {
-                sb.append(m.relayDetail).append('\n');
+            if (msg.relayDetail != null && !msg.relayDetail.isEmpty()) {
+                sb.append(msg.relayDetail).append('\n');
             }
         }
-        if (m.text != null && !m.text.equals(display.text)) {
-            sb.append("\n\nOn air: ").append(m.text);
+        if (msg.text != null && !msg.text.equals(display.text)) {
+            sb.append("\n\nOn air: ").append(msg.text);
         }
-        TextView body = text(sb.toString().trim(), 15, TEXT);
-        body.setPadding(dp(20), dp(16), dp(20), dp(8));
-        // Delete lives in the details (long-press a bubble):
-        // one message, everywhere it shows, with Undo after.
-        LinearLayout details = new LinearLayout(this);
-        details.setOrientation(LinearLayout.VERTICAL);
-        details.addView(body);
-        Button delete = new Button(this);
-        delete.setText("\uD83D\uDDD1 Delete message");
-        delete.setTextColor(AMBER);
-        delete.setAllCaps(false);
-        delete.setBackground(rounded(SECONDARY, dp(12),
-                SECONDARY_BORDER));
-        LinearLayout.LayoutParams deleteLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        deleteLp.setMargins(dp(20), dp(8), dp(20), dp(16));
-        details.addView(delete, deleteLp);
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(display.text)
-                .setView(details)
-                .setNegativeButton("Close", null);
-        // Reply target: the peer of a directed chat, else the
-        // sender of a broadcast (never ourselves).
-        String replyTo = null;
-        if (m.mine) {
-            if (!BROADCAST.equals(m.dst)) replyTo = m.dst;
-        } else if (m.chatKey != null && !BROADCAST.equals(m.chatKey)) {
-            replyTo = m.chatKey;
-        } else if (!ChatRouting.sameStation(m.from,
-                effectiveIdentity())) {
-            replyTo = m.from;
+        TextView text = text(sb.toString().trim(), 15, TEXT);
+        text.setPadding(dp(20), dp(16), dp(20), dp(8));
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.addView(text);
+        Button button = new Button(this);
+        button.setText("🗑 Delete message");
+        button.setTextColor(AMBER);
+        button.setAllCaps(false);
+        button.setBackground(rounded(SECONDARY, dp(12), SECONDARY_BORDER));
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
+        layoutParams.setMargins(dp(20), dp(8), dp(20), dp(16));
+        linearLayout.addView(button, layoutParams);
+        AlertDialog.Builder view = new AlertDialog.Builder(this).setTitle(display.text).setView(linearLayout);
+        String str2 = null;
+        AlertDialog.Builder negativeButton = view.setNegativeButton("Close", (DialogInterface.OnClickListener) null);
+        if (msg.mine) {
+            if (!"*".equals(msg.dst)) {
+                str2 = msg.dst;
+            }
+        } else if (msg.chatKey != null && !"*".equals(msg.chatKey)) {
+            str2 = msg.chatKey;
+        } else if (!ChatRouting.sameStation(msg.from, effectiveIdentity())) {
+            str2 = msg.from;
         }
-        if (replyTo != null && !"?".equals(replyTo)) {
-            final String target = replyTo;
-            builder.setPositiveButton("Reply to " + target,
-                    (d, w) -> openStationChat(target));
-        } else if (m.chatKey != null
-                && !m.chatKey.equals(currentChat)) {
-            builder.setPositiveButton("Open chat",
-                    (d, w) -> openChat(m.chatKey));
+        if (str2 != null && !"?".equals(str2)) {
+            final String fstr2 = str2;
+            negativeButton.setPositiveButton("Reply to " + str2, new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda160
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i3) {
+                    MainActivity.this.m219lambda$showMessageDetails$81$nldxjunglejl1MainActivity(fstr2, dialogInterface, i3);
+                }
+            });
+        } else if (msg.chatKey != null && !msg.chatKey.equals(this.currentChat)) {
+            negativeButton.setPositiveButton("Open chat", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda161
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i3) {
+                    MainActivity.this.m220lambda$showMessageDetails$82$nldxjunglejl1MainActivity(msg, dialogInterface, i3);
+                }
+            });
         }
-        // Manual retry (v0.2.16): always the operator's call.
-        // Audio gave-up/failed and BT pending/failed directed
-        // messages can be resent; the app never resends a BT
-        // message by itself (the radio owns its retry).
-        if (m.mine && m.ackEntry != null
-                && m.rawText != null && !m.rawText.isEmpty()
-                && m.ackEntry.state != AckTracker.State.ACKED) {
-            builder.setNeutralButton("Send again",
-                    (d, w) -> resendMessage(m));
+        if (msg.mine && msg.ackEntry != null && msg.rawText != null && !msg.rawText.isEmpty() && msg.ackEntry.state != AckTracker.State.ACKED) {
+            negativeButton.setNeutralButton("Send again", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda162
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i3) {
+                    MainActivity.this.m221lambda$showMessageDetails$83$nldxjunglejl1MainActivity(msg, dialogInterface, i3);
+                }
+            });
         }
-        AlertDialog dialog = builder.create();
-        delete.setOnClickListener(v -> {
-            dialog.dismiss();
-            deleteMessage(m);
+        final AlertDialog create = negativeButton.create();
+        button.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda163
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view2) {
+                MainActivity.this.m222lambda$showMessageDetails$84$nldxjunglejl1MainActivity(create, msg, view2);
+            }
         });
-        dialog.show();
+        create.show();
     }
 
-    /** Manual resend of a directed message, same route as now. */
-    private void resendMessage(Msg m) {
-        if (m == null || m.rawText == null || m.dst == null) return;
-        setStatus("Sending again to " + m.dst + "…");
-        sendText(m.rawText, m.dst);
+    /* renamed from: lambda$showMessageDetails$81$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m219lambda$showMessageDetails$81$nldxjunglejl1MainActivity(String str, DialogInterface dialogInterface, int i) {
+        openStationChat(str);
     }
 
-    /** Station details (long-press in Stations); tap chats. */
-    private void showStationDetails(Station station) {
-        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
+    /* renamed from: lambda$showMessageDetails$82$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m220lambda$showMessageDetails$82$nldxjunglejl1MainActivity(Msg msg, DialogInterface dialogInterface, int i) {
+        openChat(msg.chatKey);
+    }
+
+    /* renamed from: lambda$showMessageDetails$83$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m221lambda$showMessageDetails$83$nldxjunglejl1MainActivity(Msg msg, DialogInterface dialogInterface, int i) {
+        resendMessage(msg);
+    }
+
+    /* renamed from: lambda$showMessageDetails$84$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m222lambda$showMessageDetails$84$nldxjunglejl1MainActivity(AlertDialog alertDialog, Msg msg, View view) {
+        alertDialog.dismiss();
+        deleteMessage(msg);
+    }
+
+    private void resendMessage(Msg msg) {
+        if (msg == null || msg.rawText == null || msg.dst == null) {
+            return;
+        }
+        setStatus("Sending again to " + msg.dst + "…");
+        sendText(msg.rawText, msg.dst);
+    }
+
+    private void showStationDetails(final Station station) {
+        String str;
+        String str2;
+        SimpleDateFormat simpleDateFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
         StringBuilder sb = new StringBuilder();
-        sb.append("Last heard: ")
-                .append(fmt.format(new Date(station.lastAt)))
-                .append(station.viaRelay
-                        ? " (↻ via " + (station.lastVia.isEmpty()
-                                ? "repeater" : station.lastVia)
-                                + " — originator plotted, SNR/"
-                                + "distance are direct-path only)"
-                        : "")
-                .append('\n');
+        StringBuilder append = sb.append("Last heard: ").append(simpleDateFormat.format(new Date(station.lastAt)));
+        if (station.viaRelay) {
+            str = " (↻ via " + (station.lastVia.isEmpty() ? "repeater" : station.lastVia) + " — originator plotted, SNR/distance are direct-path only)";
+        } else {
+            str = "";
+        }
+        append.append(str).append('\n');
         if (!station.grid.isEmpty()) {
             sb.append("Grid: ").append(station.grid).append('\n');
         }
-        String distance = distanceLabel(Distance.parseGrid(station.grid));
-        if (!distance.isEmpty()) {
-            sb.append("Distance: ").append(distance).append('\n');
+        String distanceLabel = distanceLabel(Distance.parseGrid(station.grid));
+        if (!distanceLabel.isEmpty()) {
+            sb.append("Distance: ").append(distanceLabel).append('\n');
         }
         if (station.snr != null) {
-            sb.append("SNR: ").append(String.format(Locale.US,
-                    "%.0f", station.snr)).append(" dB\n");
+            sb.append("SNR: ").append(SignalMeter.formatDb(station.snr.doubleValue())).append("\n");
         }
-        TextView body = text(sb.toString().trim(), 15, INK);
-        body.setPadding(dp(20), dp(16), dp(20), dp(4));
-        // Cream popup like the chat (v0.2.37) with Chat,
-        // Ping and Close in the view itself, so the ping
-        // feedback (waiting / PONG / timeout) can update
-        // in place instead of the dialog closing on tap.
-        LinearLayout popup = new LinearLayout(this);
-        popup.setOrientation(LinearLayout.VERTICAL);
-        popup.setBackgroundColor(CREAM);
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(20), dp(16), dp(20), 0);
-        ImageView avatar = new ImageView(this);
-        avatar.setImageResource(avatarResId(station.identity));
-        avatar.setContentDescription(
-                "Monkey avatar of " + station.identity);
-        LinearLayout.LayoutParams avatarLp =
-                new LinearLayout.LayoutParams(dp(48), dp(48));
-        avatarLp.rightMargin = dp(12);
-        head.addView(avatar, avatarLp);
-        TextView title = text(station.identity, 20,
-                nameColor(station.identity));
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        head.addView(title);
-        popup.addView(head);
-        popup.addView(body);
-        pingPopupIdentity = station.identity;
-        boolean ownStation = ChatRouting.sameStation(
-                station.identity, effectiveIdentity());
-        pingStatusView = text(connectionMode == 1
-                ? "Ping is audio-mode only: the Monkey "
-                        + "Talkie link has no ping operation "
-                        + "(that would need new firmware)."
-                : ownStation
-                        ? "That is your own station."
-                        : pingTracker.isPending(station.identity)
-                                ? "📡 Ping sent — waiting for "
-                                        + "PONG from "
-                                        + station.identity + "…"
-                                : "Ping sends a directed PING "
-                                        + "and waits for PONG.",
-                14, INK_MUTED);
-        pingStatusView.setPadding(dp(20), dp(6), dp(20), dp(4));
-        popup.addView(pingStatusView);
-        LinearLayout buttons = new LinearLayout(this);
-        buttons.setOrientation(LinearLayout.HORIZONTAL);
-        buttons.setPadding(dp(14), dp(8), dp(14), dp(14));
-        Button chat = creamButton("💬 Chat", true);
-        Button ping = creamButton("📡 Ping", false);
-        pingButton = ping;
-        ping.setEnabled(connectionMode == 0 && !ownStation
-                && !pingTracker.isPending(station.identity));
-        Button close = creamButton("Close", false);
-        LinearLayout.LayoutParams btnLp =
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        btnLp.rightMargin = dp(8);
-        buttons.addView(chat, btnLp);
-        LinearLayout.LayoutParams btnLp2 =
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        btnLp2.rightMargin = dp(8);
-        buttons.addView(ping, btnLp2);
-        buttons.addView(close, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        popup.addView(buttons);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setView(popup)
-                .create();
-        dialog.setOnDismissListener(d -> {
-            pingStatusView = null;
-            pingButton = null;
-            pingPopupIdentity = "";
-        });
-        chat.setOnClickListener(v -> {
-            dialog.dismiss();
-            openStationChat(station.identity);
-        });
-        ping.setOnClickListener(v ->
-                pingStation(station.identity));
-        close.setOnClickListener(v -> dialog.dismiss());
-        dialog.show();
-    }
-
-    /** Cream card like the chat rows (v0.2.37 Stations). */
-    private LinearLayout creamCard() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setBackground(rounded(CREAM_PANEL, dp(14),
-                CREAM_LINE));
-        row.setPadding(dp(14), dp(10), dp(14), dp(10));
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        row.setLayoutParams(lp);
-        return row;
-    }
-
-    /** Section title on cream: dark jungle green. */
-    private TextView creamSectionTitle(String s) {
-        TextView t = text(s, 18,
-                Color.parseColor("#14532D"));
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(14), 0, dp(6));
-        return t;
-    }
-
-    /** Full-width cream action button (Stations/Quick). */
-    private Button creamActionButton(String label,
-                                     boolean primary) {
-        Button b = creamButton(label, primary);
-        b.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        b.setLayoutParams(lp);
-        return b;
-    }
-
-    /** Cream-surface button: yellow primary, white secondary. */
-    private Button creamButton(String label, boolean primary) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setTextSize(15);
-        b.setAllCaps(false);
-        b.setSingleLine(true);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setPadding(dp(10), dp(8), dp(10), dp(8));
-        b.setTextColor(primary ? YELLOW_TEXT : INK);
-        if (primary) b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(primary ? rounded(YELLOW, dp(14))
-                : rounded(CREAM_PANEL, dp(14), CREAM_LINE));
-        return b;
-    }
-
-    // ------------------------------------------------------------ Stations
-    private View buildStationsTab() {
-        ScrollView scroll = new ScrollView(this);
-        // Same cream surface as the chat (v0.2.37).
-        scroll.setBackgroundColor(CREAM);
-        LinearLayout page = page();
-        page.setBackgroundColor(CREAM);
-        scroll.addView(page);
-        page.addView(creamSectionTitle("Heard stations"));
-        page.addView(text("Tap a station to chat with it right "
-                + "away; long-press for details and ping.",
-                13, INK_MUTED));
-        if (stations.isEmpty()) {
-            page.addView(text("Nobody heard yet. Stations appear here when a JL1 "
-                    + "frame is decoded.", 15, INK_MUTED));
-        }
-        SimpleDateFormat fmt = new SimpleDateFormat("HH:mm:ss", Locale.US);
-        for (Station s : stations.values()) {
-            LinearLayout row = creamCard();
-            TextView name = text(s.identity, 17,
-                    nameColor(s.identity));
-            name.setTypeface(Typeface.DEFAULT_BOLD);
-            String distance = distanceLabel(Distance.parseGrid(s.grid));
-            String detail = "Last " + fmt.format(new Date(s.lastAt))
-                    + (s.viaRelay ? " · ↻ via "
-                            + (s.lastVia.isEmpty()
-                                    ? "repeater" : s.lastVia)
-                            : "")
-                    + (s.snr != null ? " · SNR " + String.format(Locale.US, "%.0f", s.snr) + " dB" : "")
-                    + (s.grid.isEmpty() ? "" : " · " + s.grid)
-                    + (distance.isEmpty() ? "" : " · 📍 " + distance);
-            // Same monkey as in the chats, so a station is
-            // recognisable at a glance in both places.
-            LinearLayout stationRow = new LinearLayout(this);
-            stationRow.setOrientation(LinearLayout.HORIZONTAL);
-            stationRow.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView avatar = new ImageView(this);
-            avatar.setImageResource(avatarResId(s.identity));
-            avatar.setContentDescription(
-                    "Monkey avatar of " + s.identity);
-            LinearLayout.LayoutParams avatarLp =
-                    new LinearLayout.LayoutParams(dp(44), dp(44));
-            avatarLp.rightMargin = dp(10);
-            stationRow.addView(avatar, avatarLp);
-            LinearLayout stationCol = new LinearLayout(this);
-            stationCol.setOrientation(LinearLayout.VERTICAL);
-            stationCol.addView(name);
-            stationCol.addView(text(detail, 13, INK_MUTED));
-            stationRow.addView(stationCol,
-                    new LinearLayout.LayoutParams(0,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            1f));
-            row.addView(stationRow);
-            // Tap goes straight to the directed chat, composer
-            // targeted at this station and focused; details
-            // stay one long-press away.
-            row.setOnClickListener(v -> openStationChat(s.identity));
-            row.setOnLongClickListener(v -> {
-                showStationDetails(s);
-                return true;
-            });
-            page.addView(row);
-        }
-        Button hello = creamActionButton(
-                "Send HELLO (broadcast)", true);
-        hello.setOnClickListener(v -> sendHello());
-        page.addView(hello);
-        Button cq = creamActionButton("Send CQ", false);
-        cq.setOnClickListener(v -> sendCq());
-        page.addView(cq);
-        // Periodic HELLO beacon: one now, then every 5 minutes
-        // (JungleLink Studio's default), through the same route
-        // as the HELLO button. Stops on toggle-off, Bluetooth
-        // disconnect and connection-mode switch; a refused or
-        // impossible send stops it too. Never double-sends.
-        boolean beaconOn = beacon != null && beacon.isOn();
-        Button beaconButton = creamActionButton(beaconOn
-                ? "Beacon: ON (HELLO every 5 min) — tap to stop"
-                : "Beacon: OFF — tap to send HELLO every 5 min",
-                beaconOn);
-        beaconButton.setOnClickListener(v -> {
-            if (beacon.isOn()) {
-                beacon.stop();
-                setStatus("Beacon stopped");
-                toast("Beacon stopped");
-            } else if (beacon.start()) {
-                setStatus("Beacon on — HELLO now, then every 5 min");
-                toast("Beacon on — HELLO every 5 min");
-            }
-            showTab(1);
-        });
-        page.addView(beaconButton);
-        page.addView(text(connectionMode == 1
-                ? "HELLO, CQ and the beacon go through the Monkey "
-                        + "Talkie over Bluetooth (binary JL1); the "
-                        + "header and a toast show queued/refused."
-                : "HELLO, CQ and the beacon go out acoustically; "
-                        + (voxActive()
-                                ? "VOX keys the radio automatically."
-                                : "hold the radio PTT for each tone."),
-                13, INK_MUTED));
-        return scroll;
-    }
-
-    // ------------------------------------------------------------ Quick Send
-    /**
-     * Quick Send tab: tap a template to send it to the channel,
-     * ✎ edits that slot's text, long-press sets the favourite.
-     * Edited slots are marked "(edited)" and send as plain
-     * text (see sendQuick); resetting a slot to its stock
-     * default restores the template-index path for it. The
-     * same edited set feeds the composer's ⚡ Quick chooser.
-     */
-    private View buildQuickTab() {
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(CREAM);
-        LinearLayout page = page();
-        page.setBackgroundColor(CREAM);
-        scroll.addView(page);
-        page.addView(creamSectionTitle("⚡ Quick Send templates"));
-        page.addView(text("Opened from the + in the composer; "
-                + "tap Chat below to go back to the chats.",
-                13, INK_MUTED));
-        page.addView(text(connectionMode == 1
-                ? "Tap sends the template through the Monkey Talkie "
-                        + "over Bluetooth; the radio puts its own "
-                        + "callsign in front, e.g. \"QRV VOICE\" goes "
-                        + "out as the radio's callsign + QRV VOICE. "
-                        + "✎ edits a template, long-press sets your "
-                        + "favourite."
-                : "Tap sends to the channel with your callsign in front, "
-                        + "e.g. \"" + callsign + " QRV VOICE\". "
-                        + "✎ edits a template, long-press sets your "
-                        + "favourite.",
-                14, INK_MUTED));
-        Button fav = creamActionButton("★ Favourite: "
-                + (connectionMode == 1 ? "" : callsign + " ")
-                + quickTemplates[favourite], true);
-        fav.setOnClickListener(v -> sendQuick(favourite));
-        page.addView(fav);
-        for (int i = 0; i < QuickTemplates.COUNT; i++) {
-            final int index = i;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            Button b = creamActionButton(String.format(Locale.US,
-                    "%02d  %s%s%s", i + 1, quickTemplates[i],
-                    i == favourite ? "  ★" : "",
-                    QuickTemplates.isStock(quickTemplates, i)
-                            ? "" : "  (edited)"), false);
-            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(v -> sendQuick(index));
-            b.setOnLongClickListener(v -> {
-                favourite = index;
-                prefs.edit().putInt("favourite", favourite).apply();
-                toast("Favourite: " + quickTemplates[index]);
-                showTab(2);
-                return true;
-            });
-            row.addView(b, new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            Button edit = new Button(this);
-            edit.setText("✎");
-            edit.setTextSize(16);
-            edit.setAllCaps(false);
-            edit.setMinWidth(0);
-            edit.setMinimumWidth(0);
-            edit.setPadding(dp(16), dp(8), dp(16), dp(8));
-            edit.setTextColor(INK);
-            edit.setBackground(rounded(CREAM_PANEL, dp(12),
-                    CREAM_LINE));
-            edit.setContentDescription("Edit template "
-                    + (index + 1) + ": " + quickTemplates[index]);
-            edit.setOnClickListener(v -> editQuickTemplate(index));
-            LinearLayout.LayoutParams editLp =
-                    new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT);
-            editLp.leftMargin = dp(8);
-            editLp.topMargin = dp(8);
-            row.addView(edit, editLp);
-            page.addView(row);
-        }
-        if (QuickTemplates.anyEdited(quickTemplates)) {
-            Button resetAll = creamActionButton(
-                    "↺ Reset all templates to defaults",
-                    false);
-            resetAll.setTextColor(RED);
-            resetAll.setOnClickListener(v ->
-                    new AlertDialog.Builder(this)
-                            .setTitle("Reset all templates?")
-                            .setMessage("All 16 Quick Send "
-                                    + "templates go back to the "
-                                    + "stock texts. Your favourite "
-                                    + "slot stays the favourite.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Reset all",
-                                    (d, w) -> {
-                                        quickTemplates =
-                                                QuickTemplates
-                                                        .defaults();
-                                        saveQuickTemplates();
-                                        toast("Templates reset to "
-                                                + "defaults");
-                                        showTab(2);
-                                    })
-                            .show());
-            page.addView(resetAll);
-        }
-        return scroll;
-    }
-
-    /** Persist the edited template set (one prefs string). */
-    private void saveQuickTemplates() {
-        prefs.edit().putString("quickTemplates",
-                QuickTemplates.encode(quickTemplates)).apply();
-    }
-
-    /**
-     * Edit one Quick Send slot. Save validates (non-empty, max
-     * QuickTemplates.MAX_BYTES UTF-8 bytes — the callsign/grid
-     * is composed around it on air, 64 bytes total, and an
-     * emoji counts as 4 bytes) and keeps the dialog
-     * open with the reason when the text is not acceptable; a
-     * long-but-legal text saves with a warning. Reset returns
-     * this slot to its stock default, which also restores the
-     * template-index send path for it.
-     */
-    private void editQuickTemplate(int index) {
-        EditText input = new EditText(this);
-        input.setText(quickTemplates[index]);
-        input.setSelection(input.getText().length());
-        input.setSingleLine(true);
-        input.setTextColor(TEXT);
-        input.setBackground(rounded(TILE, dp(10), LINE));
-        input.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(20), dp(8), dp(20), dp(4));
-        body.addView(input);
-        body.addView(text("Default: "
-                + QuickTemplates.DEFAULTS[index]
-                + "\nMax " + QuickTemplates.MAX_BYTES
-                + " bytes on air — the callsign (and grid) is "
-                + "added around it (64 bytes total), and an "
-                + "emoji counts as 4 bytes, so keep it short.",
-                13, MUTED));
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(String.format(Locale.US,
-                        "Edit template %02d", index + 1))
-                .setView(body)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", null);
-        if (!QuickTemplates.isStock(quickTemplates, index)) {
-            builder.setNeutralButton("Reset to default", (d, w) -> {
-                quickTemplates = QuickTemplates.resetSlot(
-                        quickTemplates, index);
-                saveQuickTemplates();
-                toast("Template " + (index + 1) + " reset: "
-                        + quickTemplates[index]);
-                showTab(2);
-            });
-        }
-        AlertDialog dialog = builder.create();
-        dialog.show();
-        // Own Save handling: an invalid text must not dismiss
-        // the dialog and lose what the operator typed.
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-                .setOnClickListener(v -> {
-                    String text = input.getText().toString();
-                    QuickTemplates.Validation validation =
-                            QuickTemplates.validate(text);
-                    if (validation != QuickTemplates.Validation.OK) {
-                        toast(QuickTemplates
-                                .validationMessage(validation));
-                        return;
-                    }
-                    quickTemplates = QuickTemplates.withSlot(
-                            quickTemplates, index, text);
-                    saveQuickTemplates();
-                    dialog.dismiss();
-                    toast(QuickTemplates.isLong(text)
-                            ? "Saved — long template: with "
-                                    + "callsign/grid it may pass "
-                                    + "64 bytes on air (emoji = 4)"
-                            : "Template " + (index + 1)
-                                    + " saved: "
-                                    + quickTemplates[index]);
-                    showTab(2);
-                });
-    }
-
-    // ------------------------------------------------------------ Settings
-    /**
-     * Settings → Encryption (v0.2.21). One section, two key
-     * homes, never mixed: Audio mode uses the app key (derived
-     * key only in prefs, passphrase never stored); Monkey
-     * Talkie mode uses the key in the radio (set via binary
-     * JL1 sub-op 4, state read from the STATUS extension) and
-     * the app does not encrypt app-side there.
-     */
-    private void buildEncryptionSection(LinearLayout page) {
-        page.addView(sectionTitle("Encryption 🔒"));
-        TextView warning = text(
-                "⚠ WARNING: Encrypted traffic may not be allowed"
-                + " on amateur, PMR or CB bands in many"
-                + " countries. It is your responsibility to"
-                + " check your local rules before switching"
-                + " this on. Your callsign/identification stays"
-                + " readable (header + prefix), both sides need"
-                + " the same key, and a lost key means the"
-                + " messages stay unreadable."
-                + "\n\n⚠ WAARSCHUWING: Versleuteld verkeer is op"
-                + " amateur-, PMR- of CB-banden in veel landen"
-                + " mogelijk niet toegestaan. Het is jouw"
-                + " verantwoordelijkheid om de lokale regels te"
-                + " controleren voordat je dit aanzet. Je"
-                + " callsign/identificatie blijft leesbaar"
-                + " (header + prefix), beide kanten hebben"
-                + " dezelfde sleutel nodig, en een verloren"
-                + " sleutel betekent dat de berichten"
-                + " onleesbaar blijven.",
-                14, AMBER);
-        warning.setPadding(dp(12), dp(10), dp(12), dp(10));
-        warning.setBackground(rounded(TILE, dp(10), AMBER));
-        page.addView(warning);
-        page.addView(text(
-                "⚠ Key derivation changed (8192 PBKDF2 rounds, "
-                + "aligned with the fixed Monkey Talkie firmware): "
-                + "a key set with an older build/firmware (50000 "
-                + "rounds) no longer matches. Re-set the same "
-                + "passphrase on BOTH sides (app key and/or radio "
-                + "key) before using encryption."
-                + "\n\n⚠ De sleutelafleiding is veranderd (8192 "
-                + "PBKDF2-rondes, gelijk aan de herstelde Monkey "
-                + "Talkie-firmware): een sleutel die met een "
-                + "oudere build/firmware is gezet (50000 rondes) "
-                + "past niet meer. Zet dezelfde passphrase opnieuw "
-                + "aan BEIDE kanten (app-sleutel en/of "
-                + "porto-sleutel) voordat je versleuteling "
-                + "gebruikt.", 14, AMBER));
-
-        if (connectionMode == 0) {
-            page.addView(text("Audio mode: the app encrypts"
-                    + " chat, CQ and Quick Send words with the"
-                    + " app key below. Callsign/grid prefix and"
-                    + " header stay readable; HELLO/beacon stay"
-                    + " plain. Incoming encrypted messages open"
-                    + " with the app key; without the matching"
-                    + " key you see 🔒 Encrypted message."
-                    + " Encrypted text is limited to about "
-                    + Jl1Crypto.maxWordsBytes(encPrefix(false))
-                    + " bytes with your current prefix (emoji"
-                    + " count as 4 bytes) — longer messages are"
-                    + " refused, never cut off.", 14, MUTED));
-            Button toggle = actionButton(encEnabled
-                    ? "App encryption: ON — tap to turn off"
-                    : "App encryption: OFF — tap to turn on");
-            toggle.setOnClickListener(v -> {
-                if (!encEnabled && encKey == null) {
-                    toast("Set an app key first (below), then"
-                            + " turn encryption on");
-                    return;
-                }
-                encEnabled = !encEnabled;
-                prefs.edit().putBoolean("encEnabled", encEnabled)
-                        .apply();
-                setStatus(encEnabled
-                        ? "🔒 App encryption on (Audio mode)"
-                        : "App encryption off");
-                showTab(TAB_SETTINGS);
-            });
-            page.addView(toggle);
-            page.addView(text(encKey == null
-                    ? "App key: not set"
-                    : "App key: set (passphrase is not stored;"
-                            + " only the derived key is kept on"
-                            + " this phone)", 13, MUTED));
-            EditText passInput = maskedPassphraseInput(
-                    "Passphrase — same on both sides");
-            page.addView(passInput);
-            Button setKey = actionButton(encDeriving
-                    ? "Deriving app key…" : "Set app key");
-            setKey.setEnabled(!encDeriving);
-            setKey.setOnClickListener(v -> {
-                if (encDeriving) return;
-                String pass = passInput.getText().toString();
-                if (pass.isEmpty()) {
-                    toast("Type a passphrase first");
-                    return;
-                }
-                passInput.setText("");
-                encDeriving = true;
-                setKey.setEnabled(false);
-                setKey.setText("Deriving app key…");
-                setStatus("🔒 Deriving app key…");
-                // PBKDF2 (Jl1Crypto.PBKDF2_ITERATIONS rounds)
-                // ALWAYS off the UI thread: on an old phone the
-                // derivation would freeze the UI (and risk an
-                // ANR) if it ran here. One derivation at a
-                // time; the button stays disabled until done.
-                new Thread(() -> {
-                    byte[] key = Jl1Crypto.deriveKey(pass);
-                    ui.post(() -> {
-                        encDeriving = false;
-                        encKey = key;
-                        prefs.edit().putString("encKeyHex",
-                                Jl1Crypto.toHex(key)).apply();
-                        synchronized (session) {
-                            session.setEncryptionKey(encKey);
-                        }
-                        toast("🔒 App key set");
-                        setStatus("🔒 App key set — turn app"
-                                + " encryption on above to send"
-                                + " encrypted");
-                        showTab(TAB_SETTINGS);
-                    });
-                }, "jl1-kdf").start();
-            });
-            page.addView(setKey);
-            if (encKey != null) {
-                Button clearKey = actionButton("Clear app key");
-                clearKey.setOnClickListener(v ->
-                        new AlertDialog.Builder(this)
-                                .setTitle("Clear app key?")
-                                .setMessage("Encrypted messages"
-                                        + " can no longer be read"
-                                        + " or sent in Audio mode"
-                                        + " until you set the same"
-                                        + " passphrase again."
-                                        + " Encryption turns off.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Clear key",
-                                        (d, w) -> {
-                                            encKey = null;
-                                            encEnabled = false;
-                                            prefs.edit()
-                                                    .remove("encKeyHex")
-                                                    .putBoolean(
-                                                            "encEnabled",
-                                                            false)
-                                                    .apply();
-                                            synchronized (session) {
-                                                session.setEncryptionKey(
-                                                        null);
-                                            }
-                                            toast("App key cleared");
-                                            showTab(TAB_SETTINGS);
-                                        })
-                                .show());
-                page.addView(clearKey);
-            }
+        TextView text = text(sb.toString().trim(), 15, INK);
+        text.setPadding(dp(20), dp(16), dp(20), dp(4));
+        LinearLayout linearLayout = new LinearLayout(this);
+        boolean z = true;
+        linearLayout.setOrientation(1);
+        linearLayout.setBackgroundColor(CREAM);
+        LinearLayout linearLayout2 = new LinearLayout(this);
+        linearLayout2.setOrientation(0);
+        linearLayout2.setGravity(16);
+        linearLayout2.setPadding(dp(20), dp(16), dp(20), 0);
+        ImageView imageView = new ImageView(this);
+        imageView.setImageResource(avatarResId(station.identity));
+        imageView.setContentDescription("Monkey avatar of " + station.identity);
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(dp(48), dp(48));
+        layoutParams.rightMargin = dp(12);
+        linearLayout2.addView(imageView, layoutParams);
+        TextView text2 = text(station.identity, 20, nameColor(station.identity));
+        text2.setTypeface(Typeface.DEFAULT_BOLD);
+        linearLayout2.addView(text2);
+        linearLayout.addView(linearLayout2);
+        linearLayout.addView(text);
+        LinearLayout meters = new LinearLayout(this);
+        meters.setOrientation(LinearLayout.VERTICAL);
+        meters.setPadding(dp(20), dp(4), dp(20), dp(2));
+        meters.addView(signalMeters(station, true));
+        meters.addView(text(pingHistoryText(station), 14,
+                INK_MUTED));
+        linearLayout.addView(meters);
+        this.pingPopupIdentity = station.identity;
+        boolean sameStation = ChatRouting.sameStation(station.identity, effectiveIdentity());
+        if (sameStation) {
+            str2 = "That is your own station.";
+        } else if (this.pingTracker.isPending(station.identity)) {
+            str2 = "📡 Ping sent — waiting for "
+                    + (this.pingTracker.kindOf(station.identity) == PingTracker.Kind.ACK ? "ACK" : "PONG")
+                    + " from " + station.identity + "…";
+        } else if (this.connectionMode == 1) {
+            str2 = "Ping via Monkey Talkie sends a directed PING message; the station's automatic ACK is the answer (the peer sees PING in chat).";
         } else {
-            page.addView(text("Monkey Talkie mode: encryption"
-                    + " and the key live in the radio — the app"
-                    + " does not encrypt app-side and the app"
-                    + " key is not used here. Set the radio key"
-                    + " below; the passphrase goes over Bluetooth"
-                    + " to the radio, which keeps only the"
-                    + " derived key. The app does not store it.",
-                    14, MUTED));
-            String radioEnc = !bt.isReady()
-                    ? "Radio ENC: unknown — connect the Monkey"
-                            + " Talkie first"
-                    : radioStatus == null
-                            ? "Radio ENC: unknown — waiting for"
-                                    + " radio status"
-                            : "Radio ENC: "
-                                    + radioStatus.encLine()
-                                            .replace("radio ENC ",
-                                                    "");
-            page.addView(text(radioEnc, 15, TEXT));
-            boolean radioOn = radioStatus != null
-                    && radioStatus.encKnown && radioStatus.encOn;
-            Button toggle = actionButton(radioOn
-                    ? "Radio encryption: ON — tap to turn off"
-                    : "Radio encryption: OFF/unknown — tap to"
-                            + " turn on");
-            toggle.setOnClickListener(v -> {
-                if (!bt.isReady()) {
-                    toast("Connect the Monkey Talkie first"
-                            + " (Settings → Connection)");
-                    return;
-                }
-                boolean target = !radioOn;
-                new AlertDialog.Builder(this)
-                        .setTitle(target
-                                ? "Turn radio encryption ON?"
-                                : "Turn radio encryption OFF?")
-                        .setMessage("This changes the encryption"
-                                + " setting in the Monkey Talkie"
-                                + " itself (key in the radio is"
-                                + " kept). Both sides need the"
-                                + " same key to read each other."
-                                + " Check your local rules — see"
-                                + " the warning above.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton(target ? "Turn ON"
-                                        : "Turn OFF",
-                                (d, w) -> setRadioEncryption(
-                                        target, null))
-                        .show();
-            });
-            page.addView(toggle);
-            EditText passInput = maskedPassphraseInput(
-                    "Passphrase for the radio — same on both sides");
-            page.addView(passInput);
-            Button setRadioKey = actionButton(ferrite.isSettingKey()
-                    ? "Setting key in radio…" : "Set key in radio");
-            setRadioKey.setEnabled(!ferrite.isSettingKey());
-            setRadioKey.setOnClickListener(v -> {
-                if (!bt.isReady()) {
-                    toast("Connect the Monkey Talkie first"
-                            + " (Settings → Connection)");
-                    return;
-                }
-                String pass = passInput.getText().toString();
-                if (pass.isEmpty()) {
-                    toast("Type a passphrase first");
-                    return;
-                }
-                new AlertDialog.Builder(this)
-                        .setTitle("Set key in radio?")
-                        .setMessage("The passphrase is sent over"
-                                + " Bluetooth to the Monkey"
-                                + " Talkie and stored there as a"
-                                + " derived key; the app does not"
-                                + " keep it. Radio encryption"
-                                + " turns ON with this key. The"
-                                + " other side needs the same"
-                                + " passphrase.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Set key in radio",
-                                (d, w) -> {
-                                    passInput.setText("");
-                                    setRadioEncryption(true, pass);
-                                })
-                        .show();
-            });
-            page.addView(setRadioKey);
-            page.addView(text(encKey == null
-                    ? "App key: not set (only used in Audio"
-                            + " mode)"
-                    : "App key: set for Audio mode — not used"
-                            + " in Monkey Talkie mode", 13, MUTED));
+            str2 = "Ping sends a directed PING and waits for PONG.";
         }
+        TextView text3 = text(str2, 14, INK_MUTED);
+        this.pingStatusView = text3;
+        text3.setPadding(dp(20), dp(6), dp(20), dp(4));
+        linearLayout.addView(this.pingStatusView);
+        LinearLayout linearLayout3 = new LinearLayout(this);
+        linearLayout3.setOrientation(0);
+        linearLayout3.setPadding(dp(14), dp(8), dp(14), dp(14));
+        Button creamButton = creamButton("💬 Chat", true);
+        Button creamButton2 = creamButton("📡 Ping", false);
+        this.pingButton = creamButton2;
+        if (sameStation || this.pingTracker.isPending(station.identity)) {
+            z = false;
+        }
+        creamButton2.setEnabled(z);
+        Button creamButton3 = creamButton("Close", false);
+        LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        layoutParams2.rightMargin = dp(8);
+        linearLayout3.addView(creamButton, layoutParams2);
+        LinearLayout.LayoutParams layoutParams3 = new LinearLayout.LayoutParams(0, -2, 1.0f);
+        layoutParams3.rightMargin = dp(8);
+        linearLayout3.addView(creamButton2, layoutParams3);
+        linearLayout3.addView(creamButton3, new LinearLayout.LayoutParams(0, -2, 1.0f));
+        linearLayout.addView(linearLayout3);
+        final AlertDialog create = new AlertDialog.Builder(this).setView(linearLayout).create();
+        create.setOnDismissListener(new DialogInterface.OnDismissListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda2
+            @Override // android.content.DialogInterface.OnDismissListener
+            public final void onDismiss(DialogInterface dialogInterface) {
+                MainActivity.this.m225lambda$showStationDetails$85$nldxjunglejl1MainActivity(dialogInterface);
+            }
+        });
+        creamButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda3
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m226lambda$showStationDetails$86$nldxjunglejl1MainActivity(create, station, view);
+            }
+        });
+        creamButton2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda4
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m227lambda$showStationDetails$87$nldxjunglejl1MainActivity(station, view);
+            }
+        });
+        creamButton3.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda5
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                create.dismiss();
+            }
+        });
+        create.show();
     }
 
-    /** Masked passphrase field, styled like the other inputs. */
-    private EditText maskedPassphraseInput(String hint) {
-        EditText input = new EditText(this);
-        input.setHint(hint);
-        input.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        input.setTextColor(TEXT);
-        input.setHintTextColor(MUTED);
-        input.setBackground(rounded(TILE, dp(10), LINE));
-        input.setPadding(dp(12), dp(10), dp(12), dp(10));
-        return input;
+    /* renamed from: lambda$showStationDetails$85$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m225lambda$showStationDetails$85$nldxjunglejl1MainActivity(DialogInterface dialogInterface) {
+        this.pingStatusView = null;
+        this.pingButton = null;
+        this.pingPopupIdentity = "";
     }
 
-    /**
-     * Binary JL1 sub-op 4 to the radio, then re-read STATUS so
-     * Settings shows the radio's own ENC state (never a guess).
-     * passphrase null/empty keeps the key in the radio.
-     *
-     * <p>With a passphrase this is the long key-set: fixed
-     * firmware answers sub-op 4 immediately and derives in
-     * chunks; FerriteClient polls STATUS and shows
-     * "setting key… %" until deriving clears (capped by
-     * KEY_SET_TIMEOUT_MS), then this callback re-reads STATUS
-     * once. Field bug 2026-12-25: the radio reset during the
-     * old derivation; on interruption the app reconnects once
-     * and checks ENC — never resends the passphrase.
-     * FerriteClient owns that recovery; here an interrupted
-     * key-set only reports and refreshes.
-     */
-    private void setRadioEncryption(boolean on, String passphrase) {
-        boolean keySet = passphrase != null
-                && !passphrase.isEmpty();
-        if (ferrite.isSettingKey()) {
-            toast("Already setting key in radio… "
-                    + "wait for it to finish");
+    /* renamed from: lambda$showStationDetails$86$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m226lambda$showStationDetails$86$nldxjunglejl1MainActivity(AlertDialog alertDialog, Station station, View view) {
+        alertDialog.dismiss();
+        openStationChat(station.identity);
+    }
+
+    /* renamed from: lambda$showStationDetails$87$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m227lambda$showStationDetails$87$nldxjunglejl1MainActivity(Station station, View view) {
+        pingStation(station.identity);
+    }
+
+    private LinearLayout creamCard() {
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.setBackground(rounded(CREAM_PANEL, dp(14), CREAM_LINE));
+        linearLayout.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
+        layoutParams.topMargin = dp(8);
+        linearLayout.setLayoutParams(layoutParams);
+        return linearLayout;
+    }
+
+    private TextView creamSectionTitle(String str) {
+        TextView text = text(str, 18, Color.parseColor("#14532D"));
+        text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setPadding(0, dp(14), 0, dp(6));
+        return text;
+    }
+
+    private Button creamActionButton(String str, boolean z) {
+        Button creamButton = creamButton(str, z);
+        creamButton.setGravity(17);
+        LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-1, -2);
+        layoutParams.topMargin = dp(8);
+        creamButton.setLayoutParams(layoutParams);
+        return creamButton;
+    }
+
+    private Button creamButton(String str, boolean z) {
+        Button button = new Button(this);
+        button.setText(str);
+        button.setTextSize(15.0f);
+        button.setAllCaps(false);
+        button.setSingleLine(true);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(10), dp(8), dp(10), dp(8));
+        button.setTextColor(z ? YELLOW_TEXT : INK);
+        if (z) {
+            button.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        button.setBackground(z ? rounded(YELLOW, dp(14)) : rounded(CREAM_PANEL, dp(14), CREAM_LINE));
+        return button;
+    }
+
+    private View buildStationsTab() {
+        pruneOwnStation();
+        boolean z;
+        String str;
+        String str2;
+        String sb;
+        String str3;
+        ScrollView scrollView = new ScrollView(this);
+        int i = CREAM;
+        scrollView.setBackgroundColor(i);
+        LinearLayout page = page();
+        page.setBackgroundColor(i);
+        scrollView.addView(page);
+        page.addView(creamSectionTitle("Heard stations"));
+        int i2 = INK_MUTED;
+        page.addView(text("Tap a station to chat with it right away; long-press for details and ping.", 13, i2));
+        if (this.stations.isEmpty()) {
+            page.addView(text("Nobody heard yet. Stations appear here when a JL1 frame is decoded.", 15, i2));
+        }
+        SimpleDateFormat simpleDateFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
+        Iterator<Station> it = this.stations.values().iterator();
+        while (true) {
+            z = false;
+            if (!it.hasNext()) {
+                break;
+            }
+            final Station next = it.next();
+            LinearLayout creamCard = creamCard();
+            TextView text = text(next.identity, 17, nameColor(next.identity));
+            text.setTypeface(Typeface.DEFAULT_BOLD);
+            String distanceLabel = distanceLabel(Distance.parseGrid(next.grid));
+            StringBuilder append = new StringBuilder().append("Last ").append(simpleDateFormat.format(new Date(next.lastAt)));
+            String str4 = "";
+            if (next.viaRelay) {
+                str3 = " · ↻ via " + (next.lastVia.isEmpty() ? "repeater" : next.lastVia);
+            } else {
+                str3 = "";
+            }
+            StringBuilder append2 = append.append(str3).append(next.snr != null ? " · SNR " + SignalMeter.formatDb(next.snr.doubleValue()) : "").append(next.grid.isEmpty() ? "" : " · " + next.grid);
+            if (!distanceLabel.isEmpty()) {
+                str4 = " · 📍 " + distanceLabel;
+            }
+            String sb2 = append2.append(str4).toString();
+            LinearLayout linearLayout = new LinearLayout(this);
+            linearLayout.setOrientation(0);
+            linearLayout.setGravity(16);
+            ImageView imageView = new ImageView(this);
+            imageView.setImageResource(avatarResId(next.identity));
+            imageView.setContentDescription("Monkey avatar of " + next.identity);
+            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+            layoutParams.rightMargin = dp(10);
+            linearLayout.addView(imageView, layoutParams);
+            LinearLayout linearLayout2 = new LinearLayout(this);
+            linearLayout2.setOrientation(1);
+            linearLayout2.addView(text);
+            linearLayout2.addView(text(sb2, 13, INK_MUTED));
+            linearLayout.addView(linearLayout2, new LinearLayout.LayoutParams(0, -2, 1.0f));
+            linearLayout.addView(signalMeters(next, false));
+            creamCard.addView(linearLayout);
+            boolean onMap = MapMath.heardOnMapEnabled(
+                    next.hasPos);
+            Button heardOnMap = creamButton(onMap
+                    ? "🗺 Heard on map"
+                    : "🗺 Heard on map — no position yet",
+                    false);
+            heardOnMap.setEnabled(onMap);
+            heardOnMap.setAlpha(onMap ? 1.0f : 0.45f);
+            heardOnMap.setContentDescription(onMap
+                    ? "Show " + next.identity + " on the map"
+                    : next.identity
+                            + " has no position yet");
+            heardOnMap.setOnClickListener(v -> {
+                this.mapSelected = next.identity;
+                this.mapFocusIdentity = next.identity;
+                this.mapChromeVisible = true;
+                showTab(TAB_MAP);
+            });
+            creamCard.addView(heardOnMap);
+            creamCard.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda63
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m153lambda$buildStationsTab$89$nldxjunglejl1MainActivity(next, view);
+                }
+            });
+            creamCard.setOnLongClickListener(new View.OnLongClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda64
+                @Override // android.view.View.OnLongClickListener
+                public final boolean onLongClick(View view) {
+                    return MainActivity.this.m154lambda$buildStationsTab$90$nldxjunglejl1MainActivity(next, view);
+                }
+            });
+            page.addView(creamCard);
+        }
+        Button creamActionButton = creamActionButton("Send HELLO (broadcast)", true);
+        creamActionButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda65
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m155lambda$buildStationsTab$91$nldxjunglejl1MainActivity(view);
+            }
+        });
+        page.addView(creamActionButton);
+        Button creamActionButton2 = creamActionButton("Send CQ", false);
+        creamActionButton2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda66
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m156lambda$buildStationsTab$92$nldxjunglejl1MainActivity(view);
+            }
+        });
+        page.addView(creamActionButton2);
+        BeaconController beaconController = this.beacon;
+        if (beaconController != null && beaconController.isOn()) {
+            z = true;
+        }
+        if (z) {
+            str = "Beacon: ON (HELLO every 5 min) — tap to stop";
+        } else {
+            str = "Beacon: OFF — tap to send HELLO every 5 min";
+        }
+        Button creamActionButton3 = creamActionButton(str, z);
+        creamActionButton3.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda67
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m157lambda$buildStationsTab$93$nldxjunglejl1MainActivity(view);
+            }
+        });
+        page.addView(creamActionButton3);
+        if (this.connectionMode == 1) {
+            sb = "HELLO, CQ and the beacon go through the Monkey Talkie over Bluetooth (binary JL1); the header and a toast show queued/refused.";
+        } else {
+            StringBuilder append3 = new StringBuilder().append("HELLO, CQ and the beacon go out acoustically; ");
+            if (voxActive()) {
+                str2 = "VOX keys the radio automatically.";
+            } else {
+                str2 = "hold the radio PTT for each tone.";
+            }
+            sb = append3.append(str2).toString();
+        }
+        page.addView(text(sb, 13, INK_MUTED));
+        return scrollView;
+    }
+
+    /* renamed from: lambda$buildStationsTab$89$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m153lambda$buildStationsTab$89$nldxjunglejl1MainActivity(Station station, View view) {
+        openStationChat(station.identity);
+    }
+
+    /* renamed from: lambda$buildStationsTab$90$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ boolean m154lambda$buildStationsTab$90$nldxjunglejl1MainActivity(Station station, View view) {
+        showStationDetails(station);
+        return true;
+    }
+
+    /* renamed from: lambda$buildStationsTab$91$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m155lambda$buildStationsTab$91$nldxjunglejl1MainActivity(View view) {
+        sendHello();
+    }
+
+    /* renamed from: lambda$buildStationsTab$92$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m156lambda$buildStationsTab$92$nldxjunglejl1MainActivity(View view) {
+        sendCq();
+    }
+
+    /* renamed from: lambda$buildStationsTab$93$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m157lambda$buildStationsTab$93$nldxjunglejl1MainActivity(View view) {
+        if (this.beacon.isOn()) {
+            this.beacon.stop();
+            setStatus("Beacon stopped");
+            toast("Beacon stopped");
+        } else if (this.beacon.start()) {
+            setStatus("Beacon on — HELLO now, then every 5 min");
+            toast("Beacon on — HELLO every 5 min");
+        }
+        showTab(1);
+    }
+
+    private View buildQuickTab() {
+        String str;
+        ScrollView scrollView = new ScrollView(this);
+        int i = CREAM;
+        scrollView.setBackgroundColor(i);
+        LinearLayout page = page();
+        page.setBackgroundColor(i);
+        scrollView.addView(page);
+        page.addView(creamSectionTitle("⚡ Quick Send templates"));
+        int i2 = INK_MUTED;
+        page.addView(text("Opened from the + in the composer; tap Chat below to go back to the chats.", 13, i2));
+        if (this.connectionMode == 1) {
+            str = "Tap sends the template through the Monkey Talkie over Bluetooth; the radio puts its own callsign in front, e.g. \"QRV VOICE\" goes out as the radio's callsign + QRV VOICE. ✎ edits a template, long-press sets your favourite.";
+        } else {
+            str = "Tap sends to the channel with your callsign in front, e.g. \"" + this.callsign + " QRV VOICE\". ✎ edits a template, long-press sets your favourite.";
+        }
+        page.addView(text(str, 14, i2));
+        Button creamActionButton = creamActionButton("★ Favourite: " + (this.connectionMode == 1 ? "" : this.callsign + " ") + this.quickTemplates[this.favourite], true);
+        creamActionButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda120
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m127lambda$buildQuickTab$94$nldxjunglejl1MainActivity(view);
+            }
+        });
+        page.addView(creamActionButton);
+        int i3 = 0;
+        while (i3 < 16) {
+            final int fi3 = i3;
+            LinearLayout linearLayout = new LinearLayout(this);
+            linearLayout.setOrientation(0);
+            Locale locale = Locale.US;
+            Object[] objArr = new Object[4];
+            int i4 = i3 + 1;
+            objArr[0] = Integer.valueOf(i4);
+            String[] strArr = this.quickTemplates;
+            objArr[1] = strArr[i3];
+            objArr[2] = i3 == this.favourite ? "  ★" : "";
+            objArr[3] = QuickTemplates.isStock(strArr, i3) ? "" : "  (edited)";
+            Button creamActionButton2 = creamActionButton(String.format(locale, "%02d  %s%s%s", objArr), false);
+            creamActionButton2.setGravity(8388627);
+            creamActionButton2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda121
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m128lambda$buildQuickTab$95$nldxjunglejl1MainActivity(fi3, view);
+                }
+            });
+            creamActionButton2.setOnLongClickListener(new View.OnLongClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda122
+                @Override // android.view.View.OnLongClickListener
+                public final boolean onLongClick(View view) {
+                    return MainActivity.this.m129lambda$buildQuickTab$96$nldxjunglejl1MainActivity(fi3, view);
+                }
+            });
+            linearLayout.addView(creamActionButton2, new LinearLayout.LayoutParams(0, -2, 1.0f));
+            Button button = new Button(this);
+            button.setText("✎");
+            button.setTextSize(16.0f);
+            button.setAllCaps(false);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setPadding(dp(16), dp(8), dp(16), dp(8));
+            button.setTextColor(INK);
+            button.setBackground(rounded(CREAM_PANEL, dp(12), CREAM_LINE));
+            button.setContentDescription("Edit template " + i4 + ": " + this.quickTemplates[i3]);
+            button.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda123
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m130lambda$buildQuickTab$97$nldxjunglejl1MainActivity(fi3, view);
+                }
+            });
+            LinearLayout.LayoutParams layoutParams = new LinearLayout.LayoutParams(-2, -2);
+            layoutParams.leftMargin = dp(8);
+            layoutParams.topMargin = dp(8);
+            linearLayout.addView(button, layoutParams);
+            page.addView(linearLayout);
+            i3 = i4;
+        }
+        if (QuickTemplates.anyEdited(this.quickTemplates)) {
+            Button creamActionButton3 = creamActionButton("↺ Reset all templates to defaults", false);
+            creamActionButton3.setTextColor(RED);
+            creamActionButton3.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda124
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m132lambda$buildQuickTab$99$nldxjunglejl1MainActivity(view);
+                }
+            });
+            page.addView(creamActionButton3);
+        }
+        return scrollView;
+    }
+
+    /* renamed from: lambda$buildQuickTab$94$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m127lambda$buildQuickTab$94$nldxjunglejl1MainActivity(View view) {
+        sendQuick(this.favourite);
+    }
+
+    /* renamed from: lambda$buildQuickTab$95$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m128lambda$buildQuickTab$95$nldxjunglejl1MainActivity(int i, View view) {
+        sendQuick(i);
+    }
+
+    /* renamed from: lambda$buildQuickTab$96$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ boolean m129lambda$buildQuickTab$96$nldxjunglejl1MainActivity(int i, View view) {
+        this.favourite = i;
+        this.prefs.edit().putInt("favourite", this.favourite).apply();
+        toast("Favourite: " + this.quickTemplates[i]);
+        showTab(2);
+        return true;
+    }
+
+    /* renamed from: lambda$buildQuickTab$97$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m130lambda$buildQuickTab$97$nldxjunglejl1MainActivity(int i, View view) {
+        editQuickTemplate(i);
+    }
+
+    /* renamed from: lambda$buildQuickTab$99$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m132lambda$buildQuickTab$99$nldxjunglejl1MainActivity(View view) {
+        new AlertDialog.Builder(this).setTitle("Reset all templates?").setMessage("All 16 Quick Send templates go back to the stock texts. Your favourite slot stays the favourite.").setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton("Reset all", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda130
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.m131lambda$buildQuickTab$98$nldxjunglejl1MainActivity(dialogInterface, i);
+            }
+        }).show();
+    }
+
+    /* renamed from: lambda$buildQuickTab$98$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m131lambda$buildQuickTab$98$nldxjunglejl1MainActivity(DialogInterface dialogInterface, int i) {
+        this.quickTemplates = QuickTemplates.defaults();
+        saveQuickTemplates();
+        toast("Templates reset to defaults");
+        showTab(2);
+    }
+
+    private void saveQuickTemplates() {
+        this.prefs.edit().putString("quickTemplates", QuickTemplates.encode(this.quickTemplates)).apply();
+    }
+
+    private void editQuickTemplate(final int i) {
+        final EditText editText = new EditText(this);
+        editText.setText(this.quickTemplates[i]);
+        editText.setSelection(editText.getText().length());
+        editText.setSingleLine(true);
+        editText.setTextColor(TEXT);
+        editText.setBackground(rounded(TILE, dp(10), LINE));
+        editText.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout linearLayout = new LinearLayout(this);
+        linearLayout.setOrientation(1);
+        linearLayout.setPadding(dp(20), dp(8), dp(20), dp(4));
+        linearLayout.addView(editText);
+        linearLayout.addView(text("Default: " + QuickTemplates.DEFAULTS[i] + "\nMax 48 bytes on air — the callsign (and grid) is added around it (64 bytes total), and an emoji counts as 4 bytes, so keep it short.", 13, MUTED));
+        AlertDialog.Builder positiveButton = new AlertDialog.Builder(this).setTitle(String.format(Locale.US, "Edit template %02d", Integer.valueOf(i + 1))).setView(linearLayout).setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton("Save", (DialogInterface.OnClickListener) null);
+        if (!QuickTemplates.isStock(this.quickTemplates, i)) {
+            positiveButton.setNeutralButton("Reset to default", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda81
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i2) {
+                    MainActivity.this.m160lambda$editQuickTemplate$100$nldxjunglejl1MainActivity(i, dialogInterface, i2);
+                }
+            });
+        }
+        final AlertDialog create = positiveButton.create();
+        create.show();
+        create.getButton(-1).setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda82
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m161lambda$editQuickTemplate$101$nldxjunglejl1MainActivity(editText, i, create, view);
+            }
+        });
+    }
+
+    /* renamed from: lambda$editQuickTemplate$100$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m160lambda$editQuickTemplate$100$nldxjunglejl1MainActivity(int i, DialogInterface dialogInterface, int i2) {
+        this.quickTemplates = QuickTemplates.resetSlot(this.quickTemplates, i);
+        saveQuickTemplates();
+        toast("Template " + (i + 1) + " reset: " + this.quickTemplates[i]);
+        showTab(2);
+    }
+
+    /* renamed from: lambda$editQuickTemplate$101$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m161lambda$editQuickTemplate$101$nldxjunglejl1MainActivity(EditText editText, int i, AlertDialog alertDialog, View view) {
+        String str;
+        String obj = editText.getText().toString();
+        QuickTemplates.Validation validate = QuickTemplates.validate(obj);
+        if (validate != QuickTemplates.Validation.OK) {
+            toast(QuickTemplates.validationMessage(validate));
             return;
         }
-        setStatus(keySet
-                ? "🔒 Setting key in radio… this can take a "
-                        + "while (radio derives the key) — "
-                        + "keep the phone close"
-                : "Setting radio encryption…");
-        ferrite.jl1SetEncryption(on, passphrase, (status, output) ->
-                ui.post(() -> {
-                    if (status
-                            == FerriteClient
-                                    .STATUS_KEY_SET_INTERRUPTED) {
-                        // Radio reset / still deriving: recovery
-                        // (one reconnect + one ENC check) is
-                        // already armed in FerriteClient. Do not
-                        // queue a STATUS now and do not resend.
-                        String msg = output == null
-                                || output.trim().isEmpty()
-                                ? "Key-set interrupted — will "
-                                        + "check the radio ENC "
-                                        + "state after reconnect"
-                                : output.trim();
-                        toast(msg);
-                        setStatus(msg);
-                        if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
-                        return;
-                    }
-                    if (status == FerriteLink.STATUS_OK) {
-                        toast(on ? "🔒 Radio encryption on"
-                                : "Radio encryption off");
-                        setStatus(on
-                                ? "🔒 Radio encryption on (key in"
-                                        + " radio)"
-                                : "Radio encryption off");
-                    } else {
-                        String msg = "Radio encryption not set: "
-                                + (output == null
-                                        || output.trim().isEmpty()
-                                        ? FerriteLink.statusName(
-                                                status)
-                                        : output.trim());
-                        toast(msg);
-                        setStatus(msg);
-                    }
-                    ferrite.jl1Status((s2, o2) -> ui.post(() -> {
-                        if (currentTab == TAB_SETTINGS) showTab(TAB_SETTINGS);
-                    }));
-                }));
+        this.quickTemplates = QuickTemplates.withSlot(this.quickTemplates, i, obj);
+        saveQuickTemplates();
+        alertDialog.dismiss();
+        if (QuickTemplates.isLong(obj)) {
+            str = "Saved — long template: with callsign/grid it may pass 64 bytes on air (emoji = 4)";
+        } else {
+            str = "Template " + (i + 1) + " saved: " + this.quickTemplates[i];
+        }
+        toast(str);
+        showTab(2);
     }
 
-    // ------------------------------------------------------------ BBS tab
-    /**
-     * BBS tab, two clearly separate clients (v0.2.24):
-     * 1. BBS via JL1 radio (gateway) — primary: visitor in
-     *    the public JungleBBS room through a gateway
-     *    station (a member's JungleLink Studio + radio at
-     *    the home station), frames over JL1, one-use HTTPS
-     *    grants from the login below. Public only, no
-     *    private mail, ENC must be off. See BbsRadio.
-     * 2. BBS via internet — the v0.2.23 internet client:
-     *    log in with the DX Jungle website account and
-     *    drive the full BBS terminal (B/M/O/L/H/Q, AREA,
-     *    READ, POST, SEND …). Server default
-     *    https://dxjungle.nl; a home server works too.
-     *    Signal Reporter uses the same login.
-     */
-    private View buildBbsTab() {
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout page = page();
-        scroll.addView(page);
-
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        ImageView ape = new ImageView(this);
-        ape.setImageResource(R.drawable.aap_thumb);
-        titleRow.addView(ape, new LinearLayout.LayoutParams(
-                dp(40), dp(40)));
-        TextView title = text(" JungleBBS", 20, GREEN);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        titleRow.addView(title);
-        page.addView(titleRow);
-        page.addView(text("Public room via JL1 radio, or the "
-                + "full BBS via internet — two separate "
-                + "clients · by DXJungle.nl 🍌",
-                13, MUTED));
-
-        buildRadioBbsSection(page);
-
-        page.addView(sectionTitle(
-                "🌐 BBS via internet (separate)"));
-        page.addView(text("The full JungleBBS over the "
-                + "internet — bulletins, mail, who is on. "
-                + "Separate from the radio room above: the "
-                + "public room needs no login at all. This "
-                + "login is only for the internet BBS (and "
-                + "the optional legacy grant route).", 13, MUTED));
-        page.addView(sectionTitle("Server"));
-        EditText serverInput = bbsField(
-                prefs.getString("bbsServer",
-                        BbsClient.DEFAULT_BASE_URL),
-                "https://dxjungle.nl");
-        serverInput.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_URI);
-        page.addView(serverInput);
-        TextView cleartextWarning = text("", 13, AMBER);
-        page.addView(cleartextWarning);
-        Runnable refreshWarning = () -> {
-            String normalized = BbsClient.normalizeBaseUrl(
-                    serverInput.getText().toString());
-            if (normalized == null) {
-                cleartextWarning.setText("⚠ That server "
-                        + "address does not look right yet.");
-            } else if (BbsClient.isCleartext(normalized)) {
-                cleartextWarning.setText("⚠ Plain HTTP: your "
-                        + "password crosses the network "
-                        + "unencrypted. Only use this for your "
-                        + "own home server on your LAN"
-                        + (BbsClient.isLocalHost(normalized)
-                                ? "." : " — this address is not "
-                                        + "on a local network!"));
+    private void buildEncryptionSection(LinearLayout linearLayout) {
+        String str;
+        String str2;
+        String str3;
+        String str4;
+        String str5;
+        linearLayout.addView(sectionTitle("Encryption 🔒"));
+        int i = AMBER;
+        TextView text = text("⚠ WARNING: Encrypted traffic may not be allowed on amateur, PMR or CB bands in many countries. It is your responsibility to check your local rules before switching this on. Your callsign/identification stays readable (header + prefix), both sides need the same key, and a lost key means the messages stay unreadable.\n\n⚠ WAARSCHUWING: Versleuteld verkeer is op amateur-, PMR- of CB-banden in veel landen mogelijk niet toegestaan. Het is jouw verantwoordelijkheid om de lokale regels te controleren voordat je dit aanzet. Je callsign/identificatie blijft leesbaar (header + prefix), beide kanten hebben dezelfde sleutel nodig, en een verloren sleutel betekent dat de berichten onleesbaar blijven.", 14, i);
+        text.setPadding(dp(12), dp(10), dp(12), dp(10));
+        text.setBackground(rounded(TILE, dp(10), i));
+        linearLayout.addView(text);
+        linearLayout.addView(text("⚠ Key derivation changed (8192 PBKDF2 rounds, aligned with the fixed Monkey Talkie firmware): a key set with an older build/firmware (50000 rounds) no longer matches. Re-set the same passphrase on BOTH sides (app key and/or radio key) before using encryption.\n\n⚠ De sleutelafleiding is veranderd (8192 PBKDF2-rondes, gelijk aan de herstelde Monkey Talkie-firmware): een sleutel die met een oudere build/firmware is gezet (50000 rondes) past niet meer. Zet dezelfde passphrase opnieuw aan BEIDE kanten (app-sleutel en/of porto-sleutel) voordat je versleuteling gebruikt.", 14, i));
+        boolean z = false;
+        if (this.connectionMode == 0) {
+            String str6 = "Audio mode: the app encrypts chat, CQ and Quick Send words with the app key below. Callsign/grid prefix and header stay readable; HELLO/beacon stay plain. Incoming encrypted messages open with the app key; without the matching key you see 🔒 Encrypted message. Encrypted text is limited to about " + Jl1Crypto.maxWordsBytes(encPrefix(false)) + " bytes with your current prefix (emoji count as 4 bytes) — longer messages are refused, never cut off.";
+            int i2 = MUTED;
+            linearLayout.addView(text(str6, 14, i2));
+            if (this.encEnabled) {
+                str4 = "App encryption: ON — tap to turn off";
             } else {
-                cleartextWarning.setText("");
+                str4 = "App encryption: OFF — tap to turn on";
             }
-        };
-        serverInput.addTextChangedListener(
-                new android.text.TextWatcher() {
-                    @Override public void beforeTextChanged(
-                            CharSequence s, int a, int b, int c) { }
-                    @Override public void onTextChanged(
-                            CharSequence s, int a, int b, int c) {
-                        refreshWarning.run();
+            Button actionButton = actionButton(str4);
+            actionButton.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda151
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m100lambda$buildEncryptionSection$102$nldxjunglejl1MainActivity(view);
+                }
+            });
+            linearLayout.addView(actionButton);
+            if (this.encKey == null) {
+                str5 = "App key: not set";
+            } else {
+                str5 = "App key: set (passphrase is not stored; only the derived key is kept on this phone)";
+            }
+            linearLayout.addView(text(str5, 13, i2));
+            final EditText maskedPassphraseInput = maskedPassphraseInput("Passphrase — same on both sides");
+            linearLayout.addView(maskedPassphraseInput);
+            final Button actionButton2 = actionButton(this.encDeriving ? "Deriving app key…" : "Set app key");
+            actionButton2.setEnabled(!this.encDeriving);
+            actionButton2.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda152
+                @Override // android.view.View.OnClickListener
+                public final void onClick(View view) {
+                    MainActivity.this.m103lambda$buildEncryptionSection$105$nldxjunglejl1MainActivity(maskedPassphraseInput, actionButton2, view);
+                }
+            });
+            linearLayout.addView(actionButton2);
+            if (this.encKey != null) {
+                Button actionButton3 = actionButton("Clear app key");
+                actionButton3.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda153
+                    @Override // android.view.View.OnClickListener
+                    public final void onClick(View view) {
+                        MainActivity.this.m105lambda$buildEncryptionSection$107$nldxjunglejl1MainActivity(view);
                     }
-                    @Override public void afterTextChanged(
-                            android.text.Editable s) { }
                 });
-        refreshWarning.run();
-        page.addView(text("Home server? Switch it on, then "
-                + "enter its address here, e.g. "
-                + "http://192.168.1.10:8080 — same DX Jungle "
-                + "login as the website.", 13, MUTED));
-
-        page.addView(text("Username", 13, MUTED));
-        EditText userInput = bbsField(
-                prefs.getString("bbsUser", ""), "DX Jungle username");
-        page.addView(userInput);
-        page.addView(text("Password", 13, MUTED));
-        boolean remember = prefs.getBoolean("bbsRemember", false)
-                && bbsSecrets.hasRemembered();
-        EditText passInput = bbsField(
-                remember ? bbsSecrets.remembered() : "",
-                "DX Jungle password");
-        passInput.setInputType(InputType.TYPE_CLASS_TEXT
-                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        page.addView(passInput);
-        CheckBox rememberBox = new CheckBox(this);
-        rememberBox.setText("Remember password on this phone "
-                + "(encrypted, Android Keystore)");
-        rememberBox.setTextColor(TEXT);
-        rememberBox.setChecked(remember);
-        rememberBox.setOnCheckedChangeListener((v, checked) -> {
-            if (!checked) {
-                bbsSecrets.clear();
-                prefs.edit().putBoolean("bbsRemember", false)
-                        .apply();
+                linearLayout.addView(actionButton3);
+                return;
+            }
+            return;
+        }
+        int i3 = MUTED;
+        linearLayout.addView(text("Monkey Talkie mode: encryption and the key live in the radio — the app does not encrypt app-side and the app key is not used here. Set the radio key below; the passphrase goes over Bluetooth to the radio, which keeps only the derived key. The app does not store it.", 14, i3));
+        if (!this.bt.isReady()) {
+            str = "Radio ENC: unknown — connect the Monkey Talkie first";
+        } else if (this.radioStatus == null) {
+            str = "Radio ENC: unknown — waiting for radio status";
+        } else {
+            str = "Radio ENC: " + this.radioStatus.encLine().replace("radio ENC ", "");
+        }
+        linearLayout.addView(text(str, 15, TEXT));
+        FerriteLink.Jl1Status jl1Status = this.radioStatus;
+        if (jl1Status != null && jl1Status.encKnown && this.radioStatus.encOn) {
+            z = true;
+        }
+        if (z) {
+            str2 = "Radio encryption: ON — tap to turn off";
+        } else {
+            str2 = "Radio encryption: OFF/unknown — tap to turn on";
+        }
+        final boolean fz = z;
+        Button actionButton4 = actionButton(str2);
+        actionButton4.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda154
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m107lambda$buildEncryptionSection$109$nldxjunglejl1MainActivity(fz, view);
             }
         });
-        page.addView(rememberBox);
-
-        LinearLayout loginRow = new LinearLayout(this);
-        loginRow.setOrientation(LinearLayout.HORIZONTAL);
-        bbsLoginButton = actionButton(bbsClient != null
-                && bbsClient.hasSession()
-                ? "Reconnect" : "Login");
-        bbsLoginButton.setOnClickListener(v -> bbsLogin(
-                serverInput.getText().toString(),
-                userInput.getText().toString(),
-                passInput.getText().toString(),
-                rememberBox.isChecked()));
-        LinearLayout.LayoutParams loginLp =
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        loginLp.rightMargin = dp(8);
-        loginRow.addView(bbsLoginButton, loginLp);
-        Button logout = actionButton("Logout");
-        logout.setOnClickListener(v -> bbsLogout(passInput,
-                rememberBox));
-        loginRow.addView(logout, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        page.addView(loginRow);
-
-        bbsStatusView = text(bbsStatusText, 14, GREEN2);
-        bbsStatusView.setPadding(0, dp(8), 0, dp(4));
-        page.addView(bbsStatusView);
-
-        // Quick commands + Signal Reporter.
-        LinearLayout quickRow = new LinearLayout(this);
-        quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] quick = {"B", "M", "O", "L", "H", "Q"};
-        String[] quickLabels = {"B", "M", "O", "L", "H", "Q"};
-        for (int i = 0; i < quick.length; i++) {
-            final String cmd = quick[i];
-            Button b = chip(quickLabels[i], false);
-            b.setOnClickListener(v -> bbsSendCommand(cmd));
-            quickRow.addView(b);
+        linearLayout.addView(actionButton4);
+        final EditText maskedPassphraseInput2 = maskedPassphraseInput("Passphrase for the radio — same on both sides");
+        linearLayout.addView(maskedPassphraseInput2);
+        Button actionButton5 = actionButton(this.ferrite.isSettingKey() ? "Setting key in radio…" : "Set key in radio");
+        actionButton5.setEnabled(true ^ this.ferrite.isSettingKey());
+        actionButton5.setOnClickListener(new View.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda155
+            @Override // android.view.View.OnClickListener
+            public final void onClick(View view) {
+                MainActivity.this.m109lambda$buildEncryptionSection$111$nldxjunglejl1MainActivity(maskedPassphraseInput2, view);
+            }
+        });
+        linearLayout.addView(actionButton5);
+        if (this.encKey == null) {
+            str3 = "App key: not set (only used in Audio mode)";
+        } else {
+            str3 = "App key: set for Audio mode — not used in Monkey Talkie mode";
         }
-        page.addView(quickRow);
-        page.addView(text("B bulletins · M mail · O who is on "
-                + "· L last callers · H help · Q bye", 12, MUTED));
-        Button reporter = actionButton("📡 Signal Reporter "
-                + "(latest PSK spots)");
-        reporter.setOnClickListener(v -> bbsSignalReporter());
-        page.addView(reporter);
+        linearLayout.addView(text(str3, 13, i3));
+    }
 
-        // Terminal: monospace, bounded scrollback.
-        bbsTerminalScroll = new ScrollView(this);
-        bbsTerminalScroll.setBackground(rounded(TILE, dp(10), LINE));
-        bbsTerminalView = text(bbsTerminal.length() == 0
-                ? "JungleBBS terminal — log in to connect.\n"
-                        + "Commands: B M U O L F N G S H Q, "
-                        + "AREA, LIST, READ <id>, POST, "
-                        + "REPLY <id>, SEND. While writing, "
-                        + "a line with just . saves, "
-                        + "/cancel aborts."
-                : bbsTerminal.toString(), 13, TEXT);
-        bbsTerminalView.setTypeface(Typeface.MONOSPACE);
-        bbsTerminalView.setTextIsSelectable(true);
-        bbsTerminalView.setPadding(dp(10), dp(8), dp(10), dp(8));
-        bbsTerminalScroll.addView(bbsTerminalView);
-        LinearLayout.LayoutParams termLp =
+    /* renamed from: lambda$buildEncryptionSection$102$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m100lambda$buildEncryptionSection$102$nldxjunglejl1MainActivity(View view) {
+        String str;
+        boolean z = this.encEnabled;
+        if (!z && this.encKey == null) {
+            toast("Set an app key first (below), then turn encryption on");
+            return;
+        }
+        this.encEnabled = !z;
+        this.prefs.edit().putBoolean("encEnabled", this.encEnabled).apply();
+        if (this.encEnabled) {
+            str = "🔒 App encryption on (Audio mode)";
+        } else {
+            str = "App encryption off";
+        }
+        setStatus(str);
+        showTab(6);
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$105$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m103lambda$buildEncryptionSection$105$nldxjunglejl1MainActivity(EditText editText, Button button, View view) {
+        if (this.encDeriving) {
+            return;
+        }
+        final String obj = editText.getText().toString();
+        if (obj.isEmpty()) {
+            toast("Type a passphrase first");
+            return;
+        }
+        editText.setText("");
+        this.encDeriving = true;
+        button.setEnabled(false);
+        button.setText("Deriving app key…");
+        setStatus("🔒 Deriving app key…");
+        new Thread(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda98
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m102lambda$buildEncryptionSection$104$nldxjunglejl1MainActivity(obj);
+            }
+        }, "jl1-kdf").start();
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$104$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m102lambda$buildEncryptionSection$104$nldxjunglejl1MainActivity(String str) {
+        final byte[] deriveKey = Jl1Crypto.deriveKey(str);
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda62
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m101lambda$buildEncryptionSection$103$nldxjunglejl1MainActivity(deriveKey);
+            }
+        });
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$103$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m101lambda$buildEncryptionSection$103$nldxjunglejl1MainActivity(byte[] bArr) {
+        this.encDeriving = false;
+        this.encKey = bArr;
+        this.prefs.edit().putString("encKeyHex", Jl1Crypto.toHex(bArr)).apply();
+        synchronized (this.session) {
+            this.session.setEncryptionKey(this.encKey);
+        }
+        toast("🔒 App key set");
+        setStatus("🔒 App key set — turn app encryption on above to send encrypted");
+        showTab(6);
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$107$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m105lambda$buildEncryptionSection$107$nldxjunglejl1MainActivity(View view) {
+        new AlertDialog.Builder(this).setTitle("Clear app key?").setMessage("Encrypted messages can no longer be read or sent in Audio mode until you set the same passphrase again. Encryption turns off.").setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton("Clear key", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda147
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.m104lambda$buildEncryptionSection$106$nldxjunglejl1MainActivity(dialogInterface, i);
+            }
+        }).show();
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$106$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m104lambda$buildEncryptionSection$106$nldxjunglejl1MainActivity(DialogInterface dialogInterface, int i) {
+        this.encKey = null;
+        this.encEnabled = false;
+        this.prefs.edit().remove("encKeyHex").putBoolean("encEnabled", false).apply();
+        synchronized (this.session) {
+            this.session.setEncryptionKey(null);
+        }
+        toast("App key cleared");
+        showTab(6);
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$109$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m107lambda$buildEncryptionSection$109$nldxjunglejl1MainActivity(boolean z, View view) {
+        String str;
+        if (!this.bt.isReady()) {
+            toast("Connect the Monkey Talkie first (Settings → Connection)");
+            return;
+        }
+        final boolean z2 = !z;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        if (z2) {
+            str = "Turn radio encryption ON?";
+        } else {
+            str = "Turn radio encryption OFF?";
+        }
+        builder.setTitle(str).setMessage("This changes the encryption setting in the Monkey Talkie itself (key in the radio is kept). Both sides need the same key to read each other. Check your local rules — see the warning above.").setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton(z2 ? "Turn ON" : "Turn OFF", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda190
+            @Override // android.content.DialogInterface.OnClickListener
+            public final void onClick(DialogInterface dialogInterface, int i) {
+                MainActivity.this.m106lambda$buildEncryptionSection$108$nldxjunglejl1MainActivity(z2, dialogInterface, i);
+            }
+        }).show();
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$108$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m106lambda$buildEncryptionSection$108$nldxjunglejl1MainActivity(boolean z, DialogInterface dialogInterface, int i) {
+        setRadioEncryption(z, null);
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$111$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m109lambda$buildEncryptionSection$111$nldxjunglejl1MainActivity(final EditText editText, View view) {
+        if (!this.bt.isReady()) {
+            toast("Connect the Monkey Talkie first (Settings → Connection)");
+            return;
+        }
+        final String obj = editText.getText().toString();
+        if (obj.isEmpty()) {
+            toast("Type a passphrase first");
+        } else {
+            new AlertDialog.Builder(this).setTitle("Set key in radio?").setMessage("The passphrase is sent over Bluetooth to the Monkey Talkie and stored there as a derived key; the app does not keep it. Radio encryption turns ON with this key. The other side needs the same passphrase.").setNegativeButton("Cancel", (DialogInterface.OnClickListener) null).setPositiveButton("Set key in radio", new DialogInterface.OnClickListener() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda101
+                @Override // android.content.DialogInterface.OnClickListener
+                public final void onClick(DialogInterface dialogInterface, int i) {
+                    MainActivity.this.m108lambda$buildEncryptionSection$110$nldxjunglejl1MainActivity(editText, obj, dialogInterface, i);
+                }
+            }).show();
+        }
+    }
+
+    /* renamed from: lambda$buildEncryptionSection$110$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m108lambda$buildEncryptionSection$110$nldxjunglejl1MainActivity(EditText editText, String str, DialogInterface dialogInterface, int i) {
+        editText.setText("");
+        setRadioEncryption(true, str);
+    }
+
+    private EditText maskedPassphraseInput(String str) {
+        EditText editText = new EditText(this);
+        editText.setHint(str);
+        editText.setInputType(129);
+        editText.setTextColor(TEXT);
+        editText.setHintTextColor(MUTED);
+        editText.setBackground(rounded(TILE, dp(10), LINE));
+        editText.setPadding(dp(12), dp(10), dp(12), dp(10));
+        return editText;
+    }
+
+    private void setRadioEncryption(final boolean z, String str) {
+        String str2;
+        boolean z2 = (str == null || str.isEmpty()) ? false : true;
+        if (this.ferrite.isSettingKey()) {
+            toast("Already setting key in radio… wait for it to finish");
+            return;
+        }
+        if (z2) {
+            str2 = "🔒 Setting key in radio… this can take a while (radio derives the key) — keep the phone close";
+        } else {
+            str2 = "Setting radio encryption…";
+        }
+        setStatus(str2);
+        this.ferrite.jl1SetEncryption(z, str, new FerriteClient.CommandCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda217
+            @Override // nl.dxjungle.jl1.FerriteClient.CommandCallback
+            public final void onDone(int i, String str3) {
+                MainActivity.this.m216lambda$setRadioEncryption$115$nldxjunglejl1MainActivity(z, i, str3);
+            }
+        });
+    }
+
+    /* renamed from: lambda$setRadioEncryption$115$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m216lambda$setRadioEncryption$115$nldxjunglejl1MainActivity(final boolean z, final int i, final String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda20
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m215lambda$setRadioEncryption$114$nldxjunglejl1MainActivity(i, str, z);
+            }
+        });
+    }
+
+    /* renamed from: lambda$setRadioEncryption$114$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m215lambda$setRadioEncryption$114$nldxjunglejl1MainActivity(int i, String str, boolean z) {
+        String statusName;
+        String str2;
+        if (i == -2) {
+            if (str == null || str.trim().isEmpty()) {
+                str2 = "Key-set interrupted — will check the radio ENC state after reconnect";
+            } else {
+                str2 = str.trim();
+            }
+            toast(str2);
+            setStatus(str2);
+            if (this.currentTab == 6) {
+                showTab(6);
+                return;
+            }
+            return;
+        }
+        if (i == 0) {
+            String str3 = "Radio encryption off";
+            toast(z ? "🔒 Radio encryption on" : "Radio encryption off");
+            if (z) {
+                str3 = "🔒 Radio encryption on (key in radio)";
+            }
+            setStatus(str3);
+        } else {
+            StringBuilder append = new StringBuilder().append("Radio encryption not set: ");
+            if (str == null || str.trim().isEmpty()) {
+                statusName = FerriteLink.statusName(i);
+            } else {
+                statusName = str.trim();
+            }
+            String sb = append.append(statusName).toString();
+            toast(sb);
+            setStatus(sb);
+        }
+        this.ferrite.jl1Status(new FerriteClient.CommandCallback() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda181
+            @Override // nl.dxjungle.jl1.FerriteClient.CommandCallback
+            public final void onDone(int i2, String str4) {
+                MainActivity.this.m214lambda$setRadioEncryption$113$nldxjunglejl1MainActivity(i2, str4);
+            }
+        });
+    }
+
+    /* renamed from: lambda$setRadioEncryption$113$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m214lambda$setRadioEncryption$113$nldxjunglejl1MainActivity(int i, String str) {
+        this.ui.post(new Runnable() { // from class: nl.dxjungle.jl1.MainActivity$$ExternalSyntheticLambda44
+            @Override // java.lang.Runnable
+            public final void run() {
+                MainActivity.this.m213lambda$setRadioEncryption$112$nldxjunglejl1MainActivity();
+            }
+        });
+    }
+
+    /* renamed from: lambda$setRadioEncryption$112$nl-dxjungle-jl1-MainActivity, reason: not valid java name */
+    /* synthetic */ void m213lambda$setRadioEncryption$112$nldxjunglejl1MainActivity() {
+        if (this.currentTab == 6) {
+            showTab(6);
+        }
+    }
+
+    private View buildBbsTab() {
+        // Chat-style BBS terminal (v0.2.44-test): small
+        // one-line status bar, terminal fills the middle,
+        // thin info line under it, composer [+] [message]
+        // [Send] fixed at the bottom. The + panel overlays
+        // the terminal instead of shifting layout. Radio
+        // room is the primary offgrid route; internet
+        // stays separate. BBS runs on a Jungle PC /
+        // offgrid gateway; app + radio are the client.
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(CREAM);
+        root.setPadding(dp(10), dp(6), dp(10), dp(6));
+        bbsLedRow = new LinearLayout(this);
+        bbsLedRow.setOrientation(LinearLayout.HORIZONTAL);
+        bbsLedRow.setGravity(Gravity.CENTER_VERTICAL);
+        bbsLedRow.setBackground(rounded(
+                Color.parseColor("#0B1F14"), dp(12),
+                Color.parseColor("#2E6B45")));
+        bbsLedRow.setPadding(dp(10), dp(4), dp(10), dp(4));
+        TextView routeLabel = text(bbsShowInternet
+                ? "🌐 Internet" : "📻 Radio", 12,
+                Color.parseColor("#B9E986"));
+        routeLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        bbsLedRow.addView(routeLabel);
+        bbsLeds.clear();
+        for (String name : new String[]{"RADIO", "GATEWAY",
+                "SESSION", "TX", "RX"}) {
+            TextView led = text("● " + name, 11, MUTED);
+            led.setTypeface(Typeface.DEFAULT_BOLD);
+            led.setGravity(Gravity.CENTER);
+            bbsLeds.put(name, led);
+            bbsLedRow.addView(led,
+                    new LinearLayout.LayoutParams(0,
+                            ViewGroup.LayoutParams
+                                    .WRAP_CONTENT, 1f));
+        }
+        root.addView(bbsLedRow,
                 new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(320));
-        termLp.topMargin = dp(8);
-        page.addView(bbsTerminalScroll, termLp);
-        bbsTerminalScroll.post(() -> bbsTerminalScroll
-                .fullScroll(View.FOCUS_DOWN));
+                        dp(36)));
 
-        bbsPromptView = text(bbsPrompt, 13, AMBER);
-        bbsPromptView.setTypeface(Typeface.MONOSPACE);
-        page.addView(bbsPromptView);
-
-        LinearLayout cmdRow = new LinearLayout(this);
-        cmdRow.setOrientation(LinearLayout.HORIZONTAL);
-        cmdRow.setGravity(Gravity.CENTER_VERTICAL);
-        bbsCommandInput = bbsField("", "BBS command, e.g. B");
-        bbsCommandInput.setSingleLine(true);
-        bbsCommandInput.setImeOptions(
-                android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
-        bbsCommandInput.setOnEditorActionListener((v, actionId,
-                event) -> {
-            bbsSendCommandFromInput();
+        // THE terminal: big dark square, most of the
+        // screen, both routes. One view; the text swaps
+        // with the route, scrollback kept per route.
+        ScrollView termScroll = new ScrollView(this);
+        termScroll.setBackground(rounded(
+                Color.parseColor("#0B1F14"), dp(14),
+                Color.parseColor("#2E6B45")));
+        termScroll.setFillViewport(true);
+        TextView term = text(bbsTerminalTextForRoute(),
+                13, TEXT);
+        term.setTypeface(Typeface.MONOSPACE);
+        term.setTextIsSelectable(true);
+        term.setPadding(dp(12), dp(10), dp(12), dp(10));
+        termScroll.addView(term, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Terminal fills the middle; the + panel overlays
+        // its bottom edge instead of pushing layout
+        // around ("niet te veel schuiven").
+        FrameLayout termFrame = new FrameLayout(this);
+        LinearLayout.LayoutParams frameLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        0, 1f);
+        frameLp.topMargin = dp(6);
+        root.addView(termFrame, frameLp);
+        termFrame.addView(termScroll,
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+        bbsRadioTerminalScroll = termScroll;
+        bbsTerminalScroll = termScroll;
+        bbsRadioTerminalView = term;
+        bbsTerminalView = term;
+        termScroll.post(() ->
+                scrollTerminalToBottom(termScroll));
+        term.setOnLongClickListener(v -> {
+            copyBbsTerminalLog();
             return true;
         });
-        LinearLayout.LayoutParams cmdLp =
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cmdLp.rightMargin = dp(8);
-        cmdRow.addView(bbsCommandInput, cmdLp);
-        Button send = chip("Send", true);
-        send.setOnClickListener(v -> bbsSendCommandFromInput());
-        cmdRow.addView(send);
-        page.addView(cmdRow);
 
-        page.addView(text("Internet client for the JungleBBS "
-                + "on dxjungle.nl / your home server. The "
-                + "radio client above is separate: public "
-                + "room only, through a gateway station. "
-                + "Credits: DX Jungle · DXJungle.nl", 12, MUTED));
-        return scroll;
+        // Thin info line directly under the terminal:
+        // last event / connect stage, fixed height.
+        TextView status = text("", 12,
+                Color.parseColor("#14532D"));
+        status.setMaxLines(2);
+        status.setEllipsize(
+                android.text.TextUtils.TruncateAt.END);
+        status.setPadding(dp(2), dp(4), dp(2), dp(2));
+        bbsRadioStatusView = status;
+        bbsStatusView = status;
+        bbsRadioPromptView = status;
+        bbsPromptView = status;
+        root.addView(status,
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(40)));
+
+        // + options panel: scrollable, above the composer,
+        // hidden until + is tapped. Login fields live here
+        // (not in a fixed form), so with the keyboard up
+        // the panel + composer stay above it and the
+        // focused field scrolls into view.
+        bbsOptionsScroll = new ScrollView(this);
+        bbsOptionsScroll.setBackground(rounded(CREAM_PANEL,
+                dp(14), CREAM_LINE));
+        bbsOptionsPanel = new LinearLayout(this);
+        bbsOptionsPanel.setOrientation(
+                LinearLayout.VERTICAL);
+        bbsOptionsPanel.setPadding(dp(12), dp(8),
+                dp(12), dp(10));
+        bbsOptionsScroll.addView(bbsOptionsPanel);
+        FrameLayout.LayoutParams optLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(320), Gravity.BOTTOM);
+        optLp.setMargins(dp(6), 0, dp(6), dp(6));
+        termFrame.addView(bbsOptionsScroll, optLp);
+        bbsOptionsScroll.setVisibility(bbsOptionsOpen
+                ? View.VISIBLE : View.GONE);
+        buildBbsOptions(bbsOptionsPanel);
+
+        // Composer row, identical to chat: + / pill / Send.
+        LinearLayout composerRow = new LinearLayout(this);
+        composerRow.setOrientation(LinearLayout.HORIZONTAL);
+        composerRow.setGravity(Gravity.CENTER_VERTICAL);
+        composerRow.setPadding(0, dp(6), 0, dp(2));
+        bbsPlusButton = new Button(this);
+        bbsPlusButton.setText(bbsOptionsOpen ? "−" : "+");
+        bbsPlusButton.setTextSize(20);
+        bbsPlusButton.setAllCaps(false);
+        bbsPlusButton.setSingleLine(true);
+        bbsPlusButton.setMinWidth(0);
+        bbsPlusButton.setMinimumWidth(0);
+        bbsPlusButton.setPadding(dp(14), dp(4),
+                dp(14), dp(6));
+        bbsPlusButton.setTextColor(INK);
+        bbsPlusButton.setTypeface(Typeface.DEFAULT_BOLD);
+        bbsPlusButton.setBackground(rounded(CREAM_PANEL,
+                dp(22), CREAM_LINE));
+        bbsPlusButton.setContentDescription(
+                "BBS options — commands, route and login");
+        bbsPlusButton.setOnClickListener(v -> {
+            bbsOptionsOpen = !bbsOptionsOpen;
+            if (bbsOptionsScroll != null) {
+                bbsOptionsScroll.setVisibility(
+                        bbsOptionsOpen ? View.VISIBLE
+                                : View.GONE);
+            }
+            bbsPlusButton.setText(
+                    bbsOptionsOpen ? "−" : "+");
+            refreshBbsOptions();
+        });
+        LinearLayout.LayoutParams plusLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        plusLp.rightMargin = dp(8);
+        composerRow.addView(bbsPlusButton, plusLp);
+
+        EditText input = new EditText(this);
+        input.setHint(bbsComposerHint());
+        input.setTextColor(INK);
+        input.setHintTextColor(INK_MUTED);
+        input.setBackground(rounded(CREAM_PANEL, dp(22),
+                CREAM_LINE));
+        input.setPadding(dp(16), dp(10), dp(16), dp(10));
+        input.setSingleLine(true);
+        input.setImeOptions(android.view.inputmethod
+                .EditorInfo.IME_ACTION_SEND);
+        input.setOnEditorActionListener((v, actionId,
+                event) -> {
+            bbsComposerSend();
+            return true;
+        });
+        keepBbsFieldVisible(input);
+        bbsCommandInput = input;
+        bbsRadioCommandInput = input;
+        composerRow.addView(input,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f));
+
+        bbsSendButton = new Button(this);
+        bbsSendButton.setText("Send");
+        bbsSendButton.setAllCaps(false);
+        bbsSendButton.setSingleLine(true);
+        bbsSendButton.setMinWidth(0);
+        bbsSendButton.setMinimumWidth(0);
+        bbsSendButton.setPadding(dp(18), dp(10),
+                dp(18), dp(10));
+        bbsSendButton.setTextColor(YELLOW_TEXT);
+        bbsSendButton.setTypeface(Typeface.DEFAULT_BOLD);
+        bbsSendButton.setBackground(rounded(YELLOW, dp(22)));
+        bbsSendButton.setOnClickListener(
+                v -> bbsComposerSend());
+        LinearLayout.LayoutParams sendLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        sendLp.leftMargin = dp(8);
+        composerRow.addView(bbsSendButton, sendLp);
+        root.addView(composerRow);
+
+        if (bbsShowInternet) {
+            setBbsStatus(bbsStatusText);
+            if (bbsPromptView != null) {
+                bbsPromptView.setText(bbsPrompt);
+            }
+        } else {
+            refreshBbsRadioUi();
+        }
+        refreshBbsLeds();
+        refreshBbsOptions();
+        return root;
     }
 
-    // -------------------------------------- BBS via JL1 radio
+    /** Terminal text for the route on screen. */
+    private String bbsTerminalTextForRoute() {
+        if (bbsShowInternet) {
+            return bbsTerminal.length() == 0
+                    ? "JungleBBS terminal (internet) — "
+                            + "tap + and log in.\n"
+                            + "Commands: B M U O L F N G S "
+                            + "H Q, AREA, LIST, READ <id>, "
+                            + "POST, REPLY <id>, SEND. "
+                            + "While writing, a line with "
+                            + "just . saves, /cancel aborts."
+                    : bbsTerminal.toString();
+        }
+        return bbsRadioTerminal.length() == 0
+                ? "JUNGLE PUBLIC ROOM — not connected "
+                        + "yet, no login needed.\n"
+                        + "1. Gateway station on, same "
+                        + "frequency, ENC off.\n"
+                        + "2. Tap + , check the gateway ID "
+                        + "(login@19XX01-1), tap Connect "
+                        + "— or just type CONNECT below.\n"
+                        + "3. LIST / READ / POST — leave a "
+                        + "message for the station."
+                : bbsRadioTerminal.toString();
+    }
+
+    private String bbsComposerHint() {
+        if (bbsShowInternet) {
+            return bbsClient != null
+                    && bbsClient.hasSession()
+                    ? "BBS command, e.g. B"
+                    : "Tap + to log in, then type B";
+        }
+        if (bbsConnectInFlight()) {
+            return "Connecting… (BYE cancels)";
+        }
+        return bbsRadioSession.connected
+                ? "BBS command, e.g. LIST"
+                : "Type CONNECT, or tap + for options";
+    }
+
+    /** Composer Send: route decides the existing client. */
+    private void bbsComposerSend() {
+        if (bbsShowInternet) {
+            bbsSendCommandFromInput();
+        } else {
+            bbsRadioCommandFromInput();
+        }
+    }
+
     /**
-     * Radio section of the BBS tab (v0.2.24): gateway field
-     * (login@CALL accepted), own TX identity, Connect via
-     * radio, terminal, command input + LIST/HELP/POST/MORE/
-     * BYE quick buttons. Public room only; ENC must be off.
+     * Keep a BBS field visible above the keyboard: the
+     * root already pads for the IME inset (chat mechanic),
+     * and the focused field scrolls itself into the
+     * options panel once the keyboard has settled. Field
+     * bug 2026-12-31: keyboard slid over the login field.
      */
-    private void buildRadioBbsSection(LinearLayout page) {
-        page.addView(sectionTitle(
-                "📻 BBS via Monkey Talkie (gateway)"));
-        page.addView(text("Public room via the ether — "
-                + "offgrid, no login needed. Connect goes "
-                + "straight over JL1 radio to a gateway "
-                + "station (a member's JungleLink Studio + "
-                + "radio at the home station, gateway "
-                + "switched on): the room sees your station "
-                + "and you can read and leave messages "
-                + "(POST). Your Monkey Talkie keys itself "
-                + "on its JL1 frequency (usually 434.750 FM, "
-                + "same as the gateway). Everything is "
-                + "public — anyone listening can read it; "
-                + "no private mail, and your callsign is a "
-                + "claim, not a login. ENC must be off.",
-                13, MUTED));
-        bbsRadioIdentityView = text("", 14, GREEN2);
-        page.addView(bbsRadioIdentityView);
+    private void keepBbsFieldVisible(EditText field) {
+        field.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) scrollBbsFieldIntoView(field);
+        });
+        field.setOnClickListener(
+                v -> scrollBbsFieldIntoView(field));
+    }
+
+    private void scrollBbsFieldIntoView(View field) {
+        if (field == null) return;
+        field.postDelayed(() -> {
+            if (bbsOptionsScroll != null
+                    && bbsOptionsOpen
+                    && field.getParent() != null) {
+                int[] fieldLoc = new int[2];
+                int[] scrollLoc = new int[2];
+                field.getLocationOnScreen(fieldLoc);
+                bbsOptionsScroll.getLocationOnScreen(
+                        scrollLoc);
+                int target = bbsOptionsScroll.getScrollY()
+                        + fieldLoc[1] - scrollLoc[1]
+                        - dp(12);
+                bbsOptionsScroll.smoothScrollTo(0,
+                        Math.max(0, target));
+            }
+            field.requestRectangleOnScreen(
+                    new android.graphics.Rect(0, 0,
+                            field.getWidth(),
+                            field.getHeight()), false);
+        }, 320);
+    }
+
+    /**
+     * + options panel content for the current route:
+     * route switch, command buttons (enabled only when
+     * they can really run, hint says why not), login
+     * settings, clear terminal. One route, no duplicate
+     * chips row.
+     */
+    private void buildBbsOptions(LinearLayout panel) {
+        LinearLayout routeRow = new LinearLayout(this);
+        routeRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button radioRoute = chatChip(
+                "📻 Radio room (offgrid)", !bbsShowInternet);
+        Button internetRoute = chatChip(
+                "🌐 Internet (separate)", bbsShowInternet);
+        radioRoute.setOnClickListener(v -> {
+            bbsShowInternet = false;
+            showTab(TAB_BBS);
+        });
+        internetRoute.setOnClickListener(v -> {
+            bbsShowInternet = true;
+            showTab(TAB_BBS);
+        });
+        routeRow.addView(radioRoute);
+        routeRow.addView(internetRoute);
+        panel.addView(routeRow);
+        panel.addView(text(bbsShowInternet
+                ? "Full JungleBBS over the internet. "
+                        + "Separate from the radio room: "
+                        + "that one needs no login at all."
+                : "Public room via the ether — offgrid, "
+                        + "no login. BBS on a Jungle PC / "
+                        + "offgrid gateway; app + Monkey "
+                        + "Talkie are the on-air terminal. "
+                        + "Public traffic, ENC off, same "
+                        + "frequency as the gateway "
+                        + "(usually 434.750 FM).",
+                12, INK_MUTED));
+
+        bbsOptionButtons.clear();
+        bbsOptionHints.clear();
+        if (bbsShowInternet) {
+            buildBbsInternetOptions(panel);
+        } else {
+            buildBbsRadioOptions(panel);
+        }
+        CheckBox debugBox = new CheckBox(this);
+        debugBox.setText("Debug info in terminal");
+        debugBox.setTextColor(INK);
+        debugBox.setChecked(bbsDebugOn());
+        debugBox.setOnCheckedChangeListener((v, checked) -> {
+            bbsDebugEnabled = checked;
+            prefs.edit().putBoolean("bbsDebug", checked)
+                    .apply();
+            bbsDebug(bbsShowInternet,
+                    "debug " + (checked ? "on" : "off"));
+        });
+        panel.addView(debugBox);
+        Button copyLog = actionButton(
+                "📋 Copy terminal log");
+        copyLog.setOnClickListener(
+                v -> copyBbsTerminalLog());
+        panel.addView(copyLog);
+        Button clear = actionButton("🧹 Clear terminal");
+        clear.setOnClickListener(v -> {
+            if (bbsShowInternet) {
+                bbsTerminal.setLength(0);
+            } else {
+                bbsRadioTerminal.setLength(0);
+            }
+            if (bbsTerminalView != null) {
+                bbsTerminalView.setText(
+                        bbsTerminalTextForRoute());
+            }
+        });
+        panel.addView(clear);
+    }
+
+    /** One + option row: button + honest hint when off. */
+    private void addBbsOption(LinearLayout panel,
+                              String key, String label,
+                              Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        Button b = actionButton(label);
+        b.setOnClickListener(v -> action.run());
+        row.addView(b, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView hint = text("", 12, INK_MUTED);
+        hint.setPadding(dp(8), 0, 0, 0);
+        row.addView(hint);
+        panel.addView(row);
+        bbsOptionButtons.put(key, b);
+        bbsOptionHints.put(key, hint);
+    }
+
+    private void buildBbsRadioOptions(LinearLayout panel) {
+        bbsRadioIdentityView = text("", 13,
+                Color.parseColor("#14532D"));
+        panel.addView(bbsRadioIdentityView);
         refreshBbsRadioIdentity();
         if (connectionMode == 1 && bt.isReady()
                 && !ferrite.hasJl1Bbs()) {
-            page.addView(text("⚠ This Monkey Talkie firmware "
-                    + "is too old for BBS via radio: update "
-                    + "it to a JL1 Chat Edition with JL1 BBS "
-                    + "frames (caps bit 16), then reconnect. "
-                    + "Nothing is sent meanwhile.", 14, AMBER));
+            panel.addView(text("⚠ This Monkey Talkie "
+                    + "firmware is too old for BBS via "
+                    + "radio: update it to a JL1 Chat "
+                    + "Edition with JL1 BBS frames (caps "
+                    + "bit 16), then reconnect. Nothing "
+                    + "is sent meanwhile.", 14, AMBER));
         }
-        page.addView(text("Gateway radio ID / DX Jungle ID "
-                + "(e.g. login@19XX01)", 13, MUTED));
+        panel.addView(text("Gateway radio ID (e.g. "
+                + "login@19XX01-1)", 12, INK_MUTED));
         bbsRadioGatewayInput = bbsField(
                 prefs.getString("bbsRadioGateway", ""),
                 "login@19XX01");
         bbsRadioGatewayInput.setSingleLine(true);
-        page.addView(bbsRadioGatewayInput);
+        keepBbsFieldVisible(bbsRadioGatewayInput);
+        panel.addView(bbsRadioGatewayInput);
         bbsLegacyGrantBox = new CheckBox(this);
         bbsLegacyGrantBox.setText("Legacy online grant "
                 + "instead (optional, needs internet "
-                + "login below)");
-        bbsLegacyGrantBox.setTextColor(TEXT);
+                + "login)");
+        bbsLegacyGrantBox.setTextColor(INK);
         bbsLegacyGrantBox.setChecked(prefs.getBoolean(
                 "bbsLegacyGrant", false));
         bbsLegacyGrantBox.setOnCheckedChangeListener(
                 (v, checked) -> {
-                    // Toggling the route mid-connect used to
-                    // leave a public session pending under a
-                    // ticked legacy box (confusing state).
-                    // The box is disabled while pending (see
-                    // refreshBbsRadioUi); this guard covers
-                    // any race: revert, do not persist.
                     if (bbsRadioSession.pending()
                             || bbsPublicSession.active()
                             || bbsRadioBusy) {
@@ -7086,135 +8759,447 @@ public class MainActivity extends Activity {
                             "bbsLegacyGrant", checked)
                             .apply();
                 });
-        page.addView(bbsLegacyGrantBox);
-        LinearLayout connectRow = new LinearLayout(this);
-        connectRow.setOrientation(LinearLayout.HORIZONTAL);
+        panel.addView(bbsLegacyGrantBox);
+
         bbsRadioConnectButton = actionButton(
-                bbsRadioSession.connected
-                        ? "Disconnect (BYE)"
-                        : "Connect via Monkey Talkie");
-        bbsRadioConnectButton.setOnClickListener(v -> {
-            if (bbsPublicSession.connected()) {
-                bbsPublicCommand("BYE");
-            } else if (bbsRadioSession.connected) {
-                bbsRadioRequest("close", "");
-            } else if (bbsLegacyGrant()) {
-                bbsRadioRequest("connect", "");
-            } else {
-                bbsPublicConnect();
-            }
-        });
-        LinearLayout.LayoutParams connectLp =
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        connectLp.rightMargin = dp(8);
-        connectRow.addView(bbsRadioConnectButton, connectLp);
+                "Connect via Monkey Talkie");
+        bbsRadioConnectButton.setOnClickListener(
+                v -> bbsRadioConnectAction());
+        panel.addView(bbsRadioConnectButton);
         bbsGatewaysButton = actionButton("Active gateways");
         bbsGatewaysButton.setOnClickListener(
                 v -> bbsRadioListGateways());
-        connectRow.addView(bbsGatewaysButton,
-                new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        page.addView(connectRow);
+        panel.addView(bbsGatewaysButton);
 
-        bbsRadioStatusView = text(bbsRadioStatusText, 14,
-                GREEN2);
-        bbsRadioStatusView.setPadding(0, dp(8), 0, dp(4));
-        page.addView(bbsRadioStatusView);
-
-        LinearLayout quickRow = new LinearLayout(this);
-        quickRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] quick = {"LIST", "HELP", "POST", "MORE",
-                "BYE"};
-        bbsRadioQuickButtons.clear();
-        for (String cmd : quick) {
-            Button b = chip(cmd, false);
-            b.setOnClickListener(v -> {
-                // Public room: POST <text> is one command,
-                // so prefill instead of sending bare POST.
-                if ("POST".equals(cmd)
-                        && bbsPublicSession.connected()
-                        && bbsRadioCommandInput != null) {
-                    bbsRadioCommandInput.setText("POST ");
-                    bbsRadioCommandInput.setSelection(5);
-                    bbsRadioCommandInput.requestFocus();
-                    setBbsRadioStatus("Type your message "
-                            + "after POST, then Send — it "
-                            + "stays in the public room");
-                } else {
-                    bbsRadioCommand(cmd);
-                }
-            });
-            bbsRadioQuickButtons.put(cmd, b);
-            quickRow.addView(b);
-        }
-        page.addView(quickRow);
-        page.addView(text("LIST bulletins · POST new message "
-                + "(subject, lines, single . saves, /cancel "
-                + "aborts) · READ <id> · REPLY <id> · AREA "
-                + "GENERAL · MORE next part · BYE disconnect",
-                12, MUTED));
-
-        bbsRadioTerminalScroll = new ScrollView(this);
-        bbsRadioTerminalScroll.setBackground(
-                rounded(TILE, dp(10), LINE));
-        bbsRadioTerminalView = text(
-                bbsRadioTerminal.length() == 0
-                        ? "JUNGLE PUBLIC ROOM — not connected "
-                                + "yet, no login needed.\n"
-                                + "1. Gateway station on, same "
-                                + "frequency, ENC off.\n"
-                                + "2. Enter the gateway ID "
-                                + "(login@19XX01-1) and tap "
-                                + "Connect via Monkey Talkie.\n"
-                                + "3. LIST / READ / POST — leave "
-                                + "a message for the station."
-                        : bbsRadioTerminal.toString(),
-                13, TEXT);
-        bbsRadioTerminalView.setTypeface(Typeface.MONOSPACE);
-        bbsRadioTerminalView.setTextIsSelectable(true);
-        bbsRadioTerminalView.setPadding(dp(10), dp(8),
-                dp(10), dp(8));
-        bbsRadioTerminalScroll.addView(bbsRadioTerminalView);
-        LinearLayout.LayoutParams termLp =
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(280));
-        termLp.topMargin = dp(8);
-        page.addView(bbsRadioTerminalScroll, termLp);
-        bbsRadioTerminalScroll.post(() -> bbsRadioTerminalScroll
-                .fullScroll(View.FOCUS_DOWN));
-
-        bbsRadioPromptView = text(bbsRadioSession.prompt, 13,
-                AMBER);
-        bbsRadioPromptView.setTypeface(Typeface.MONOSPACE);
-        page.addView(bbsRadioPromptView);
-
-        LinearLayout cmdRow = new LinearLayout(this);
-        cmdRow.setOrientation(LinearLayout.HORIZONTAL);
-        cmdRow.setGravity(Gravity.CENTER_VERTICAL);
-        bbsRadioCommandInput = bbsField("",
-                "BBS command, e.g. LIST");
-        bbsRadioCommandInput.setSingleLine(true);
-        bbsRadioCommandInput.setImeOptions(
-                android.view.inputmethod.EditorInfo
-                        .IME_ACTION_SEND);
-        bbsRadioCommandInput.setOnEditorActionListener(
-                (v, actionId, event) -> {
-                    bbsRadioCommandFromInput();
-                    return true;
+        panel.addView(text("Commands", 13, INK_MUTED));
+        addBbsOption(panel, "CONNECT",
+                "🔌 Connect / login (no account)",
+                this::bbsRadioConnectAction);
+        addBbsOption(panel, "LIST", "📋 LIST — messages",
+                () -> bbsRadioCommand("LIST"));
+        addBbsOption(panel, "READ", "📖 READ <id>…",
+                () -> prefillBbsComposer("READ "));
+        addBbsOption(panel, "POST", "✍ POST <text>…",
+                () -> {
+                    if (bbsPublicSession.connected()) {
+                        prefillBbsComposer("POST ");
+                        setBbsRadioStatus("Type your "
+                                + "message after POST, "
+                                + "then Send — it stays "
+                                + "in the public room");
+                    } else {
+                        bbsRadioCommand("POST");
+                    }
                 });
-        LinearLayout.LayoutParams cmdLp =
+        addBbsOption(panel, "MORE", "⏩ MORE — next part",
+                () -> bbsRadioCommand("MORE"));
+        addBbsOption(panel, "HELP", "❓ HELP",
+                () -> bbsRadioCommand("HELP"));
+        addBbsOption(panel, "BYE",
+                "👋 BYE — disconnect / cancel",
+                () -> bbsRadioConnectAction());
+    }
+
+    private void buildBbsInternetOptions(
+            LinearLayout panel) {
+        panel.addView(text("Server", 12, INK_MUTED));
+        bbsServerInput = bbsField(
+                prefs.getString("bbsServer",
+                        BbsClient.DEFAULT_BASE_URL),
+                "https://dxjungle.nl");
+        bbsServerInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        bbsServerInput.setSingleLine(true);
+        keepBbsFieldVisible(bbsServerInput);
+        panel.addView(bbsServerInput);
+        TextView cleartextWarning = text("", 13, AMBER);
+        panel.addView(cleartextWarning);
+        Runnable refreshWarning = () -> {
+            String normalized = BbsClient.normalizeBaseUrl(
+                    bbsServerInput.getText().toString());
+            if (normalized == null) {
+                cleartextWarning.setText("⚠ That server "
+                        + "address does not look right yet.");
+            } else if (BbsClient.isCleartext(normalized)) {
+                cleartextWarning.setText("⚠ Plain HTTP: "
+                        + "your password crosses the "
+                        + "network unencrypted. Only use "
+                        + "this for your own home server "
+                        + "on your LAN"
+                        + (BbsClient.isLocalHost(normalized)
+                                ? "." : " — this address is "
+                                        + "not on a local "
+                                        + "network!"));
+            } else {
+                cleartextWarning.setText("");
+            }
+        };
+        bbsServerInput.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence s, int a, int b,
+                            int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence s, int a, int b,
+                            int c) {
+                        refreshWarning.run();
+                    }
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) { }
+                });
+        refreshWarning.run();
+        panel.addView(text("Home server? Enter its "
+                + "address, e.g. http://192.168.1.10:8080 "
+                + "— same DX Jungle login as the website.",
+                12, INK_MUTED));
+        panel.addView(text("Username", 12, INK_MUTED));
+        bbsUserInput = bbsField(
+                prefs.getString("bbsUser", ""),
+                "DX Jungle username");
+        bbsUserInput.setSingleLine(true);
+        keepBbsFieldVisible(bbsUserInput);
+        panel.addView(bbsUserInput);
+        panel.addView(text("Password", 12, INK_MUTED));
+        boolean remember = prefs.getBoolean("bbsRemember",
+                false) && bbsSecrets.hasRemembered();
+        bbsPassInput = bbsField(
+                remember ? bbsSecrets.remembered() : "",
+                "DX Jungle password");
+        bbsPassInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        bbsPassInput.setSingleLine(true);
+        keepBbsFieldVisible(bbsPassInput);
+        panel.addView(bbsPassInput);
+        bbsRememberBox = new CheckBox(this);
+        bbsRememberBox.setText("Remember password on "
+                + "this phone (encrypted, Android "
+                + "Keystore)");
+        bbsRememberBox.setTextColor(INK);
+        bbsRememberBox.setChecked(remember);
+        bbsRememberBox.setOnCheckedChangeListener(
+                (v, checked) -> {
+                    if (!checked) {
+                        bbsSecrets.clear();
+                        prefs.edit().putBoolean(
+                                "bbsRemember", false)
+                                .apply();
+                    }
+                });
+        panel.addView(bbsRememberBox);
+
+        LinearLayout loginRow = new LinearLayout(this);
+        loginRow.setOrientation(LinearLayout.HORIZONTAL);
+        bbsLoginButton = actionButton(bbsClient != null
+                && bbsClient.hasSession()
+                ? "Reconnect" : "Login");
+        bbsLoginButton.setOnClickListener(v -> bbsLogin(
+                bbsServerInput.getText().toString(),
+                bbsUserInput.getText().toString(),
+                bbsPassInput.getText().toString(),
+                bbsRememberBox.isChecked()));
+        LinearLayout.LayoutParams loginLp =
                 new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        cmdLp.rightMargin = dp(8);
-        cmdRow.addView(bbsRadioCommandInput, cmdLp);
-        Button send = chip("Send", true);
-        send.setOnClickListener(
-                v -> bbsRadioCommandFromInput());
-        cmdRow.addView(send);
-        page.addView(cmdRow);
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f);
+        loginLp.rightMargin = dp(8);
+        loginRow.addView(bbsLoginButton, loginLp);
+        Button logout = actionButton("Logout");
+        logout.setOnClickListener(v -> bbsLogout(
+                bbsPassInput, bbsRememberBox));
+        loginRow.addView(logout,
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f));
+        panel.addView(loginRow);
+
+        panel.addView(text("Commands", 13, INK_MUTED));
+        String[][] quick = {
+                {"B", "📋 B — bulletins"},
+                {"M", "✉ M — mail"},
+                {"O", "👥 O — who is on"},
+                {"L", "🕐 L — last callers"},
+                {"H", "❓ H — help"},
+                {"Q", "👋 Q — bye"}};
+        for (String[] q : quick) {
+            final String cmd = q[0];
+            addBbsOption(panel, cmd, q[1],
+                    () -> bbsSendCommand(cmd));
+        }
+        Button reporter = actionButton("📡 Signal "
+                + "Reporter (latest PSK spots)");
+        reporter.setOnClickListener(
+                v -> bbsSignalReporter());
+        panel.addView(reporter);
+        panel.addView(text("Internet client for the "
+                + "JungleBBS on dxjungle.nl / your home "
+                + "server. Credits: DX Jungle · "
+                + "DXJungle.nl", 12, INK_MUTED));
+    }
+
+    /** Prefill composer + focus, keyboard up, + closes. */
+    private void prefillBbsComposer(String text) {
+        if (bbsRadioCommandInput == null) return;
+        bbsOptionsOpen = false;
+        if (bbsOptionsScroll != null) {
+            bbsOptionsScroll.setVisibility(View.GONE);
+        }
+        if (bbsPlusButton != null) {
+            bbsPlusButton.setText("+");
+        }
+        bbsRadioCommandInput.setText(text);
+        bbsRadioCommandInput.setSelection(text.length());
+        bbsRadioCommandInput.requestFocus();
+        InputMethodManager imm = (InputMethodManager)
+                getSystemService(
+                        Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(bbsRadioCommandInput,
+                    InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    /**
+     * Paint + options enabled/hint from real state
+     * (BbsTerminalState.optionEnabled/Hint): nothing
+     * looks dead, the hint says why it is off.
+     */
+    private void refreshBbsOptions() {
+        if (bbsOptionButtons.isEmpty()) return;
+        boolean btReady = connectionMode == 1
+                && bt.isReady() && ferrite.hasJl1Bbs();
+        boolean connecting = bbsConnectInFlight();
+        boolean connected = bbsPublicSession.connected()
+                || bbsRadioSession.connected;
+        boolean pending = bbsRadioSession.pending()
+                || bbsRadioBusy || bbsBusy;
+        boolean more = bbsRadioSession.more
+                || bbsPublicSession.more();
+        boolean loggedIn = bbsClient != null
+                && bbsClient.hasSession();
+        for (java.util.Map.Entry<String, Button> e
+                : bbsOptionButtons.entrySet()) {
+            String key = e.getKey();
+            // Internet quick letters share the session
+            // rule; map them onto LIST for the state fn.
+            String probe = bbsShowInternet
+                    && key.length() == 1
+                    && !"Q".equals(key) ? "LIST"
+                    : bbsShowInternet && "Q".equals(key)
+                            ? "BYE" : key;
+            boolean enabled = BbsTerminalState
+                    .optionEnabled(probe, bbsShowInternet,
+                            btReady, connecting, connected,
+                            pending, more, loggedIn);
+            e.getValue().setEnabled(enabled);
+            e.getValue().setAlpha(enabled ? 1f : 0.45f);
+            TextView hint = bbsOptionHints.get(key);
+            if (hint != null) {
+                hint.setText(BbsTerminalState.optionHint(
+                        probe, bbsShowInternet, btReady,
+                        connecting, connected, pending,
+                        more, loggedIn));
+            }
+        }
+        if (bbsRadioCommandInput != null) {
+            bbsRadioCommandInput.setHint(bbsComposerHint());
+        }
+    }
+
+    // ---- Connect stages (v0.2.44-test) ----
+    // Every transition is logged to the terminal and the
+    // status line ticks the elapsed seconds, so CONNECT
+    // visibly shows what it is doing. Stages come from
+    // the existing client events only.
+    private boolean bbsConnectInFlight() {
+        return BbsTerminalState.connectBusy(bbsConnectStage)
+                || bbsPublicSession.active()
+                        && !bbsPublicSession.connected()
+                || bbsRadioSession.pending()
+                        && !bbsRadioSession.connected;
+    }
+
+    private long bbsConnectElapsedMs() {
+        return bbsConnectStartedAtMs <= 0 ? 0
+                : System.currentTimeMillis()
+                        - bbsConnectStartedAtMs;
+    }
+
+    private void bbsConnectStage(
+            BbsTerminalState.ConnectStage stage,
+            boolean logToTerminal) {
+        if (stage == BbsTerminalState.ConnectStage.QUEUED
+                && !BbsTerminalState.connectBusy(
+                        bbsConnectStage)) {
+            bbsConnectStartedAtMs =
+                    System.currentTimeMillis();
+        }
+        bbsConnectStage = stage;
+        String line = BbsTerminalState.connectStageLine(
+                stage, bbsConnectGateway,
+                bbsRadioIdentity(), bbsConnectElapsedMs());
+        if (logToTerminal && !line.isEmpty()) {
+            bbsRadioAppend(line);
+        }
+        if (!line.isEmpty()) {
+            setBbsRadioStatus(line);
+        }
+        if (BbsTerminalState.connectBusy(stage)) {
+            startBbsConnectTicker();
+        } else {
+            stopBbsConnectTicker();
+        }
         refreshBbsRadioUi();
+    }
+
+    private void startBbsConnectTicker() {
+        if (bbsConnectTicker != null) return;
+        bbsConnectTicker = new Runnable() {
+            @Override public void run() {
+                if (!bbsConnectInFlight()) {
+                    bbsConnectTicker = null;
+                    return;
+                }
+                long elapsed = bbsConnectElapsedMs();
+                String line = BbsTerminalState
+                        .connectStageLine(bbsConnectStage,
+                                bbsConnectGateway,
+                                bbsRadioIdentity(),
+                                elapsed);
+                if (!line.isEmpty()) {
+                    setBbsRadioStatus(line);
+                }
+                // Terminal heartbeat every ~15 s so a
+                // long wait is visible there too.
+                if (elapsed > 0
+                        && elapsed / 1000 % 15 == 0
+                        && elapsed / 1000
+                                != bbsConnectLastTickSec) {
+                    bbsConnectLastTickSec = elapsed / 1000;
+                    bbsRadioAppend(line);
+                }
+                if (bbsRadioConnectButton != null) {
+                    bbsRadioConnectButton.setText(
+                            "✕ Cancel connect ("
+                                    + elapsed / 1000
+                                    + " s)");
+                }
+                ui.postDelayed(this, 1000);
+            }
+        };
+        ui.postDelayed(bbsConnectTicker, 1000);
+    }
+
+    private void stopBbsConnectTicker() {
+        if (bbsConnectTicker != null) {
+            ui.removeCallbacks(bbsConnectTicker);
+            bbsConnectTicker = null;
+        }
+        bbsConnectLastTickSec = -1;
+    }
+
+
+    /** Connect/disconnect button + CONNECT/LOGIN command. */
+    private void bbsRadioConnectAction() {
+        if (bbsConnectInFlight()
+                && !bbsPublicSession.connected()
+                && !bbsRadioSession.connected) {
+            // BYE/cancel during a connect attempt: stop
+            // locally, say so in the terminal. Nothing
+            // else is sent; a late WELCOME for the
+            // cancelled attempt is ignored by the reset
+            // session.
+            String gw = bbsConnectGateway;
+            resetBbsRadio("");
+            bbsConnectGateway = gw;
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.CANCELLED,
+                    true);
+            refreshBbsRadioUi();
+            return;
+        }
+        if (bbsPublicSession.connected()) {
+            bbsPublicCommand("BYE");
+        } else if (bbsRadioSession.connected) {
+            bbsRadioRequest("close", "");
+        } else if (bbsLegacyGrant()) {
+            bbsRadioRequest("connect", "");
+        } else {
+            bbsPublicConnect();
+        }
+        refreshBbsLeds();
+    }
+
+    /**
+     * Paint the terminal LED row from real state only
+     * (BbsTerminalState): BT link, gateway answered,
+     * session connected, recent TX/RX activity.
+     */
+    private void refreshBbsLeds() {
+        if (bbsLeds.isEmpty()) return;
+        boolean connecting = bbsPublicSession.active()
+                && !bbsPublicSession.connected()
+                || bbsRadioSession.pending();
+        boolean connected = bbsPublicSession.connected()
+                || bbsRadioSession.connected;
+        BbsTerminalState.Leds leds = BbsTerminalState.leds(
+                connectionMode == 1 && bt.isReady(),
+                connectionMode == 1 && ferrite.hasJl1Bbs(),
+                connecting, connected,
+                bbsGatewayHeard || connected,
+                bbsPublicSession.pending()
+                        || bbsRadioSession.pending(),
+                bbsTxOutcome, bbsLastTxAtMs, bbsLastRxAtMs,
+                System.currentTimeMillis());
+        paintLed("RADIO", leds.radio);
+        paintLed("GATEWAY", leds.gateway);
+        paintLed("SESSION", leds.session);
+        paintLed("TX", leds.tx);
+        paintLed("RX", leds.rx);
+    }
+
+    private void paintLed(String name,
+                          BbsTerminalState.Led led) {
+        TextView view = bbsLeds.get(name);
+        if (view == null) return;
+        int color;
+        switch (led) {
+            case ON: color = GREEN2; break;
+            case WAIT: color = AMBER; break;
+            case BAD: color = Color.parseColor("#F87171");
+                break;
+            default: color = Color.parseColor("#5B7263");
+        }
+        view.setTextColor(color);
+    }
+
+    /**
+     * Terminal scroll: follow new output only when the
+     * reader is already at the bottom (chat scroll-fix
+     * rule), so scrolling back to read is never yanked.
+     */
+    private void appendTerminalKeepingPosition(
+            ScrollView scroll, Runnable update) {
+        if (scroll == null) { update.run(); return; }
+        View child = scroll.getChildCount() > 0
+                ? scroll.getChildAt(0) : null;
+        boolean atBottom = child == null
+                || scroll.getScrollY() + scroll.getHeight()
+                >= child.getHeight() - dp(48);
+        int keepY = scroll.getScrollY();
+        update.run();
+        scroll.post(() -> {
+            if (atBottom) {
+                scrollTerminalToBottom(scroll);
+            } else {
+                scroll.scrollTo(0, keepY);
+            }
+        });
+    }
+
+    private void scrollTerminalToBottom(ScrollView scroll) {
+        if (scroll != null) {
+            scroll.fullScroll(View.FOCUS_DOWN);
+        }
     }
 
     /** Own TX identity for BBS via radio ("" = unknown). */
@@ -7335,7 +9320,8 @@ public class MainActivity extends Activity {
 
     private void setBbsRadioStatus(String status) {
         bbsRadioStatusText = status;
-        if (bbsRadioStatusView != null) {
+        if (bbsRadioStatusView != null
+                && !bbsShowInternet) {
             bbsRadioStatusView.setText(bbsRadioStateLine()
                     + "\n" + status);
         }
@@ -7354,14 +9340,50 @@ public class MainActivity extends Activity {
             bbsRadioTerminal.delete(0,
                     bbsRadioTerminal.length() - 50000);
         }
-        if (bbsRadioTerminalView != null) {
-            bbsRadioTerminalView.setText(
-                    bbsRadioTerminal.toString());
-            if (bbsRadioTerminalScroll != null) {
-                bbsRadioTerminalScroll.post(
-                        () -> bbsRadioTerminalScroll
-                                .fullScroll(View.FOCUS_DOWN));
-            }
+        if (bbsRadioTerminalView != null
+                && !bbsShowInternet) {
+            appendTerminalKeepingPosition(
+                    bbsRadioTerminalScroll,
+                    () -> bbsRadioTerminalView.setText(
+                            bbsRadioTerminal.toString()));
+        }
+    }
+
+    /** Debug lines on/off (default on, persistent). */
+    private boolean bbsDebugOn() {
+        if (bbsDebugEnabled == null) {
+            bbsDebugEnabled = prefs.getBoolean(
+                    "bbsDebug", true);
+        }
+        return bbsDebugEnabled;
+    }
+
+    /**
+     * Debug line into the route terminal (v0.2.44-test):
+     * time + route + exact event, secrets stripped by
+     * BbsTerminalState. For comparing app behaviour with
+     * the gateway side while debugging together.
+     */
+    private void bbsDebug(boolean internet, String event) {
+        if (!bbsDebugOn()) return;
+        String time = new SimpleDateFormat("HH:mm:ss",
+                Locale.US).format(new Date());
+        String line = BbsTerminalState.debugLine(time,
+                internet ? "internet" : "radio", event);
+        if (internet) bbsAppend(line);
+        else bbsRadioAppend(line);
+    }
+
+    private void copyBbsTerminalLog() {
+        String log = bbsShowInternet
+                ? bbsTerminal.toString()
+                : bbsRadioTerminal.toString();
+        ClipboardManager cm = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText(
+                    "JungleBBS terminal", log));
+            toast("BBS terminal log copied");
         }
     }
 
@@ -7382,36 +9404,31 @@ public class MainActivity extends Activity {
                     routeLocked ? 0.45f : 1f);
         }
         if (bbsRadioConnectButton != null) {
+            boolean connecting = bbsConnectInFlight()
+                    && !bbsRadioSession.connected;
             bbsRadioConnectButton.setText(
                     bbsRadioSession.connected
                             ? "Disconnect (BYE)"
-                            : pending
-                                    ? "Connecting…"
+                            : connecting
+                                    ? "✕ Cancel connect ("
+                                            + bbsConnectElapsedMs()
+                                                    / 1000
+                                            + " s)"
                                     : "Connect via Monkey Talkie");
-            bbsRadioConnectButton.setEnabled(!pending
-                    || bbsRadioSession.connected);
+            // Busy state is visible and cancellable, never
+            // a dead disabled button; double-tap connect
+            // is impossible (second tap = cancel above).
+            bbsRadioConnectButton.setEnabled(true);
         }
-        // Quick commands follow the session: LIST/HELP/POST/
-        // BYE need a live link, MORE only when the gateway
-        // said there is a next part, nothing while waiting.
-        for (java.util.Map.Entry<String, Button> e
-                : bbsRadioQuickButtons.entrySet()) {
-            boolean enabled = bbsRadioSession.connected
-                    && !pending
-                    && (!"MORE".equals(e.getKey())
-                            || bbsRadioSession.more
-                            || bbsPublicSession.active());
-            e.getValue().setEnabled(enabled);
-            e.getValue().setAlpha(enabled ? 1f : 0.45f);
+        // Composer input always usable (type CONNECT /
+        // login / BYE); the + options carry the enabled
+        // state + hints.
+        if (bbsRadioCommandInput != null
+                && !bbsShowInternet) {
+            bbsRadioCommandInput.setEnabled(true);
+            bbsRadioCommandInput.setHint(bbsComposerHint());
         }
-        if (bbsRadioCommandInput != null) {
-            bbsRadioCommandInput.setEnabled(
-                    bbsRadioSession.connected && !pending);
-            bbsRadioCommandInput.setHint(
-                    bbsRadioSession.connected
-                            ? "BBS command, e.g. LIST"
-                            : "Connect via Monkey Talkie first");
-        }
+        refreshBbsOptions();
         if (bbsRadioPromptView != null) {
             bbsRadioPromptView.setText(bbsRadioSession.connected
                     ? bbsRadioSession.prompt
@@ -7424,10 +9441,16 @@ public class MainActivity extends Activity {
                     + "\n" + bbsRadioStatusText);
         }
         refreshBbsRadioIdentity();
+        refreshBbsLeds();
     }
 
     /** Forget the radio visit (mode/identity/logout/stop). */
     private void resetBbsRadio(String why) {
+        stopBbsConnectTicker();
+        if (BbsTerminalState.connectBusy(bbsConnectStage)) {
+            bbsConnectStage =
+                    BbsTerminalState.ConnectStage.IDLE;
+        }
         bbsTxPollGen++;
         synchronized (bbsRadioLock) {
             if (bbsRadioTransport != null) {
@@ -7440,6 +9463,7 @@ public class MainActivity extends Activity {
                     || bbsPublicSession.active();
             bbsRadioSession.reset();
             bbsPublicSession.reset();
+            bbsGatewayHeard = false;
             if (wasActive && why != null && !why.isEmpty()) {
                 ui.post(() -> {
                     setBbsRadioStatus(why);
@@ -7477,6 +9501,15 @@ public class MainActivity extends Activity {
                             fragSize,
                             (frame, type, dst, msgId,
                                     fragIndex) -> {
+                                ui.post(() -> bbsDebug(false,
+                                        "TX frame type=0x"
+                                        + Integer.toHexString(
+                                                type)
+                                        + " dst=" + dst
+                                        + " msgId=" + msgId
+                                        + " frag=" + fragIndex
+                                        + " bytes="
+                                        + frame.length));
                                 if (btMode) {
                                     sendBbsFrameBt(frame, type,
                                             dst, msgId,
@@ -7492,10 +9525,19 @@ public class MainActivity extends Activity {
                                         String from, int type,
                                         String text,
                                         int msgId) {
-                                    ui.post(() ->
-                                            bbsRadioReceived(
-                                                    from, type,
-                                                    text));
+                                    ui.post(() -> {
+                                        bbsDebug(false,
+                                                "RX frame type=0x"
+                                                + Integer
+                                                .toHexString(type)
+                                                + " from=" + from
+                                                + " msgId=" + msgId
+                                                + " bytes="
+                                                + text.length());
+                                        bbsRadioReceived(
+                                                from, type,
+                                                text);
+                                    });
                                 }
                                 @Override public void onDelivery(
                                         int msgId, boolean ok) {
@@ -7514,6 +9556,49 @@ public class MainActivity extends Activity {
                                                     fragIndex,
                                                     fragCount,
                                                     attempts));
+                                }
+                                @Override
+                                public void onIgnored(
+                                        String reason) {
+                                    ui.post(() -> bbsDebug(
+                                            false, reason));
+                                }
+                                @Override
+                                public void onRxFragment(
+                                        String from, int type,
+                                        int msgId,
+                                        int fragIndex,
+                                        int fragCount,
+                                        int bytes, int have) {
+                                    ui.post(() -> {
+                                        bbsLastRxAtMs =
+                                            System.currentTimeMillis();
+                                        bbsGatewayHeard = true;
+                                        bbsDebug(false,
+                                                "RX fragment type=0x"
+                                                + Integer.toHexString(type)
+                                                + " from=" + from
+                                                + " msgId=" + msgId
+                                                + " frag "
+                                                + (fragIndex + 1)
+                                                + "/" + fragCount
+                                                + " bytes=" + bytes
+                                                + " have=" + have
+                                                + "/" + fragCount);
+                                        refreshBbsLeds();
+                                    });
+                                }
+                                @Override
+                                public void onReassembled(
+                                        String from, int type,
+                                        int msgId, int bytes) {
+                                    ui.post(() -> bbsDebug(
+                                            false,
+                                            "RX reassembled type=0x"
+                                            + Integer.toHexString(type)
+                                            + " from=" + from
+                                            + " msgId=" + msgId
+                                            + " bytes=" + bytes));
                                 }
                                 @Override
                                 public void onAckFragment(
@@ -7559,6 +9644,7 @@ public class MainActivity extends Activity {
     /** Label one outbound BBS message for TX reporting. */
     private void bbsTxBegin(String label, String gateway,
                             boolean publicRoom) {
+        bbsLastTxAtMs = System.currentTimeMillis();
         bbsTxLabel = label;
         bbsTxGateway = gateway;
         bbsTxPublicRoom = publicRoom;
@@ -7585,6 +9671,12 @@ public class MainActivity extends Activity {
         if (bbsRadioSession.pending()) {
             setBbsRadioStatus(text);
         }
+        if ("CONNECT".equals(bbsTxLabel)
+                && bbsConnectInFlight()) {
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.HANDING,
+                    false);
+        }
         refreshBbsRadioUi();
     }
 
@@ -7597,6 +9689,12 @@ public class MainActivity extends Activity {
         if (bbsRadioSession.pending()) {
             setBbsRadioStatus(text);
         }
+        if ("CONNECT".equals(bbsTxLabel)
+                && bbsConnectInFlight()) {
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.ACKED,
+                    true);
+        }
     }
 
     private void bbsTxDelivered() {
@@ -7607,6 +9705,12 @@ public class MainActivity extends Activity {
         bbsRadioAppend("· " + text);
         if (bbsRadioSession.pending()) {
             setBbsRadioStatus(text);
+        }
+        if ("CONNECT".equals(bbsTxLabel)
+                && bbsConnectInFlight()) {
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.ACKED,
+                    false);
         }
         refreshBbsRadioUi();
     }
@@ -7637,6 +9741,9 @@ public class MainActivity extends Activity {
             bbsPublicSession.reset();
             bbsRadioSession.reset();
             setBbsRadioStatus(text);
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.FAILED,
+                    true);
         } else if (bbsRadioSession.pending()) {
             // Final fragment may have arrived (ACK lost):
             // keep waiting for the reply/timeout, say so.
@@ -7924,8 +10031,19 @@ public class MainActivity extends Activity {
 
     /** Typed/quick command -> public room or legacy. */
     private void bbsRadioCommand(String raw) {
-        String command = BbsRadio.cleanCommand(raw);
+        String command = BbsTerminalState.normaliseCommand(
+                BbsRadio.cleanCommand(raw));
         if (command.isEmpty()) return;
+        if (BbsTerminalState.isConnectCommand(command)
+                && !bbsPublicSession.connected()
+                && !bbsRadioSession.connected) {
+            // LOGIN/CONNECT typed in the terminal: same
+            // offgrid connect, no account anywhere.
+            bbsRadioAppend("> CONNECT (public room, "
+                    + "no login)");
+            bbsRadioConnectAction();
+            return;
+        }
         if (bbsPublicSession.active()) {
             bbsPublicCommand(command);
             return;
@@ -7987,15 +10105,29 @@ public class MainActivity extends Activity {
         bbsRadioSession.beginPending("public-connect",
                 "connect", System.currentTimeMillis());
         bbsRadioTimedOut = false;
+        bbsConnectGateway = gateway;
+        bbsConnectStartedAtMs = System.currentTimeMillis();
         bbsTxBegin("CONNECT", gateway, true);
         bbsRadioAppend("> CONNECT " + gateway
                 + " (public room, no login, MTU "
                 + bt.mtu() + ", "
                 + BbsRadio.fragmentSizeForMtu(bt.mtu())
                 + "-byte fragments)");
-        if (!bbsPublicSend(json)) return;
-        // Status/terminal per fragment come from the
-        // transport events; do not claim "sent" here.
+        bbsDebug(false, "CONNECT json bytes="
+                + json.length() + " id="
+                + bbsRadioIdentity() + " gw=" + gateway
+                + " mtu=" + bt.mtu() + " fragBytes="
+                + BbsRadio.fragmentSizeForMtu(bt.mtu()));
+        bbsConnectStage(
+                BbsTerminalState.ConnectStage.QUEUED, true);
+        if (!bbsPublicSend(json)) {
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.FAILED,
+                    true);
+            return;
+        }
+        // Fragment stages come from transport events;
+        // the ticker shows elapsed waiting time.
         refreshBbsRadioUi();
     }
 
@@ -8029,6 +10161,10 @@ public class MainActivity extends Activity {
         String word = command.trim().split("\\s+")[0]
                 .toUpperCase(java.util.Locale.ROOT);
         bbsTxBegin(word, bbsPublicSession.gateway(), true);
+        bbsDebug(false, "CMD " + command + " gw="
+                + bbsPublicSession.gateway() + " sid="
+                + bbsPublicSession.sid() + " jsonBytes="
+                + json.length());
         bbsRadioAppend("> " + command);
         if (!bbsPublicSend(json)) return;
         refreshBbsRadioUi();
@@ -8076,13 +10212,33 @@ public class MainActivity extends Activity {
                                    String wire) {
         BbsPublic.Result r = bbsPublicSession.onMessage(
                 from, wire, System.currentTimeMillis());
+        bbsDebug(false, "gateway reply kind=" + r.kind
+                + " from=" + from + " bytes=" + wire.length()
+                + " sid=" + bbsPublicSession.sid()
+                + " station=" + r.station + " code="
+                + r.code + " more=" + r.more
+                + " sessionAlive=" + r.sessionAlive
+                + " textBytes=" + r.text.length());
+        if (!r.note.isEmpty()) {
+            bbsDebug(false, "gateway reply note: "
+                    + r.note);
+        }
         if (r.kind == BbsPublic.Kind.IGNORED) {
-            return; // wrong sid/ctr/gateway: never show
+            // Never silent (v0.2.48-test): the exact
+            // reason lands in the terminal, so a dropped
+            // WELCOME is diagnosable from the log alone.
+            bbsRadioAppend("· gateway reply ignored: "
+                    + r.reason);
+            return;
         }
         bbsTxPollGen++;
         bbsPublicMirror();
         bbsRadioTimedOut = false;
         if (r.kind == BbsPublic.Kind.WELCOME) {
+            bbsConnectGateway = bbsPublicSession.gateway();
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.WELCOME,
+                    true);
             if (!r.text.isEmpty()) bbsRadioAppend(r.text);
             setBbsRadioStatus("Public room · gateway "
                     + bbsPublicSession.gateway()
@@ -8105,6 +10261,11 @@ public class MainActivity extends Activity {
                     ? "Gateway error: " + r.code
                     : r.text;
             bbsRadioAppend("⚠ " + msg);
+            if (!r.sessionAlive) {
+                bbsConnectStage(
+                        BbsTerminalState.ConnectStage.FAILED,
+                        false);
+            }
             setBbsRadioStatus("unknown_session".equals(r.code)
                     ? "Gateway forgot this session — "
                             + "tap Connect again"
@@ -8267,6 +10428,16 @@ public class MainActivity extends Activity {
                 ? "" : bbsRadioSession.link;
         bbsRadioBusy = true;
         bbsRadioTimedOut = false;
+        if ("connect".equals(operation)) {
+            bbsConnectGateway = gatewayInput;
+            bbsConnectStartedAtMs =
+                    System.currentTimeMillis();
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.QUEUED,
+                    true);
+            bbsRadioAppend("· legacy route: fetching "
+                    + "one-use grant over internet…");
+        }
         setBbsRadioStatus("Fetching one-use grant…");
         refreshBbsRadioUi();
         BbsClient client = bbsClient;
@@ -8317,6 +10488,12 @@ public class MainActivity extends Activity {
                 : command.trim().split("\\s+")[0]
                         .toUpperCase(java.util.Locale.ROOT);
         bbsTxBegin(txLabel, grant.gateway, false);
+        if ("connect".equals(operation)) {
+            bbsConnectGateway = grant.gateway;
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.HANDING,
+                    true);
+        }
         bbsRadioAppend("> " + ("connect".equals(operation)
                 ? "CONNECT " + grant.gateway
                 : "more".equals(operation) ? "MORE"
@@ -8342,12 +10519,20 @@ public class MainActivity extends Activity {
     private void bbsRadioReceived(String from, int type,
                                   String wire) {
         if (type != BbsRadio.TYPE_RESPONSE) return;
+        bbsLastRxAtMs = System.currentTimeMillis();
+        bbsGatewayHeard = true;
+        refreshBbsLeds();
         if (bbsPublicSession.active()) {
             bbsPublicReceived(from, wire);
             return;
         }
         BbsRadio.Response response =
                 BbsRadio.parseResponse(wire);
+        bbsDebug(false, "legacy reply from=" + from
+                + " bytes=" + wire.length() + " parsed="
+                + (response != null) + " accepted="
+                + (response != null && bbsRadioSession
+                        .accepts(from, response)));
         if (response == null
                 || !bbsRadioSession.accepts(from, response)) {
             // Not ours / not the pending request: ignore,
@@ -8369,6 +10554,9 @@ public class MainActivity extends Activity {
             try {
                 boolean verified = client.radioVerify(
                         response.request, wire);
+                ui.post(() -> bbsDebug(false,
+                        "receipt verify attempt=" + attempt
+                        + " verified=" + verified));
                 ui.post(() -> {
                     bbsRadioBusy = false;
                     if (!bbsRadioSession.pending()) return;
@@ -8430,14 +10618,18 @@ public class MainActivity extends Activity {
         }
         if (bbsPublicSession.tickTimedOut(
                 System.currentTimeMillis())) {
+            bbsDebug(false, "public session timeout gw="
+                    + bbsPublicSession.gateway()
+                    + " sid=" + bbsPublicSession.sid());
             resetBbsRadio("");
             bbsRadioTimedOut = true;
+            bbsConnectStage(
+                    BbsTerminalState.ConnectStage.TIMEOUT,
+                    true);
             setBbsRadioStatus("No radio reply from the "
                     + "gateway — session ended. Check "
                     + "frequency/gateway, then tap Connect "
                     + "again (no login needed).");
-            bbsRadioAppend("⚠ timeout — reconnect to "
-                    + "the public room");
             refreshBbsRadioUi();
             return;
         }
@@ -8478,7 +10670,10 @@ public class MainActivity extends Activity {
 
     private void setBbsStatus(String status) {
         bbsStatusText = status;
-        if (bbsStatusView != null) bbsStatusView.setText(status);
+        if (bbsStatusView != null && bbsShowInternet) {
+            bbsStatusView.setText(status);
+        }
+        refreshBbsOptions();
     }
 
     /** Append to the bounded terminal scrollback (UI thread). */
@@ -8493,12 +10688,10 @@ public class MainActivity extends Activity {
         if (bbsTerminal.length() > 60000) {
             bbsTerminal.delete(0, bbsTerminal.length() - 50000);
         }
-        if (bbsTerminalView != null) {
-            bbsTerminalView.setText(bbsTerminal.toString());
-            if (bbsTerminalScroll != null) {
-                bbsTerminalScroll.post(() -> bbsTerminalScroll
-                        .fullScroll(View.FOCUS_DOWN));
-            }
+        if (bbsTerminalView != null && bbsShowInternet) {
+            appendTerminalKeepingPosition(bbsTerminalScroll,
+                    () -> bbsTerminalView.setText(
+                            bbsTerminal.toString()));
         }
     }
 
@@ -8569,7 +10762,14 @@ public class MainActivity extends Activity {
     private void bbsLoginNow(String normalized, String user,
                              String password, boolean remember) {
         bbsBusy = true;
-        setBbsStatus("Logging in to " + normalized + " …");
+        setBbsStatus("⏳ Logging in to " + normalized
+                + " …");
+        bbsAppend("→ login to " + normalized + " as "
+                + user.trim() + "…");
+        bbsDebug(true, "login server=" + normalized
+                + " user=" + user.trim()
+                + " remember=" + remember);
+        refreshBbsOptions();
         new Thread(() -> {
             try {
                 BbsClient client = new BbsClient(normalized);
@@ -8592,21 +10792,32 @@ public class MainActivity extends Activity {
                     } else {
                         bbsSecrets.clear();
                     }
-                    setBbsStatus("Connected to JungleBBS at "
-                            + normalized + " as " + user.trim());
+                    setBbsStatus("✓ Connected to "
+                            + "JungleBBS at " + normalized
+                            + " as " + user.trim());
                     if (bbsLoginButton != null) {
                         bbsLoginButton.setText("Reconnect");
                     }
                     bbsAppend("— connected to " + normalized
                             + " —");
+                    bbsDebug(true, "login ok server="
+                            + normalized + " startBytes="
+                            + started.text.length()
+                            + " prompt=" + started.prompt);
                     bbsShowResult(started);
                     startBbsHeartbeat();
                 });
             } catch (BbsClient.BbsException e) {
                 ui.post(() -> {
                     bbsBusy = false;
-                    setBbsStatus(e.getMessage());
-                    bbsAppend("⚠ " + e.getMessage());
+                    setBbsStatus("✗ Login failed: "
+                            + e.getMessage());
+                    bbsAppend("✗ login failed: "
+                            + e.getMessage());
+                    bbsDebug(true, "login failed kind="
+                            + e.kind + " msg="
+                            + e.getMessage());
+                    refreshBbsOptions();
                 });
             }
         }, "bbs-login").start();
@@ -8670,12 +10881,20 @@ public class MainActivity extends Activity {
         }
         bbsBusy = true;
         bbsAppend("> " + command);
+        bbsDebug(true, "CMD " + command + " server="
+                + bbsClient.baseUrl());
         BbsClient client = bbsClient;
         new Thread(() -> {
             try {
                 BbsClient.Result result = client.command(command);
                 ui.post(() -> {
                     bbsBusy = false;
+                    bbsDebug(true, "reply bytes="
+                            + result.text.length()
+                            + " prompt=" + result.prompt
+                            + " disconnected="
+                            + result.disconnected
+                            + " clear=" + result.clear);
                     bbsShowResult(result);
                 });
             } catch (BbsClient.BbsException e) {
@@ -9176,7 +11395,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.41 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.50 — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -9604,7 +11823,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.41\n"
+                + "App: v0.2.50\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"
@@ -9851,48 +12070,75 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Startup screen: the whole screen is a blurred, darkened jungle
-     * version of the ape picture (pre-rendered asset, no runtime blur),
-     * with the square ape picture, the wordmark and DXJungle.nl credits
-     * on top.
+     * Startup screen: the ape picture full-bleed over the
+     * whole screen, wordmark + DXJungle.nl credits on a
+     * bottom scrim.
      */
     private View buildSplash(FrameLayout parent) {
+        // Full-bleed ape (2026-12-31): the picture itself
+        // fills the whole screen (CENTER_CROP, edge to
+        // edge incl. under status/nav bars via negative
+        // inset margins in applyKeyboardInsets) — no black
+        // bars above/below on any aspect ratio. Wordmark
+        // + credits sit on a bottom scrim so they stay
+        // readable over the image.
         FrameLayout splash = new FrameLayout(this);
         splash.setBackgroundColor(BG);
-        ImageView backdrop = new ImageView(this);
-        backdrop.setImageResource(R.drawable.aap_splash_bg);
-        backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        splash.addView(backdrop, new FrameLayout.LayoutParams(
+        ImageView ape = new ImageView(this);
+        ape.setImageResource(R.drawable.aap_splash);
+        ape.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ape.setContentDescription(
+                "DX Jungle ape — JL1 Chat");
+        splash.addView(ape, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        // Bottom scrim: transparent -> dark jungle green.
+        View scrim = new View(this);
+        scrim.setBackground(new android.graphics.drawable
+                .GradientDrawable(
+                        android.graphics.drawable
+                                .GradientDrawable
+                                .Orientation.TOP_BOTTOM,
+                        new int[]{Color.TRANSPARENT,
+                                Color.argb(235, 5, 18, 9)}));
+        FrameLayout.LayoutParams scrimLp =
+                new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(240), Gravity.BOTTOM);
+        splash.addView(scrim, scrimLp);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER);
-        column.setPadding(dp(24), dp(24), dp(24), dp(24));
+        column.setGravity(Gravity.CENTER_HORIZONTAL
+                | Gravity.BOTTOM);
+        column.setPadding(dp(24), dp(24), dp(24), dp(36));
         splash.addView(column, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
-        ImageView ape = new ImageView(this);
-        ape.setImageResource(R.drawable.aap_splash);
-        ape.setAdjustViewBounds(true);
-        column.addView(ape, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         TextView mark = new TextView(this);
         mark.setText(wordmark(""));
         mark.setTextSize(40);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
         mark.setGravity(Gravity.CENTER);
+        mark.setShadowLayer(dp(6), 0, dp(2), Color.BLACK);
         column.addView(mark);
         TextView jl1 = text("JL1 Chat", 22, GREEN2);
         jl1.setTypeface(Typeface.DEFAULT_BOLD);
         jl1.setGravity(Gravity.CENTER);
+        jl1.setShadowLayer(dp(6), 0, dp(2), Color.BLACK);
         column.addView(jl1);
-        TextView credits = text("JungleLink radio chat · by DXJungle.nl 🍌📻", 15, MUTED);
+        TextView credits = text("JungleLink radio chat · by DXJungle.nl 🍌📻", 15, TEXT);
         credits.setGravity(Gravity.CENTER);
         credits.setPadding(0, dp(6), 0, dp(10));
+        credits.setShadowLayer(dp(6), 0, dp(2), Color.BLACK);
         column.addView(credits);
+        splashView = splash;
         Runnable dismiss = () -> splash.animate().alpha(0f).setDuration(350)
-                .withEndAction(() -> parent.removeView(splash)).start();
+                .withEndAction(() -> {
+                    parent.removeView(splash);
+                    if (splashView == splash) {
+                        splashView = null;
+                    }
+                }).start();
         splash.setOnClickListener(v -> dismiss.run());
         ui.postDelayed(dismiss, 2200);
         return splash;
