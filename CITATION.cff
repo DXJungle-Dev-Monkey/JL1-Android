@@ -1,0 +1,27 @@
+# Citation metadata for JL1-Android; see AUTHORS.md and HISTORY.md.
+cff-version: 1.2.0
+message: "If you use or reference this work, please cite it and credit DX Jungle (dxjungle.nl)."
+title: "JL1 Chat for Android: JungleLink (JL1) Radio Messaging Client"
+type: software
+authors:
+  - family-names: "PD1TWO (Dev-Monkey)"
+    alias: "Dev-Monkey"
+    affiliation: "DX Jungle, Netherlands"
+    website: "https://dxjungle.nl"
+abstract: >-
+  An Android client for JungleLink (JL1), supporting digital radio messaging through acoustic speaker/microphone coupling or a Bluetooth companion link to compatible Monkey Talkie firmware. The application supports broadcasts, directed chat and station information over radio without requiring internet message transport. JungleLink (JL1) was created and originally developed in 2026 by PD1TWO (Dev-Monkey), founder of DX Jungle, the Netherlands. JL1 Chat for Android is developed by DX Jungle (Dev-Monkey). Project website: https://dxjungle.nl. The original app code is GPL-3.0-or-later with the attribution term in NOTICE under GPLv3 section 7(b). Original documentation is CC BY 4.0; project branding and third-party material are subject to their respective terms. See LICENSE and NOTICE. Third-party contributors and independent implementations retain their respective authorship.
+repository-code: "https://github.com/DXJungle-Dev-Monkey/JL1-Android"
+url: "https://dxjungle.nl"
+license:
+  - GPL-3.0-or-later
+  - CC-BY-4.0
+keywords:
+  - "JungleLink"
+  - "JL1"
+  - "DX Jungle"
+  - "Android"
+  - "amateur radio"
+  - "digital radio"
+  - "radio messaging"
+  - "OFDM"
+  - "Bluetooth"
