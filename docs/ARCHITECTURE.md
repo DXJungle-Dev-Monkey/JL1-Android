@@ -50,6 +50,10 @@ modem decodes the same waveform.
 - BLE explorer (experimental): scan/connect/GATT service list/raw byte
   log for the RT-950 Pro module; see BT-COMPANION.md
 
+## Next Studio-alignment build
+
+The current app already supports Manual/VOX audio and Bluetooth binary sending. It still ignores BBS types. The [public BBS + VOX handoff](STUDIO-ANDROID-HANDOFF.md) defines the next implementation: a separate authenticated public BBS adapter (B/C/D), existing account-session integration, a phase-continuous VOX sweep and shared offline fixtures. These documents do not change the current APK/runtime. Keep normal chat and Bluetooth paths unchanged; complete the handoff acceptance checks before enabling BBS.
+
 ## Testing
 
 `tests/Jl1Test.java` runs on the JVM: modem loopback at all speeds,
