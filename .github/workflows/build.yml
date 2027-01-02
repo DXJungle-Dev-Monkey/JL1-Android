@@ -79,6 +79,8 @@ jobs:
             app/src/main/java/nl/dxjungle/jl1/RpRepeat.java \
             app/src/main/java/nl/dxjungle/jl1/BbsLink.java \
             app/src/main/java/nl/dxjungle/jl1/BbsPublic.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsConnectionless.java \
+            app/src/main/java/nl/dxjungle/jl1/BbsScreen.java \
             app/src/main/java/nl/dxjungle/jl1/AvatarAssigner.java \
             app/src/main/java/nl/dxjungle/jl1/ComposeLength.java \
             app/src/main/java/nl/dxjungle/jl1/ComposeSplit.java \
