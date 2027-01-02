@@ -10,6 +10,44 @@ and the work order
 room](https://github.com/DXJungle-Dev-Monkey/JungleLink-JL1/blob/main/CODEX-HANDOFF-ENC-RELAY.md#first-for-codex-jl5-public-offgrid-bbs-room-public1--build-this).
 This page describes the Android client side of that spec.
 
+## Connectionless Public BBS (default since v0.2.54-test)
+
+The radio room now defaults to **Connectionless** mode:
+normal addressed JL1 text messages, no CONNECT/WELCOME
+handshake, no session, no per-fragment BBS ACKs, firmware
+and JL1 protocol unchanged. One directed text per command
+to the gateway call (`BBS HELP|LIST|READ <id>|POST <text>|
+USERS|INFO|NEXT|PREV`, bare `BBS` = HELP); the gateway
+answers with directed texts prefixed `BBS ` (LIST lines
+`#<id> <call>: <text>`, page hint `BBS page <p>/<t>
+NEXT/PREV`). Welcome/menu/cache/paging hints are local to
+the app; free text typed in the terminal posts. LEDs are
+real: TX/RX activity, WAIT up to 60 s, ONLINE while an
+answer is <5 min old, TIMEOUT after silence. Answers render only in the BBS terminal, never as chat
+bubbles. Since v0.2.56-test recognition is robust: a
+directed message to you (any SSID variant) from the
+gateway operator in any SSID/alias form, or matching the
+strict answer pattern (post/page/posted/users/error/
+empty/help/info lines), plus relay/RP copies and your own
+`BBS …` command echoes, are hidden from All messages,
+chats and unread badges — including copies restored from
+history. They stay fully visible, with sender and
+recognition reason, in the BBS debug log. Broadcast chat
+or directed chat without the strict pattern stays chat. The **Connected** public1 session
+flow below stays available as an option in the + panel
+for reliable transfer.
+
+Since v0.2.55-test the connectionless terminal is a
+**fixed redraw screen** (DX Jungle BBS look): LED header,
+fixed menu bar (LIST/POST/USERS/NEXT/PREV/HELP), one
+boxed screen in the middle that is rebuilt whole per
+answer (welcome/main menu, waiting, message list with
+page indicator, help, users, info, read, posted, error,
+timeout — each its own screen), composer fixed below.
+Debug/log lines live behind the + panel's Debug log
+button, never on the screen. Long READ text scrolls
+inside the screen.
+
 ## English
 
 Since v0.2.25 the **BBS tab exists only in Monkey Talkie

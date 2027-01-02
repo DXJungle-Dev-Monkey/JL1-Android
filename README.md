@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk"><strong>⬇ Download JL1 Chat v0.2.41 (Android APK)</strong></a>
+  <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.57.apk"><strong>⬇ Download JL1 Chat v0.2.57 (Android APK)</strong></a>
   ·
   <a href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">Download page &amp; install guide (English)</a>
   ·
@@ -53,7 +53,7 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 ## Download & install
 
-- **Direct APK:** [JL1Chat-v0.2.41.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk)
+- **Direct APK:** [JL1Chat-v0.2.57.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.57.apk)
 - **Step-by-step install page (English / Nederlands, for testers):**
   [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en)
   ([Dutch version](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl))
@@ -62,10 +62,10 @@ Phone-to-phone (speaker to microphone) works too, which makes testing easy.
 
 No developer mode is needed: download the APK, allow your browser (or the
 Files app) to install unknown apps when Android asks, and open it.
-SHA-256 of the v0.2.41 release APK:
+SHA-256 of the v0.2.57 release APK:
 
 ```
-4e6c165fe67f17472a064d68ab449fabd98aecc5128094416e7c6ab6f5e91d05
+0f2fd907b999d2a385f43e44ef2417b3c9c209c9a8f820ec19722a08a2cb9b29
 ```
 
 > **Recommended: also flash firmware v1.0.21.** v0.2.41 pairs

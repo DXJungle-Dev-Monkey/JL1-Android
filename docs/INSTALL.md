@@ -21,7 +21,7 @@ Talkie 950 Pro.
 ## Stap 1 — Downloaden
 
 Download de nieuwste versie:
-**[JL1Chat-v0.2.41.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.41.apk)**
+**[JL1Chat-v0.2.57.apk](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.57.apk)**
 
 Alle versies staan op de
 [releases-pagina](https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases).
@@ -30,14 +30,14 @@ Engels:
 [dxjungle-dev-monkey.github.io/JL1-Android](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl)
 ([Engelse versie](https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en))
 
-Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.41 is
-`4e6c165fe67f17472a064d68ab449fabd98aecc5128094416e7c6ab6f5e91d05`.
+Controle (optioneel, voor de zekerheid): de SHA-256 van v0.2.57 is
+`0f2fd907b999d2a385f43e44ef2417b3c9c209c9a8f820ec19722a08a2cb9b29`.
 
 ## Stap 2 — Het bestand openen
 
 - Tik in je browser op de downloadmelding, **of**
 - open de app **Bestanden** (of "Mijn bestanden") → **Downloads** en tik op
-  `JL1Chat-v0.2.41.apk`.
+  `JL1Chat-v0.2.57.apk`.
 
 Zie je geen installatievraag? Kijk dan onder
 [Problemen oplossen](#problemen-oplossen).
@@ -276,7 +276,7 @@ voor nodig.
 **Er komt geen installatievraag als ik op het bestand tik**
 Open het bestand via **Bestanden → Downloads** in plaats van via een
 chat-app of e-mail; sommige apps openen APK's niet goed. Controleer ook of
-het bestand echt `JL1Chat-v0.2.41.apk` heet en volledig is gedownload
+het bestand echt `JL1Chat-v0.2.57.apk` heet en volledig is gedownload
 (1.7 MB) — download opnieuw als het kleiner is.
 
 **"App niet geïnstalleerd"**

@@ -609,6 +609,45 @@ public final class BbsRadio {
                                        int msgId, int bytes) {
             }
 
+            /**
+             * A gateway 0xC fragment arrived while our last
+             * request fragment was still un-ACKed (field
+             * 2027-01-01): the gateway can only answer after
+             * reassembling the whole request, so the response
+             * itself proves delivery. Retransmission stops;
+             * the host logs it and waits for the reply.
+             */
+            default void onImplicitAck(int msgId,
+                                       int fragIndex,
+                                       int fragCount,
+                                       String from) {
+            }
+
+            /**
+             * Gateway traffic (0xC/0xD) heard while a fragment
+             * awaits its ACK, but not an implicit ACK (e.g. an
+             * older response): the ACK timer was reset so we
+             * never retransmit into a gateway that is
+             * demonstrably transmitting (half-duplex).
+             */
+            default void onGatewayActivity(String from,
+                                           int type) {
+            }
+
+            /**
+             * Reassembly progress with the exact missing
+             * fragment numbers (1-based CSV, "" = none), so a
+             * WELCOME whose first fragments were missed is
+             * visible as have/missing, not a silent wait.
+             * Only received fragments are ACKed (bitmap), so
+             * the gateway retries exactly the missing ones.
+             */
+            default void onRxProgress(String from, int type,
+                                      int msgId, int have,
+                                      int fragCount,
+                                      String missing) {
+            }
+
             /** Retry progress for the status line. */
             default void onProgress(int msgId, int fragIndex,
                                     int fragCount, int attempt,
@@ -642,6 +681,14 @@ public final class BbsRadio {
         private int outAttempt; // attempts sent for outIndex
         private long outSentAt; // 0 = queued, not yet on air
         private boolean outWaitingTx;
+        // Earliest time the next fragment may go out. After a
+        // gateway ACK we pace the next fragment (field
+        // 2027-01-01: fragment 2 needed 4 attempts -- the
+        // gateway radio's VOX hang / RX suppression after its
+        // ACK transmission clipped the next fragment's
+        // preamble). tick() releases it.
+        private long outReadyAt;
+        static final long INTER_FRAGMENT_PACE_MS = 1200;
 
         private static final class Inbound {
             int type;
@@ -655,6 +702,18 @@ public final class BbsRadio {
                 new LinkedHashMap<String, Inbound>();
         private final Map<String, Long> completed =
                 new HashMap<String, Long>();
+        // Response keys (src|type|msgId) already known when
+        // the current request was queued: completed or still
+        // reassembling. A 0xC carrying one of these keys is a
+        // replay/duplicate of an OLDER answer (field
+        // 2027-01-01: firmware replayed a WELCOME fragment
+        // while LIST fragment 2 awaited its ACK; treating it
+        // as an implicit ACK deadlocked both sides). Only a
+        // genuinely new response key proves delivery.
+        private final java.util.Set<String> knownResponses =
+                new java.util.HashSet<String>();
+        private final java.util.Set<String> replayLogged =
+                new java.util.HashSet<String>();
 
         /**
          * @param identity full local station identity
@@ -747,6 +806,7 @@ public final class BbsRadio {
             outMsgId = -1;
             outFragments = null;
             outWaitingTx = false;
+            outReadyAt = 0;
         }
 
         /**
@@ -791,6 +851,10 @@ public final class BbsRadio {
                 System.arraycopy(bytes, off, fragments[i], 0,
                         len);
             }
+            knownResponses.clear();
+            replayLogged.clear();
+            knownResponses.addAll(inbound.keySet());
+            knownResponses.addAll(completed.keySet());
             int msgId = nextMsgId;
             nextMsgId = (nextMsgId + 1) & 0xffff;
             if (nextMsgId == 0) nextMsgId = 1;
@@ -800,6 +864,7 @@ public final class BbsRadio {
             outFragments = fragments;
             outIndex = 0;
             outAttempt = 0;
+            outReadyAt = 0;
             transmitCurrent(false);
             return msgId;
         }
@@ -859,7 +924,11 @@ public final class BbsRadio {
         /** Run retry timers; call about once a second. */
         public void tick() {
             long now = now();
-            if (busy() && !outWaitingTx
+            if (busy() && outReadyAt > 0 && now >= outReadyAt) {
+                outReadyAt = 0;
+                transmitCurrent(false);
+            }
+            if (busy() && !outWaitingTx && outReadyAt == 0
                     && now - outSentAt > ACK_TIMEOUT_MS) {
                 if (outAttempt >= MAX_ATTEMPTS) {
                     int msgId = outMsgId;
@@ -947,8 +1016,13 @@ public final class BbsRadio {
                 return true; // BBS is public-only, ENC off
             }
             if (frame.type == TYPE_ACK) {
+                noteGatewayActivity(frame);
                 handleAck(frame);
                 return true;
+            }
+            if (frame.type == TYPE_RESPONSE) {
+                noteGatewayActivity(frame);
+                maybeImplicitAck(frame);
             }
             byte[] core = frame.corePayload();
             if (core.length > MAX_FRAGMENT
@@ -1018,6 +1092,23 @@ public final class BbsRadio {
             for (Integer index : part.fragments.keySet()) {
                 bitmap |= 1 << index.intValue();
             }
+            if (events != null) {
+                StringBuilder missing = new StringBuilder();
+                for (int i = 0; i < part.fragCount; i++) {
+                    if (!part.fragments.containsKey(
+                            Integer.valueOf(i))) {
+                        if (missing.length() > 0) {
+                            missing.append(',');
+                        }
+                        missing.append(i + 1);
+                    }
+                }
+                events.onRxProgress(frame.src, frame.type,
+                        frame.msgId, part.fragments.size(),
+                        part.fragCount, missing.toString());
+            }
+            // ACK bitmap covers only fragments actually held:
+            // the gateway retries exactly the missing ones.
             sendAck(frame, bitmap);
             if (part.fragments.size() == part.fragCount) {
                 int total = 0;
@@ -1055,6 +1146,76 @@ public final class BbsRadio {
                 }
             }
             return true;
+        }
+
+        /**
+         * Gateway heard transmitting while we await an ACK:
+         * reset the ACK timer (unless the frame is the ACK
+         * itself, handled by handleAck) so a retransmission
+         * never collides with the gateway's own transmission.
+         */
+        private void noteGatewayActivity(
+                Jl1Protocol.Frame frame) {
+            if (!busy() || outWaitingTx) return;
+            if (!Jl1Protocol.identityMatches(outDst, frame.src)) {
+                return;
+            }
+            if (frame.type == TYPE_RESPONSE
+                    && outType == TYPE_REQUEST
+                    && outIndex >= outFragments.length - 1) {
+                return;  // implicit ACK path below
+            }
+            // 0xD also counts: even an ACK whose bitmap does
+            // not advance us proves the gateway is on air.
+            outSentAt = now();
+            if (events != null) {
+                events.onGatewayActivity(frame.src, frame.type);
+            }
+        }
+
+        /**
+         * 0xC from the gateway while our final request
+         * fragment is un-ACKed = implicit ACK (see Events).
+         * Only the final fragment qualifies: stop-and-wait
+         * means the gateway cannot hold later fragments, so
+         * a response arriving earlier must belong to an
+         * older request and must not cancel this one.
+         */
+        private void maybeImplicitAck(Jl1Protocol.Frame frame) {
+            if (!busy() || outType != TYPE_REQUEST) return;
+            if (outIndex < outFragments.length - 1) return;
+            if (!Jl1Protocol.identityMatches(outDst, frame.src)) {
+                return;
+            }
+            String key = frame.src + "|" + frame.type + "|"
+                    + frame.msgId;
+            if (completed.containsKey(key)
+                    || knownResponses.contains(key)) {
+                // Replay/duplicate of an older answer, not
+                // proof the gateway holds this request:
+                // keep retransmitting (the duplicate itself
+                // is re-ACKed by the reassembly path below).
+                if (replayLogged.add(key)) {
+                    ignored("RX BBS response msgId "
+                            + frame.msgId + " fragment "
+                            + (frame.fragIndex + 1) + "/"
+                            + frame.fragCount
+                            + " is a replay/duplicate of an"
+                            + " older answer -- not an"
+                            + " implicit ACK, retransmission"
+                            + " continues");
+                }
+                return;
+            }
+            int msgId = outMsgId;
+            int fragIndex = outIndex;
+            int fragCount = outFragments.length;
+            cancel();
+            if (events != null) {
+                events.onImplicitAck(msgId, fragIndex, fragCount,
+                        frame.src);
+                events.onDelivery(msgId, true);
+            }
         }
 
         private void handleAck(Jl1Protocol.Frame frame) {
@@ -1145,7 +1306,11 @@ public final class BbsRadio {
             } else {
                 outIndex++;
                 outAttempt = 0;
-                transmitCurrent(false);
+                // Pace: let the gateway radio drop VOX hang /
+                // reopen RX before the next preamble arrives.
+                outReadyAt = now() + INTER_FRAGMENT_PACE_MS;
+                outWaitingTx = true;
+                outSentAt = 0;
             }
         }
 

@@ -328,6 +328,23 @@ public final class BbsPublic {
          * already retries fragments). Null when nothing
          * is pending.
          */
+        /**
+         * Cancel the pending command locally (field
+         * 2027-01-01: a wedged LIST left BYE unreachable
+         * until the 300 s deadline). The session stays
+         * connected; the ctr is consumed because the
+         * gateway may already hold (part of) the command,
+         * so the next command must not reuse it. Returns
+         * the cancelled command, or "" when none pending.
+         */
+        public String cancelPendingCommand() {
+            if (pendingCtr <= 0) return "";
+            String was = pendingCommand;
+            clearPendingCommand();
+            nextCtr++;
+            return was;
+        }
+
         public String retransmitJson() {
             if (pendingCtr <= 0) return null;
             return buildCommandJson(sid, pendingCtr,

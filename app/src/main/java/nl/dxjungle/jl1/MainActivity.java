@@ -545,6 +545,7 @@ public class MainActivity extends Activity {
     // 1 queued-keying-playing / 2 sent ok / 3 failed) is
     // polled after acceptance. See BbsRadio TX_OUTCOME_*.
     private String bbsTxLabel = "BBS";
+    private boolean bbsTxImplicitAck;
     private String bbsTxGateway = "";
     private boolean bbsTxPublicRoom;
     private int bbsTxFragIndex;
@@ -556,6 +557,36 @@ public class MainActivity extends Activity {
     private int bbsTxLastReported = -2;
     /** Generation guard for the tx-status poll loop. */
     private int bbsTxPollGen;
+    // Connectionless Public BBS (v0.2.54-test): default
+    // radio mode, normal directed JL1 texts, no session.
+    // Connected public1 above stays as the option.
+    private boolean bbsConnectionless = true;
+    private final StringBuilder bbsClTerminal =
+            new StringBuilder();
+    private BbsConnectionless.Cache bbsClCache =
+            new BbsConnectionless.Cache();
+    private final BbsConnectionless.AnswerDedupe
+            bbsClDedupe = new BbsConnectionless
+                    .AnswerDedupe();
+    private long bbsClWaitSinceMs;
+    private long bbsClLastAnswerMs;
+    private boolean bbsClTimedOut;
+    private String bbsClLastCommand = "";
+    private int bbsClWaitGen;
+    // Redraw terminal (v0.2.55-test): current screen is
+    // rebuilt whole per answer; debug lines go to a
+    // separate log behind a button, never on screen.
+    private BbsScreen bbsClScreen;
+    private final StringBuilder bbsClDebugLog =
+            new StringBuilder();
+    private boolean bbsClShowDebug;
+    private final java.util.List<BbsConnectionless.Post>
+            bbsClCyclePosts = new java.util.ArrayList<>();
+    private String bbsClCyclePageLine;
+    // Long BT messages whose head was BBS traffic: their
+    // part records are hidden from chat too (v0.2.56-test).
+    private final java.util.Set<String> btBbsLongHeads =
+            new java.util.HashSet<>();
 
     /** Persistent message history (v0.2.17), see MessageHistory. */
     private MessageHistory history = new MessageHistory();
@@ -664,6 +695,12 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         prefs = getSharedPreferences("jl1", MODE_PRIVATE);
         bbsSecrets = new BbsSecretStore(prefs);
+        bbsConnectionless = BbsConnectionless
+                .isConnectionless(prefs.getString(
+                        "bbsMode", BbsConnectionless
+                                .MODE_CONNECTIONLESS));
+        bbsClCache = BbsConnectionless.Cache.deserialize(
+                prefs.getString("bbsClCache", ""));
         avatars = new AvatarAssigner(
                 AvatarAssigner.decode(
                         prefs.getString("avatarMap", "")),
@@ -895,6 +932,11 @@ public class MainActivity extends Activity {
             @Override public void onChat(String from, String dst, boolean broadcast,
                                          String text, int msgId, Double snr) {
                 ui.post(() -> {
+                    if (handleBbsClAnswer(from, dst,
+                            broadcast, text, snr)) {
+                        playRxSound();
+                        return;
+                    }
                     Incoming in = addIncoming(from, dst, broadcast, text,
                             snr, null, false, msgId, false, false, "", null, "");
                     if (!in.duplicate && (in.msg == null || !in.msg.mine)) playRxSound();
@@ -936,6 +978,12 @@ public class MainActivity extends Activity {
                     Double snr, boolean encrypted, boolean decrypted,
                     String prefix, Jl1Ext.Trailer relay) {
                 ui.post(() -> {
+                    if (!encrypted && handleBbsClAnswer(
+                            from, dst, broadcast, text,
+                            snr)) {
+                        playRxSound();
+                        return;
+                    }
                     Incoming in = addIncoming(from, dst, broadcast,
                             text, snr, null, false, msgId,
                             encrypted, decrypted, prefix, relay, "");
@@ -2889,14 +2937,7 @@ public class MainActivity extends Activity {
     private final FerriteClient.Listener ferriteListener =
             new FerriteClient.Listener() {
         @Override public void onConsole(String line) {
-            ui.post(() -> {
-                btConsole(line);
-                if (line != null
-                        && line.contains("link parser dropped")
-                        && bbsPublicSession.active()) {
-                    bbsDebug(false, line);
-                }
-            });
+            ui.post(() -> btConsole(line));
         }
         @Override public void onSendQueue(int waiting, int inFlight) {
             ui.post(() -> {
@@ -2999,6 +3040,20 @@ public class MainActivity extends Activity {
                 handleBtJl1(record, jl1, live);
             });
         }
+        @Override public void onBbsDrop(String reason) {
+            // v0.2.52-test: a possibly-BBS frame died on
+            // the BT link (parser COBS/CRC/length, garbled
+            // kind-9 event). Into the BBS terminal log
+            // during a session, where the user copies it
+            // from -- silence hid lost WELCOME fragments.
+            ui.post(() -> {
+                if (bbsPublicSession.active()
+                        || bbsRadioSession.pending()
+                        || bbsRadioSession.connected) {
+                    bbsDebug(false, "drop: " + reason);
+                }
+            });
+        }
         @Override public void onBbsFrame(byte[] frame,
                                          Double snrDb) {
             // Raw 0xC/0xD from the radio: BBS terminal only,
@@ -3006,10 +3061,31 @@ public class MainActivity extends Activity {
             // SNR attribution (v0.2.50-test) runs beside the
             // BBS flow and never blocks or alters it.
             ui.post(() -> noteBbsFrameSnr(frame, snrDb));
+            final int frameBytes =
+                    frame == null ? 0 : frame.length;
+            final int frameType = frameBytes > 2
+                    ? frame[2] & 0x0F : -1;
             synchronized (bbsRadioLock) {
-                if (bbsRadioTransport != null
-                        && (bbsRadioSession.pending()
-                                || bbsRadioSession.connected)) {
+                if (bbsRadioTransport == null) {
+                    ui.post(() -> bbsDebug(false,
+                            "drop: raw BBS frame type 0x"
+                            + Integer.toHexString(frameType)
+                            + " bytes=" + frameBytes
+                            + " but no BBS transport"));
+                } else if (!bbsRadioSession.pending()
+                        && !bbsRadioSession.connected) {
+                    ui.post(() -> bbsDebug(false,
+                            "drop: raw BBS frame type 0x"
+                            + Integer.toHexString(frameType)
+                            + " bytes=" + frameBytes
+                            + " but no pending/connected"
+                            + " BBS session"));
+                } else {
+                    ui.post(() -> bbsDebug(false,
+                            "raw BBS frame type 0x"
+                            + Integer.toHexString(frameType)
+                            + " bytes=" + frameBytes
+                            + " -> transport"));
                     bbsRadioTransport.receive(frame);
                 }
             }
@@ -3128,6 +3204,31 @@ public class MainActivity extends Activity {
             // stores no direct SNR.
             handleAck(jl1.from, jl1.dst, jl1.ackMsgId,
                     jl1.rxSnrDb, jl1.ackSnrDb, jl1.relayVia);
+            return;
+        }
+        if (record.isPart() && btBbsLongHeads.contains(
+                jl1.from + "/" + record.id)) {
+            // Continuation of a hidden BBS message: debug
+            // log only, never a chat bubble (v0.2.56-test).
+            bbsClAppend("[BBS hidden from chat] "
+                    + jl1.from + " > " + jl1.dst + ": "
+                    + jl1.text
+                    + " (part of BBS message)");
+            handleLogRecordSeen(record);
+            return;
+        }
+        if (!record.isPart()
+                && handleBbsClAnswer(jl1.from, jl1.dst,
+                        jl1.broadcast, jl1.text,
+                        jl1.rxSnrDb)) {
+            if (record.isLongHead()) {
+                btBbsLongHeads.add(jl1.from + "/"
+                        + record.id);
+            }
+            handleLogRecordSeen(record);
+            if (live) playRxSound();
+            setStatus("BBS answer from " + jl1.from
+                    + " via Monkey Talkie");
             return;
         }
         if (!record.isPart()) {
@@ -3282,6 +3383,30 @@ public class MainActivity extends Activity {
             }
             long now = System.currentTimeMillis();
             for (MessageHistory.Record r : history.records()) {
+                // BBS answers/commands that leaked into
+                // history before v0.2.56-test stay out of
+                // chats/All messages/unread; the record
+                // itself is kept (not destructively
+                // deleted) and shown in the BBS debug log.
+                BbsConnectionless.Recognized bbsHist =
+                        BbsConnectionless.recognize(
+                                r.from, r.dst,
+                                "*".equals(r.dst), r.text,
+                                BbsConnectionless
+                                        .gatewayFromInput(prefs
+                                                .getString(
+                                                "bbsRadioGateway",
+                                                "")),
+                                effectiveIdentity());
+                if (bbsHist != null) {
+                    r.unread = false;
+                    bbsClAppend("[BBS hidden from chat] "
+                            + r.from + " > " + r.dst
+                            + ": " + r.text + " ("
+                            + bbsHist.reason
+                            + ", from history)");
+                    continue;
+                }
                 Msg m = msgFromRecord(r);
                 chatFor(m.chatKey).add(m);
                 if (m.alsoChannel) chatFor(BROADCAST).add(m);
@@ -3928,6 +4053,19 @@ public class MainActivity extends Activity {
 
     /** Own message: in its chat and in All messages, never unread. */
     private void addOwnMessage(String dst, Msg m) {
+        // Own directed BBS command (typed in chat or via
+        // the BBS tab route): BBS debug log only, never a
+        // chat/All-messages bubble (v0.2.56-test).
+        if (dst != null && !BROADCAST.equals(dst)
+                && BbsConnectionless.isCommandText(m.text)) {
+            m.chatKey = dst;
+            m.unread = false;
+            bbsClAppend("[BBS hidden from chat] "
+                    + effectiveIdentity() + " > " + dst
+                    + ": " + m.text
+                    + " (own BBS command)");
+            return;
+        }
         // Own send always lands in view (scroll policy) —
         // but only in the chat it belongs to, never as a
         // yank in an unrelated chat being read.
@@ -4348,6 +4486,31 @@ public class MainActivity extends Activity {
                                  Jl1Ext.Trailer relay,
                                  String relayVia) {
         long now = System.currentTimeMillis();
+        // Safety net (v0.2.56-test): BBS answers/commands
+        // never become chat bubbles, whichever route they
+        // arrived on (audio, BT log, relay/RP copy, own
+        // echo). Full text + reason go to the BBS debug
+        // log; the terminal render happens in
+        // handleBbsClAnswer on the primary routes.
+        if (!ack && !encrypted) {
+            BbsConnectionless.Recognized bbsTraffic =
+                    BbsConnectionless.recognize(from, dst,
+                            broadcast, text,
+                            BbsConnectionless
+                                    .gatewayFromInput(prefs
+                                            .getString(
+                                            "bbsRadioGateway",
+                                            "")),
+                            effectiveIdentity());
+            if (bbsTraffic != null) {
+                bbsClAppend("[BBS hidden from chat] "
+                        + from + " > " + dst + ": " + text
+                        + " (" + bbsTraffic.reason + ")");
+                Incoming hidden = new Incoming();
+                hidden.duplicate = true;
+                return hidden;
+            }
+        }
         // Legacy RP repeat (v0.2.25): "RP -- ORIGIN: text" from
         // a repeater. Match the original bubble (own sent or
         // received) on origin + normalised text and mark it ↻
@@ -8334,8 +8497,12 @@ public class MainActivity extends Activity {
         routeLabel.setTypeface(Typeface.DEFAULT_BOLD);
         bbsLedRow.addView(routeLabel);
         bbsLeds.clear();
-        for (String name : new String[]{"RADIO", "GATEWAY",
-                "SESSION", "TX", "RX"}) {
+        for (String name : (!bbsShowInternet
+                && bbsConnectionless
+                ? new String[]{"TX", "RX", "WAIT",
+                        "ONLINE", "TIMEOUT"}
+                : new String[]{"RADIO", "GATEWAY",
+                        "SESSION", "TX", "RX"})) {
             TextView led = text("● " + name, 11, MUTED);
             led.setTypeface(Typeface.DEFAULT_BOLD);
             led.setGravity(Gravity.CENTER);
@@ -8350,6 +8517,52 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         dp(36)));
 
+        // Fixed BBS menu bar (connectionless redraw
+        // terminal): classic keys, always in place
+        // between the LED header and the screen.
+        if (!bbsShowInternet && bbsConnectionless) {
+            LinearLayout menuBar = new LinearLayout(this);
+            menuBar.setOrientation(
+                    LinearLayout.HORIZONTAL);
+            menuBar.setGravity(Gravity.CENTER_VERTICAL);
+            menuBar.setPadding(0, dp(6), 0, 0);
+            String[][] keys = {
+                    {"LIST", "BBS LIST"},
+                    {"POST", null},
+                    {"USERS", "BBS USERS"},
+                    {"NEXT", "BBS NEXT"},
+                    {"PREV", "BBS PREV"},
+                    {"HELP", "BBS HELP"}};
+            for (String[] key : keys) {
+                Button b = chatChip(key[0], false);
+                b.setTextSize(12);
+                b.setPadding(dp(10), dp(4), dp(10),
+                        dp(4));
+                final String wire = key[1];
+                b.setOnClickListener(v -> {
+                    if (wire == null) {
+                        prefillBbsComposer("POST ");
+                        setBbsClStatus("Type your "
+                                + "message after POST, "
+                                + "then Send");
+                    } else {
+                        bbsClSend(wire);
+                    }
+                });
+                menuBar.addView(b,
+                        new LinearLayout.LayoutParams(0,
+                                ViewGroup.LayoutParams
+                                        .WRAP_CONTENT,
+                                1f));
+            }
+            root.addView(menuBar,
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams
+                                    .MATCH_PARENT,
+                            ViewGroup.LayoutParams
+                                    .WRAP_CONTENT));
+        }
+
         // THE terminal: big dark square, most of the
         // screen, both routes. One view; the text swaps
         // with the route, scrollback kept per route.
@@ -8359,7 +8572,9 @@ public class MainActivity extends Activity {
                 Color.parseColor("#2E6B45")));
         termScroll.setFillViewport(true);
         TextView term = text(bbsTerminalTextForRoute(),
-                13, TEXT);
+                13, !bbsShowInternet && bbsConnectionless
+                        ? Color.parseColor("#8FE388")
+                        : TEXT);
         term.setTypeface(Typeface.MONOSPACE);
         term.setTextIsSelectable(true);
         term.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -8540,6 +8755,14 @@ public class MainActivity extends Activity {
                             + "just . saves, /cancel aborts."
                     : bbsTerminal.toString();
         }
+        if (bbsConnectionless) {
+            if (bbsClShowDebug) {
+                return bbsClDebugLog.length() == 0
+                        ? "(debug log empty)"
+                        : bbsClDebugLog.toString();
+            }
+            return bbsClCurrentScreen().render();
+        }
         return bbsRadioTerminal.length() == 0
                 ? "JUNGLE PUBLIC ROOM — not connected "
                         + "yet, no login needed.\n"
@@ -8560,6 +8783,9 @@ public class MainActivity extends Activity {
                     ? "BBS command, e.g. B"
                     : "Tap + to log in, then type B";
         }
+        if (bbsConnectionless) {
+            return "LIST, POST <text>, or free text…";
+        }
         if (bbsConnectInFlight()) {
             return "Connecting… (BYE cancels)";
         }
@@ -8572,6 +8798,8 @@ public class MainActivity extends Activity {
     private void bbsComposerSend() {
         if (bbsShowInternet) {
             bbsSendCommandFromInput();
+        } else if (bbsConnectionless) {
+            bbsClCommandFromInput();
         } else {
             bbsRadioCommandFromInput();
         }
@@ -8654,10 +8882,50 @@ public class MainActivity extends Activity {
                         + "(usually 434.750 FM).",
                 12, INK_MUTED));
 
+        if (!bbsShowInternet) {
+            LinearLayout modeRow = new LinearLayout(this);
+            modeRow.setOrientation(
+                    LinearLayout.HORIZONTAL);
+            Button clMode = chatChip(
+                    "⚡ Connectionless (default)",
+                    bbsConnectionless);
+            Button connMode = chatChip(
+                    "🔌 Connected (session)",
+                    !bbsConnectionless);
+            clMode.setOnClickListener(v -> {
+                bbsConnectionless = true;
+                prefs.edit().putString("bbsMode",
+                        BbsConnectionless
+                                .MODE_CONNECTIONLESS)
+                        .apply();
+                showTab(TAB_BBS);
+            });
+            connMode.setOnClickListener(v -> {
+                bbsConnectionless = false;
+                prefs.edit().putString("bbsMode",
+                        BbsConnectionless.MODE_CONNECTED)
+                        .apply();
+                showTab(TAB_BBS);
+            });
+            modeRow.addView(clMode);
+            modeRow.addView(connMode);
+            panel.addView(modeRow);
+            panel.addView(text(bbsConnectionless
+                    ? "One normal JL1 message per "
+                            + "command — no connect, "
+                            + "no session, answers in "
+                            + "this terminal."
+                    : "Connected public1 session with "
+                            + "ACKs — reliable transfer, "
+                            + "more airtime.",
+                    12, INK_MUTED));
+        }
         bbsOptionButtons.clear();
         bbsOptionHints.clear();
         if (bbsShowInternet) {
             buildBbsInternetOptions(panel);
+        } else if (bbsConnectionless) {
+            buildBbsClOptions(panel);
         } else {
             buildBbsRadioOptions(panel);
         }
@@ -8678,10 +8946,29 @@ public class MainActivity extends Activity {
         copyLog.setOnClickListener(
                 v -> copyBbsTerminalLog());
         panel.addView(copyLog);
+        if (!bbsShowInternet && bbsConnectionless) {
+            Button debugToggle = actionButton(
+                    bbsClShowDebug
+                            ? "🖥 Back to BBS screen"
+                            : "🐞 Debug log");
+            debugToggle.setOnClickListener(v -> {
+                bbsClShowDebug = !bbsClShowDebug;
+                bbsClRedraw();
+                refreshBbsOptions();
+            });
+            panel.addView(debugToggle);
+        }
         Button clear = actionButton("🧹 Clear terminal");
         clear.setOnClickListener(v -> {
             if (bbsShowInternet) {
                 bbsTerminal.setLength(0);
+            } else if (bbsConnectionless) {
+                bbsClTerminal.setLength(0);
+                bbsClDebugLog.setLength(0);
+                bbsClShowDebug = false;
+                bbsClScreen = null;
+                bbsClCyclePosts.clear();
+                bbsClCyclePageLine = null;
             } else {
                 bbsRadioTerminal.setLength(0);
             }
@@ -8710,6 +8997,366 @@ public class MainActivity extends Activity {
         panel.addView(row);
         bbsOptionButtons.put(key, b);
         bbsOptionHints.put(key, hint);
+    }
+
+
+    // ---- Connectionless Public BBS (v0.2.54-test) ----
+    // Normal directed JL1 texts, no session. Answers are
+    // intercepted before the chat bubble path (audio
+    // onChat/onChatRelay + BT log handler) and rendered
+    // only here; normal chat is otherwise untouched.
+
+    private void buildBbsClOptions(LinearLayout panel) {
+        bbsRadioIdentityView = text("", 13,
+                Color.parseColor("#14532D"));
+        panel.addView(bbsRadioIdentityView);
+        refreshBbsRadioIdentity();
+        panel.addView(text("Gateway call (e.g. 19XX01-1, "
+                + "or login@19XX01-1)", 12, INK_MUTED));
+        bbsRadioGatewayInput = bbsField(
+                prefs.getString("bbsRadioGateway", ""),
+                "19XX01-1");
+        bbsRadioGatewayInput.setSingleLine(true);
+        keepBbsFieldVisible(bbsRadioGatewayInput);
+        panel.addView(bbsRadioGatewayInput);
+        panel.addView(text("Commands", 13, INK_MUTED));
+        addBbsOption(panel, "HELP", "❓ HELP",
+                () -> bbsClSend("BBS HELP"));
+        addBbsOption(panel, "LIST", "📋 LIST — messages",
+                () -> bbsClSend("BBS LIST"));
+        addBbsOption(panel, "READ", "📖 READ <id>…",
+                () -> prefillBbsComposer("READ "));
+        addBbsOption(panel, "POST", "✍ POST <text>…",
+                () -> {
+                    prefillBbsComposer("POST ");
+                    setBbsClStatus("Type your message "
+                            + "after POST, then Send");
+                });
+        addBbsOption(panel, "USERS", "👥 USERS",
+                () -> bbsClSend("BBS USERS"));
+        addBbsOption(panel, "INFO", "ℹ INFO",
+                () -> bbsClSend("BBS INFO"));
+        addBbsOption(panel, "NEXT", "⏩ NEXT — next page",
+                () -> bbsClSend("BBS NEXT"));
+        addBbsOption(panel, "PREV", "⏪ PREV — prev page",
+                () -> bbsClSend("BBS PREV"));
+        addBbsOption(panel, "REFRESH",
+                "🔄 Refresh (resend / LIST)",
+                () -> bbsClSend(BbsConnectionless
+                        .refreshCommand(bbsClLastCommand)));
+    }
+
+    private String bbsClGateway() {
+        String typed = bbsRadioGatewayInput == null
+                ? prefs.getString("bbsRadioGateway", "")
+                : bbsRadioGatewayInput.getText().toString();
+        String gateway = BbsConnectionless
+                .gatewayFromInput(typed);
+        if (!gateway.isEmpty()) {
+            prefs.edit().putString("bbsRadioGateway",
+                    typed.trim()).apply();
+        }
+        return gateway;
+    }
+
+    private void bbsClCommandFromInput() {
+        if (bbsRadioCommandInput == null) return;
+        String raw =
+                bbsRadioCommandInput.getText().toString();
+        bbsRadioCommandInput.setText("");
+        if (BbsConnectionless.isLocalOnly(raw)) {
+            bbsClAppend("— connectionless: nothing to "
+                    + "connect or disconnect; LIST / "
+                    + "POST just work —");
+            bbsClScreen = null; // back to main menu
+            bbsClRedraw();
+            setBbsClStatus("Connectionless — no session");
+            return;
+        }
+        String wire = BbsConnectionless.buildCommand(raw);
+        if (wire.isEmpty()) {
+            setBbsClStatus("Not sent — READ needs an id, "
+                    + "POST needs text");
+            return;
+        }
+        bbsClSend(wire);
+    }
+
+    private void bbsClSend(String wire) {
+        String gateway = bbsClGateway();
+        if (gateway.isEmpty()) {
+            setBbsClStatus("Enter the gateway call via "
+                    + "+ (e.g. 19XX01-1)");
+            toast("BBS: set the gateway call first");
+            return;
+        }
+        if (Jl1Protocol.sameStation(gateway,
+                effectiveIdentity())) {
+            setBbsClStatus("Gateway and your identity "
+                    + "must differ");
+            return;
+        }
+        boolean encOn = connectionMode == 1
+                ? radioStatus != null
+                        && radioStatus.encKnown
+                        && radioStatus.encOn
+                : encEnabled;
+        if (encOn) {
+            setBbsClStatus("ENC is on — public BBS is "
+                    + "plain text; turn ENC off first");
+            bbsClAppend("⚠ ENC on, nothing sent");
+            bbsClShowScreen(BbsScreen.error(gateway,
+                    "ENC is on — public BBS is "
+                            + "plain text. Turn ENC "
+                            + "off, nothing was sent."));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        boolean waiting = bbsClWaitSinceMs > 0
+                && now - bbsClWaitSinceMs
+                        <= BbsConnectionless.WAIT_MS
+                && bbsClLastAnswerMs < bbsClWaitSinceMs;
+        if (waiting && BbsConnectionless.isPost(wire)) {
+            // No automatic double post while an answer is
+            // still expected; refresh lists instead.
+            setBbsClStatus("Waiting for the gateway — "
+                    + "POST held (no double post)");
+            return;
+        }
+        if (connectionMode == 1 && !bt.isReady()) {
+            setBbsClStatus("Monkey Talkie not connected "
+                    + "(Settings) — nothing sent");
+            return;
+        }
+        bbsClLastCommand = wire;
+        bbsClWaitSinceMs = now;
+        bbsClTimedOut = false;
+        bbsLastTxAtMs = now;
+        final int gen = ++bbsClWaitGen;
+        bbsClCyclePosts.clear();
+        bbsClCyclePageLine = null;
+        bbsClAppend("> " + wire + "  → " + gateway);
+        bbsClShowScreen(BbsScreen.waiting(gateway,
+                wire));
+        setBbsClStatus("Sent to " + gateway
+                + " — waiting for answer…");
+        if (connectionMode == 1) {
+            ferrite.jl1Send(gateway, wire,
+                    (status, output) -> ui.post(() -> {
+                        if (status
+                                != FerriteLink.STATUS_OK) {
+                            if (gen == bbsClWaitGen) {
+                                bbsClWaitSinceMs = 0;
+                            }
+                            bbsClAppend("⚠ radio did not "
+                                    + "accept it: "
+                                    + (output == null
+                                            ? FerriteLink
+                                                    .statusName(
+                                                            status)
+                                            : output.trim()));
+                            setBbsClStatus("Not sent — "
+                                    + "radio refused");
+                            bbsClShowScreen(BbsScreen
+                                    .error(gateway,
+                                            "Radio did "
+                                            + "not accept "
+                                            + "the message."));
+                            refreshBbsLeds();
+                            refreshBbsOptions();
+                        }
+                    }));
+        } else {
+            try {
+                synchronized (session) {
+                    session.sendChat(wire, gateway);
+                }
+            } catch (Exception e) {
+                bbsClWaitSinceMs = 0;
+                bbsClAppend("⚠ " + e.getMessage());
+                setBbsClStatus("Not sent");
+                bbsClShowScreen(BbsScreen.error(gateway,
+                        "Not sent: " + e.getMessage()));
+            }
+        }
+        ui.postDelayed(() -> {
+            if (gen != bbsClWaitGen) return;
+            if (bbsClWaitSinceMs > 0
+                    && bbsClLastAnswerMs
+                            < bbsClWaitSinceMs) {
+                bbsClTimedOut = true;
+                bbsClAppend("✗ No answer from " + gateway
+                        + " in 60 s — gateway on, same "
+                        + "frequency, ENC off? "
+                        + "Refresh resends.");
+                bbsClShowScreen(BbsScreen.timeout(
+                        gateway, bbsClLastCommand));
+                setBbsClStatus("Timeout — no answer from "
+                        + gateway);
+                refreshBbsLeds();
+                refreshBbsOptions();
+            }
+        }, BbsConnectionless.WAIT_MS + 1000);
+        refreshBbsLeds();
+        refreshBbsOptions();
+    }
+
+    /**
+     * BBS traffic interception (v0.2.56-test): true =
+     * consumed by the BBS terminal/debug log, no chat
+     * bubble, no All messages, no unread. Recognition is
+     * robust (gateway any SSID/alias, strict answer
+     * pattern, relay copies, own command echo) and runs
+     * in every mode — connected/internet tab included —
+     * so answers never leak into chat. The full message
+     * with sender + recognition reason always lands in
+     * the BBS debug log (debug mode shows everything).
+     */
+    private boolean handleBbsClAnswer(String from,
+                                      String dst,
+                                      boolean broadcast,
+                                      String text,
+                                      Double snr) {
+        String gateway = BbsConnectionless.gatewayFromInput(
+                prefs.getString("bbsRadioGateway", ""));
+        BbsConnectionless.Recognized rec =
+                BbsConnectionless.recognize(from, dst,
+                        broadcast, text, gateway,
+                        effectiveIdentity());
+        if (rec == null) return false;
+        bbsClAppend("[BBS hidden from chat] " + from
+                + " > " + dst + ": " + text + " ("
+                + rec.reason + ")");
+        if (rec.kind
+                == BbsConnectionless.Traffic.OWN_COMMAND) {
+            return true; // echo of our own command
+        }
+        String answer = rec.text;
+        long now = System.currentTimeMillis();
+        bbsClLastAnswerMs = now;
+        bbsLastRxAtMs = now;
+        bbsClTimedOut = false;
+        if (bbsClWaitSinceMs > 0) bbsClWaitSinceMs = 0;
+        noteStation(rec.from, snr, "");
+        if (bbsClDedupe.isRepeat(rec.from, answer, now)) {
+            bbsClAppend("(duplicate answer ignored) "
+                    + BbsConnectionless
+                            .formatAnswer(answer));
+            if (bbsConnectionless) {
+                setBbsClStatus("Gateway " + rec.from
+                        + " answered (duplicate ignored)");
+            }
+        } else {
+            bbsClAppend(BbsConnectionless
+                    .formatAnswer(answer));
+            java.util.List<BbsConnectionless.Post> posts =
+                    BbsConnectionless.parsePosts(answer);
+            for (BbsConnectionless.Post post : posts) {
+                boolean known = false;
+                for (BbsConnectionless.Post old
+                        : bbsClCyclePosts) {
+                    if (old.id == post.id
+                            && old.call.equals(post.call)
+                            && old.text.equals(
+                                    post.text)) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) bbsClCyclePosts.add(post);
+            }
+            String page = BbsScreen.pageLineOf(answer);
+            if (page != null) bbsClCyclePageLine = page;
+            if (!posts.isEmpty()) {
+                bbsClCache.addAll(posts);
+                prefs.edit().putString("bbsClCache",
+                        bbsClCache.serialize()).apply();
+            }
+            // Full redraw: the answer replaces the
+            // whole screen, never appends to a log.
+            // Screen state updates in every mode; the
+            // redraw itself only paints the
+            // connectionless terminal.
+            boolean keepDebug = bbsClShowDebug;
+            bbsClShowScreen(BbsScreen.fromAnswer(
+                    rec.from, bbsClLastCommand, answer,
+                    new java.util.ArrayList<>(
+                            bbsClCyclePosts),
+                    bbsClCyclePageLine));
+            // Debug mode stays open: answers/commands
+            // are fully visible there (v0.2.56-test).
+            bbsClShowDebug = keepDebug;
+            if (keepDebug) bbsClRedraw();
+            if (bbsConnectionless) {
+                setBbsClStatus("Gateway " + rec.from
+                        + " answered — ONLINE");
+            }
+        }
+        refreshBbsLeds();
+        refreshBbsOptions();
+        return true;
+    }
+
+    private void setBbsClStatus(String status) {
+        bbsRadioStatusText = status;
+        if (bbsRadioStatusView != null
+                && !bbsShowInternet) {
+            bbsRadioStatusView.setText(
+                    "⚡ Connectionless · no session\n"
+                            + status);
+        }
+    }
+
+    /** Debug/log line: kept, but off-screen. */
+    private void bbsClAppend(String text) {
+        if (text == null || text.isEmpty()) return;
+        if (bbsClDebugLog.length() > 0) {
+            bbsClDebugLog.append('\n');
+        }
+        bbsClDebugLog.append(text);
+        if (bbsClDebugLog.length() > 60000) {
+            bbsClDebugLog.delete(0,
+                    bbsClDebugLog.length() - 50000);
+        }
+        bbsClTerminal.setLength(0);
+        bbsClTerminal.append(bbsClDebugLog);
+        if (bbsClShowDebug) bbsClRedraw();
+    }
+
+    private BbsScreen bbsClCurrentScreen() {
+        if (bbsClScreen == null) {
+            bbsClScreen = BbsScreen.welcome(
+                    BbsConnectionless.gatewayFromInput(
+                            prefs.getString(
+                                    "bbsRadioGateway",
+                                    "")),
+                    bbsClCache.posts());
+        }
+        return bbsClScreen;
+    }
+
+    private void bbsClShowScreen(BbsScreen screen) {
+        bbsClScreen = screen;
+        bbsClShowDebug = false;
+        bbsClRedraw();
+    }
+
+    /** Replace the whole terminal text (redraw). */
+    private void bbsClRedraw() {
+        if (bbsRadioTerminalView == null
+                || bbsShowInternet
+                || !bbsConnectionless) {
+            return;
+        }
+        bbsRadioTerminalView.setText(
+                bbsTerminalTextForRoute());
+        if (bbsRadioTerminalScroll != null) {
+            bbsRadioTerminalScroll.post(() ->
+                    bbsRadioTerminalScroll.scrollTo(
+                            0, bbsClShowDebug
+                                    ? Integer.MAX_VALUE
+                                    : 0));
+        }
     }
 
     private void buildBbsRadioOptions(LinearLayout panel) {
@@ -8965,6 +9612,32 @@ public class MainActivity extends Activity {
      */
     private void refreshBbsOptions() {
         if (bbsOptionButtons.isEmpty()) return;
+        if (!bbsShowInternet && bbsConnectionless) {
+            boolean waiting = bbsClWaitSinceMs > 0
+                    && System.currentTimeMillis()
+                            - bbsClWaitSinceMs
+                            <= BbsConnectionless.WAIT_MS;
+            for (java.util.Map.Entry<String, Button> e
+                    : bbsOptionButtons.entrySet()) {
+                boolean postBlocked = waiting
+                        && "POST".equals(e.getKey());
+                e.getValue().setEnabled(!postBlocked);
+                e.getValue().setAlpha(
+                        postBlocked ? 0.45f : 1f);
+                TextView hint = bbsOptionHints.get(
+                        e.getKey());
+                if (hint != null) {
+                    hint.setText(postBlocked
+                            ? "waiting — no double post"
+                            : "");
+                }
+            }
+            if (bbsRadioCommandInput != null) {
+                bbsRadioCommandInput.setHint(
+                        bbsComposerHint());
+            }
+            return;
+        }
         boolean btReady = connectionMode == 1
                 && bt.isReady() && ferrite.hasJl1Bbs();
         boolean connecting = bbsConnectInFlight();
@@ -9136,6 +9809,20 @@ public class MainActivity extends Activity {
      */
     private void refreshBbsLeds() {
         if (bbsLeds.isEmpty()) return;
+        if (!bbsShowInternet && bbsConnectionless) {
+            BbsConnectionless.Leds cl =
+                    BbsConnectionless.leds(bbsLastTxAtMs,
+                            bbsClLastAnswerMs,
+                            bbsClWaitSinceMs,
+                            bbsClTimedOut,
+                            System.currentTimeMillis());
+            paintLedBool("TX", cl.tx, false);
+            paintLedBool("RX", cl.rx, false);
+            paintLedBool("WAIT", cl.wait, true);
+            paintLedBool("ONLINE", cl.online, false);
+            paintLedBool("TIMEOUT", cl.timeout, true);
+            return;
+        }
         boolean connecting = bbsPublicSession.active()
                 && !bbsPublicSession.connected()
                 || bbsRadioSession.pending();
@@ -9170,6 +9857,18 @@ public class MainActivity extends Activity {
             default: color = Color.parseColor("#5B7263");
         }
         view.setTextColor(color);
+    }
+
+    private void paintLedBool(String name, boolean on,
+                              boolean warn) {
+        TextView view = bbsLeds.get(name);
+        if (view == null) return;
+        view.setTextColor(!on
+                ? Color.parseColor("#5B7263")
+                : warn ? ("TIMEOUT".equals(name)
+                        ? Color.parseColor("#F87171")
+                        : AMBER)
+                : GREEN2);
     }
 
     /**
@@ -9371,13 +10070,18 @@ public class MainActivity extends Activity {
         String line = BbsTerminalState.debugLine(time,
                 internet ? "internet" : "radio", event);
         if (internet) bbsAppend(line);
+        else if (bbsConnectionless) bbsClAppend(line);
         else bbsRadioAppend(line);
     }
 
     private void copyBbsTerminalLog() {
         String log = bbsShowInternet
                 ? bbsTerminal.toString()
-                : bbsRadioTerminal.toString();
+                : bbsConnectionless
+                        ? bbsClCurrentScreen().render()
+                                + "\n--- debug log ---\n"
+                                + bbsClDebugLog.toString()
+                        : bbsRadioTerminal.toString();
         ClipboardManager cm = (ClipboardManager)
                 getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
@@ -9388,6 +10092,22 @@ public class MainActivity extends Activity {
     }
 
     private void refreshBbsRadioUi() {
+        if (bbsConnectionless && !bbsShowInternet) {
+            if (bbsRadioCommandInput != null) {
+                bbsRadioCommandInput.setEnabled(true);
+                bbsRadioCommandInput.setHint(
+                        bbsComposerHint());
+            }
+            setBbsClStatus(bbsRadioStatusText == null
+                    || bbsRadioStatusText.startsWith(
+                            "Not connected")
+                    ? "No session — LIST / POST just work"
+                    : bbsRadioStatusText);
+            refreshBbsRadioIdentity();
+            refreshBbsOptions();
+            refreshBbsLeds();
+            return;
+        }
         boolean pending = bbsRadioSession.pending()
                 || bbsRadioBusy;
         boolean routeLocked = pending
@@ -9609,6 +10329,67 @@ public class MainActivity extends Activity {
                                                     fragIndex,
                                                     fragCount));
                                 }
+                                @Override
+                                public void onImplicitAck(
+                                        int msgId,
+                                        int fragIndex,
+                                        int fragCount,
+                                        String from) {
+                                    ui.post(() -> {
+                                        bbsTxImplicitAck = true;
+                                        bbsRadioAppend("· "
+                                                + bbsTxLabel
+                                                + " fragment "
+                                                + (fragIndex + 1)
+                                                + "/" + fragCount
+                                                + ": gateway reply"
+                                                + " (0xC) received"
+                                                + " from " + from
+                                                + " — "
+                                                + bbsTxLabel
+                                                + " implicitly"
+                                                + " ACKed, stopping"
+                                                + " retransmit");
+                                    });
+                                }
+                                @Override
+                                public void onGatewayActivity(
+                                        String from, int type) {
+                                    ui.post(() -> bbsDebug(
+                                            false,
+                                            "gateway activity"
+                                            + " type=0x"
+                                            + Integer
+                                            .toHexString(type)
+                                            + " from=" + from
+                                            + " — ACK timer"
+                                            + " reset, no"
+                                            + " retransmit into"
+                                            + " gateway TX"));
+                                }
+                                @Override
+                                public void onRxProgress(
+                                        String from, int type,
+                                        int msgId, int have,
+                                        int fragCount,
+                                        String missing) {
+                                    ui.post(() -> bbsDebug(
+                                            false,
+                                            "RX progress type=0x"
+                                            + Integer
+                                            .toHexString(type)
+                                            + " from=" + from
+                                            + " msgId=" + msgId
+                                            + " have=" + have
+                                            + "/" + fragCount
+                                            + (missing.isEmpty()
+                                                ? " missing=none"
+                                                : " missing="
+                                                  + missing
+                                                  + " (gateway"
+                                                  + " retries"
+                                                  + " those)")));
+                                }
                                 @Override public void onProgress(
                                         int msgId, int fragIndex,
                                         int fragCount,
@@ -9650,6 +10431,7 @@ public class MainActivity extends Activity {
         bbsTxPublicRoom = publicRoom;
         bbsTxOutcome = BbsRadio.TX_OUTCOME_UNKNOWN;
         bbsTxRefusedReason = "";
+        bbsTxImplicitAck = false;
         bbsTxLastReported = -2;
         bbsTxPollGen++;
     }
@@ -9699,9 +10481,14 @@ public class MainActivity extends Activity {
 
     private void bbsTxDelivered() {
         bbsTxPollGen++;
-        String text = bbsTxLabel + ": all fragments ACKed"
-                + " by gateway " + bbsTxGateway
-                + " (0xD) — waiting for the gateway reply";
+        String text = bbsTxImplicitAck
+                ? bbsTxLabel + ": gateway reply already"
+                        + " arriving (implicit ACK) —"
+                        + " reassembling it"
+                : bbsTxLabel + ": all fragments ACKed"
+                        + " by gateway " + bbsTxGateway
+                        + " (0xD) — waiting for the"
+                        + " gateway reply";
         bbsRadioAppend("· " + text);
         if (bbsRadioSession.pending()) {
             setBbsRadioStatus(text);
@@ -10044,6 +10831,11 @@ public class MainActivity extends Activity {
             bbsRadioConnectAction();
             return;
         }
+        if ("CANCEL".equals(command)
+                && bbsPublicSession.active()
+                && !bbsCancelPendingPublic().isEmpty()) {
+            return;
+        }
         if (bbsPublicSession.active()) {
             bbsPublicCommand(command);
             return;
@@ -10131,6 +10923,31 @@ public class MainActivity extends Activity {
         refreshBbsRadioUi();
     }
 
+    /**
+     * Cancel a wedged pending public-room command locally
+     * (field 2027-01-01: LIST deadlocked and BYE was
+     * unreachable until the 300 s deadline). Session stays
+     * connected; returns the cancelled command or "".
+     */
+    private String bbsCancelPendingPublic() {
+        String was = bbsPublicSession.cancelPendingCommand();
+        if (was.isEmpty()) return "";
+        synchronized (bbsRadioLock) {
+            if (bbsRadioTransport != null) {
+                bbsRadioTransport.cancel();
+            }
+        }
+        bbsTxPollGen++;
+        bbsRadioSession.clearPending();
+        bbsRadioAppend("\u2715 " + was
+                + " cancelled locally \u2014 session stays"
+                + " connected, BYE is possible again");
+        setBbsRadioStatus(was + " cancelled \u2014 connected"
+                + " to " + bbsPublicSession.gateway());
+        refreshBbsRadioUi();
+        return was;
+    }
+
     /** One public-room command (LIST/READ/POST/MORE/BYE). */
     private void bbsPublicCommand(String command) {
         if (!bbsPublicSession.connected()) {
@@ -10139,11 +10956,17 @@ public class MainActivity extends Activity {
             return;
         }
         if (bbsPublicSession.pending()) {
-            setBbsRadioStatus("Waiting for the radio "
-                    + "reply to "
-                    + bbsPublicSession.pendingCommand()
-                    + "…");
-            return;
+            if (BbsPublic.Session.isBye(command)
+                    && !bbsCancelPendingPublic().isEmpty()) {
+                // BYE while a command is wedged: cancel it
+                // first, then BYE goes out below.
+            } else {
+                setBbsRadioStatus("Waiting for the radio "
+                        + "reply to "
+                        + bbsPublicSession.pendingCommand()
+                        + "… (BYE cancels it)");
+                return;
+            }
         }
         // MORE always goes out: with nothing pending the
         // gateway answers "(no more)" itself.
@@ -11395,7 +12218,7 @@ public class MainActivity extends Activity {
                 + "JL1 as JungleLink Studio on dxjungle.nl and the Monkey "
                 + "Talkie 950 Pro JL1 decoder. Keep Things Monkey Proof!", 15, TEXT));
         page.addView(sectionTitle("About"));
-        page.addView(text("DX Jungle JL1 Chat v0.2.50 — audio tool or Monkey Talkie "
+        page.addView(text("DX Jungle JL1 Chat v0.2.53-test — audio tool or Monkey Talkie "
                 + "Bluetooth companion (experimental). In Monkey "
                 + "Talkie mode the identity lives in the radio and "
                 + "an ACK shows as a green check on your sent "
@@ -11823,7 +12646,7 @@ public class MainActivity extends Activity {
 
     private String audioDebugReport() {
         return "JL1 Chat audio debug report\n"
-                + "App: v0.2.50\n"
+                + "App: v0.2.53-test\n"
                 + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
                 + "Android: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")\n"

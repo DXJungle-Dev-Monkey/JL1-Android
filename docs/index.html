@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JL1 Chat — download for Android · DX Jungle</title>
-<meta name="description" content="Download JL1 Chat v0.2.56 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
+<meta name="description" content="Download JL1 Chat v0.2.57 for Android: JungleLink JL1 radio chat via your phone and handheld radio. By DX Jungle (dxjungle.nl). Install guide in English and Dutch — no developer mode needed.">
 <link rel="alternate" hreflang="en" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=en">
 <link rel="alternate" hreflang="nl" href="https://dxjungle-dev-monkey.github.io/JL1-Android/?lang=nl">
 <link rel="alternate" hreflang="x-default" href="https://dxjungle-dev-monkey.github.io/JL1-Android/">
@@ -218,18 +218,18 @@
     <p class="credits">Developed by <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.56.apk">
-      ⬇ Download JL1 Chat v0.2.56
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.57.apk">
+      ⬇ Download JL1 Chat v0.2.57
       <small>Android APK · install directly · free</small>
     </a>
 
     <ul class="meta">
-      <li>Version <strong>0.2.56</strong></li>
+      <li>Version <strong>0.2.57</strong></li>
       <li><strong>Android 7.0+</strong></li>
       <li>Size <strong>1.7 MB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">All versions</a></li>
     </ul>
-    <p class="sha">SHA-256 of the APK:<br><code>9c334556b428440bf06b21a91a7d99ef3d12af4f2ef92c3d097dfca385ac11f0</code></p>
+    <p class="sha">SHA-256 of the APK:<br><code>0f2fd907b999d2a385f43e44ef2417b3c9c209c9a8f820ec19722a08a2cb9b29</code></p>
 
     <p class="nodev"><strong>You do NOT need developer mode.</strong><br>
       No USB debugging, no computer, no account. Download, open, done —
@@ -267,14 +267,9 @@
         (on older firmware the meter keeps showing
         "≥ decode"). A signal-attribution fix makes sure a
         reading lands on the right station, and 📡 ping is
-        hardware-verified working. Honest status: the
-        signal-meter scale is still being refined, and BBS
-        over radio is still being field-tested with the
-        gateway — connect fragments and ACKs are proven on
-        air, the full welcome/session flow is not yet
-        guaranteed end to end.</li>
+        hardware-verified working. Honest status: the signal-meter scale is still being refined.</li>
       <li><strong>🌍 Full-screen map, 📡 ping, 📶 S-meter and a
-        real BBS terminal (new in v0.2.49)</strong>
+        real BBS terminal (new in v0.2.56)</strong>
         The 🌍 Map tab is now full-screen with a rough offline
         world map drawn in — no internet tiles needed — and
         tap-to-hide controls. Heard stations sit in a bar under
@@ -283,16 +278,22 @@
         audio mode, with the result plotted in All messages.
         Each station shows RX/TX S-meter bars (4 yellow + 2 red
         segments). The
-        BBS tab is one chat-style terminal with status LEDs,
-        a + command menu and clear debug lines. Settings moved
-        to a ⚙️ tab, the splash image is full-bleed, and the
-        🍌 Bananas tab now carries a thank-you card for the
-        early-days testers. Note: BBS over radio is still being
-        field-tested with the gateway — connect and welcome are
-        in active testing, not yet guaranteed end to end.</li>
+        BBS tab is a fixed DX Jungle terminal screen with real
+        status LEDs (TX/RX/WAIT/ONLINE/TIMEOUT). New in
+        v0.2.56: connectionless public BBS is the default —
+        HELP, LIST, READ, POST, USERS, INFO, NEXT and PREV as
+        plain directed JL1 messages, no connect handshake, so
+        LIST answers in seconds. The connected session mode
+        stays available as an option. BBS answers stay in the
+        terminal (and the debug log), never in All messages.
+        A BBS gateway on air (JL1 Repeater or home station)
+        is needed; firmware v1.0.24 is the recommended paired
+        setup. Settings moved to a ⚙️ tab, the splash image is
+        full-bleed, and the 🍌 Bananas tab carries a thank-you
+        card for the early-days testers.</li>
       <li><strong>📜 Reading back stays put + 📻 radio
         band-scope waterfall + 🍌 Bananas (new in v0.2.41,
-        firmware v1.0.21 recommended)</strong>
+        firmware v1.0.24 recommended)</strong>
         Scrolling back in a chat no longer jumps to the last
         message when something arrives or a reconnect catch-up
         lands: the chat only follows new messages when you are
@@ -306,7 +307,7 @@
         and automatic transmit (ACK/repeat) pause on the radio
         — sending a chat stops the waterfall first. And the
         new 🍌 Bananas tab shows a banana. That is all it
-        does. Flash firmware v1.0.21 with the
+        does. Flash firmware v1.0.24 with the
         <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">web flash tool</a>.</li>
       <li><strong>👀 Read-state sync with the radio (firmware
         v1.0.20+)</strong>
@@ -480,13 +481,13 @@
       <li>
         <h3>Download the APK</h3>
         <p>Tap the green download button above. The file
-          <code>JL1Chat-v0.2.56.apk</code> (1.7 MB) lands in your Downloads folder.</p>
+          <code>JL1Chat-v0.2.57.apk</code> (1.7 MB) lands in your Downloads folder.</p>
       </li>
       <li>
         <h3>Open the file</h3>
         <p>Tap the download notification in your browser, <strong>or</strong> open the
           <strong>Files</strong> app (Samsung: “My Files”) → <strong>Downloads</strong>
-          and tap <code>JL1Chat-v0.2.56.apk</code>.</p>
+          and tap <code>JL1Chat-v0.2.57.apk</code>.</p>
       </li>
       <li>
         <h3>Allow “install unknown apps”</h3>
@@ -609,7 +610,7 @@
       <summary>No install prompt appears when I tap the file</summary>
       <p>Open the file via <strong>Files → Downloads</strong> instead of via a
         chat app or e-mail; some apps do not open APKs properly.
-        Also check that the file is really called <code>JL1Chat-v0.2.56.apk</code>
+        Also check that the file is really called <code>JL1Chat-v0.2.57.apk</code>
         and downloaded completely (1.7 MB) — download it again if it is smaller.</p>
     </details>
 
@@ -695,7 +696,7 @@
     <p>Open source under GPL-3.0-or-later with credits/backlink to dxjungle.nl —
       see <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/blob/main/NOTICE">NOTICE</a>.
       Test version: feedback from real radios is gold. 🦍🍌</p>
-    <p>JL1 Chat v0.2.56 · Monkey Talkie firmware v1.0.24 recommended
+    <p>JL1 Chat v0.2.57 · Monkey Talkie firmware v1.0.24 recommended
       (<a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">web flash tool</a>).</p>
     <p><em>Keep things Monkey Proof.</em></p>
   </footer>
@@ -712,18 +713,18 @@
     <p class="credits">Ontwikkeld door <a href="https://dxjungle.nl">DX Jungle — dxjungle.nl</a> · Dev-Monkey</p>
 
     <div class="panel">
-    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.56.apk">
-      ⬇ Download JL1 Chat v0.2.56
+    <a class="download" href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases/latest/download/JL1Chat-v0.2.57.apk">
+      ⬇ Download JL1 Chat v0.2.57
       <small>Android APK · direct installeren · gratis</small>
     </a>
 
     <ul class="meta">
-      <li>Versie <strong>0.2.56</strong></li>
+      <li>Versie <strong>0.2.57</strong></li>
       <li><strong>Android 7.0+</strong></li>
       <li>Grootte <strong>1.7 MB</strong></li>
       <li><a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/releases">Alle versies</a></li>
     </ul>
-    <p class="sha">SHA-256 van de APK:<br><code>9c334556b428440bf06b21a91a7d99ef3d12af4f2ef92c3d097dfca385ac11f0</code></p>
+    <p class="sha">SHA-256 van de APK:<br><code>0f2fd907b999d2a385f43e44ef2417b3c9c209c9a8f820ec19722a08a2cb9b29</code></p>
 
     <p class="nodev"><strong>Je hebt géén ontwikkelaarsmodus nodig.</strong><br>
       Geen USB-debugging, geen computer, geen account. Downloaden, openen, klaar —
@@ -762,14 +763,9 @@
         (op oudere firmware blijft de meter "≥ decode"
         tonen). Een attributie-fix zorgt dat een meting bij
         het juiste station landt, en 📡 ping is op hardware
-        bevestigd werkend. Eerlijke status: de schaal van de
-        signaalmeter wordt nog verfijnd, en BBS via radio
-        wordt nog veldgetest met de gateway —
-        connect-fragmenten en ACK's zijn on-air bewezen, de
-        volledige welcome/sessie-flow is nog niet
-        gegarandeerd van begin tot eind.</li>
+        bevestigd werkend. Eerlijke status: de schaal van de signaalmeter wordt nog verfijnd.</li>
       <li><strong>🌍 Schermvullende kaart, 📡 ping, 📶 S-meter en
-        een echte BBS-terminal (nieuw in v0.2.49)</strong>
+        een echte BBS-terminal (nieuw in v0.2.56)</strong>
         Het 🌍 Map-tabblad is nu schermvullend met een ruwe
         offline wereldkaart erin getekend — geen internettegels
         nodig — en bediening die je wegklikt. Gehoorde stations
@@ -777,17 +773,23 @@
         een "Heard on map"-knop. Ping werkt in Monkey Talkie-
         (Bluetooth) en audiomodus, met het resultaat in
         All messages. Elk station toont RX/TX S-meterbalkjes
-        (4 geel + 2 rood). Het BBS-tabblad is één terminalscherm in
-        chat-stijl met status-LEDs, een +-commandamenu en
-        duidelijke debug-regels. Settings zit onder een ⚙️-tab,
-        het startscherm is schermvullend en de 🍌 Bananas-tab
-        heeft nu een dankkaart voor de early-days testers.
-        Let op: BBS via radio wordt nog veldgetest met de
-        gateway — connect en welcome zijn in actieve test, nog
-        niet gegarandeerd van begin tot eind.</li>
+        (4 geel + 2 rood). Het BBS-tabblad is een vast DX Jungle
+        terminalscherm met echte status-LEDs
+        (TX/RX/WAIT/ONLINE/TIMEOUT). Nieuw in v0.2.56:
+        connectionless publieke BBS als standaard — HELP,
+        LIST, READ, POST, USERS, INFO, NEXT en PREV als gewone
+        gerichte JL1-berichten, geen connect-handshake, dus
+        LIST antwoordt in seconden. De connected sessiemodus
+        blijft als optie. BBS-antwoorden blijven in de terminal
+        (en het debug-log), nooit in All messages. Er is een
+        BBS-gateway in de ether nodig (JL1 Repeater of
+        thuisstation); firmware v1.0.24 is de aanbevolen
+        gekoppelde setup. Settings zit onder een ⚙️-tab, het
+        startscherm is schermvullend en de 🍌 Bananas-tab
+        heeft een dankkaart voor de early-days testers.</li>
       <li><strong>📜 Teruglezen blijft staan + 📻
         band-scope-waterfall van de porto + 🍌 Bananas (nieuw
-        in v0.2.41, firmware v1.0.21 aanbevolen)</strong>
+        in v0.2.41, firmware v1.0.24 aanbevolen)</strong>
         Terugscrollen in een chat springt niet meer naar het
         laatste bericht als er iets binnenkomt of een
         reconnect-inhaalslag landt: de chat volgt nieuwe
@@ -802,10 +804,10 @@
         JL1-ontvangst en automatisch zenden (ACK/repeat) op de
         porto — een chat versturen stopt de waterfall eerst.
         En het nieuwe 🍌 Bananas-tabblad toont een banaan. Dat
-        is alles wat het doet. Flash firmware v1.0.21 met de
+        is alles wat het doet. Flash firmware v1.0.24 met de
         <a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">web flash tool</a>.</li>
       <li><strong>👀 Gelezen-status sync met de porto
-        (firmware v1.0.20+)</strong>
+        (firmware v1.0.24)</strong>
         Gezien is echt gezien: een bericht telt pas als gelezen
         als je het in de open chat in de app echt ziet — dan
         gaat ook het rode ongelezen-lampje van de Monkey Talkie
@@ -987,13 +989,13 @@
       <li>
         <h3>Download de APK</h3>
         <p>Tik op de groene downloadknop hierboven. Het bestand
-          <code>JL1Chat-v0.2.56.apk</code> (1.7 MB) komt in je Downloads-map.</p>
+          <code>JL1Chat-v0.2.57.apk</code> (1.7 MB) komt in je Downloads-map.</p>
       </li>
       <li>
         <h3>Open het bestand</h3>
         <p>Tik op de downloadmelding van je browser, <strong>of</strong> open de app
           <strong>Bestanden</strong> (Samsung: “Mijn bestanden”) → <strong>Downloads</strong>
-          en tik op <code>JL1Chat-v0.2.56.apk</code>.</p>
+          en tik op <code>JL1Chat-v0.2.57.apk</code>.</p>
       </li>
       <li>
         <h3>Sta “onbekende apps installeren” toe</h3>
@@ -1121,7 +1123,7 @@
       <summary>Er komt geen installatievraag als ik op het bestand tik</summary>
       <p>Open het bestand via <strong>Bestanden → Downloads</strong> in plaats van
         via een chat-app of e-mail; sommige apps openen APK’s niet goed.
-        Controleer ook of het bestand echt <code>JL1Chat-v0.2.56.apk</code> heet en
+        Controleer ook of het bestand echt <code>JL1Chat-v0.2.57.apk</code> heet en
         volledig is gedownload (1.7 MB) — download opnieuw als het kleiner is.</p>
     </details>
 
@@ -1209,7 +1211,7 @@
     <p>Open source onder GPL-3.0-or-later met credits/backlink naar dxjungle.nl —
       zie <a href="https://github.com/DXJungle-Dev-Monkey/JL1-Android/blob/main/NOTICE">NOTICE</a>.
       Testversie: feedback van echte portofoons is goud. 🦍🍌</p>
-    <p>JL1 Chat v0.2.56 · Monkey Talkie-firmware v1.0.24 aanbevolen
+    <p>JL1 Chat v0.2.57 · Monkey Talkie-firmware v1.0.24 aanbevolen
       (<a href="https://dxjungle-dev-monkey.github.io/Monkey-Talkie-950-Pro/">web flash tool</a>).</p>
     <p><em>Keep things Monkey Proof.</em></p>
   </footer>

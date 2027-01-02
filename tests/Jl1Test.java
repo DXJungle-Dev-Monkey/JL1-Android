@@ -6879,6 +6879,9 @@ public class Jl1Test {
                             boolean ok) {
                     }
                 });
+        final long[] fakeNow = {100000};
+        visitor.setClock(() -> fakeNow[0]);
+        gateway[0].setClock(() -> fakeNow[0]);
         BbsRadio.Session session = new BbsRadio.Session();
         session.gateway = "19XX01";
         String[] ops = {"connect", "command", "more", "close"};
@@ -6898,6 +6901,11 @@ public class Jl1Test {
             // Pump frames both ways until quiescent (ACKs
             // included); window 1 means strict alternation.
             for (int round = 0; round < 40; round++) {
+                // Inter-fragment pacing (v0.2.51-test): advance
+                // the fake clock so paced fragments release.
+                fakeNow[0] += 1300;
+                visitor.tick();
+                gateway[0].tick();
                 boolean moved = false;
                 while (!toGateway.isEmpty()) {
                     gateway[0].receive(toGateway.remove(0));
@@ -6971,6 +6979,8 @@ public class Jl1Test {
                                     + reason);
                         }
                     });
+            final long[] vNow = {50000};
+            vTx.setClock(() -> vNow[0]);
             int vMsg = vTx.send("PD1XYZ-1",
                     "{\"v\":2,\"op\":\"connect\","
                             + "\"id\":\"PD1ABC-7\","
@@ -6992,6 +7002,16 @@ public class Jl1Test {
                             ackPayload);
             ackFrame.msgId = 0;
             vTx.receive(Jl1Protocol.encodeFrame(ackFrame));
+            if (variant != 2) {
+                // Next fragment is paced, not immediate.
+                boolean paced = vSent.size() == 1;
+                vNow[0] += 1300;
+                vTx.tick();
+                check("bbs next fragment paced after ACK"
+                                + " (variant " + variant + ")",
+                        paced && vSent.size() == 2,
+                        "sent=" + vSent.size());
+            }
             if (variant == 2) {
                 check("bbs ack wrong ackFor ignored "
                                 + "with reason",
@@ -7010,6 +7030,317 @@ public class Jl1Test {
                         "events=" + vEvents + " sent="
                                 + vSent.size());
             }
+        }
+
+
+        // Field 2027-01-01 (v0.2.51-test): WELCOME 0xC
+        // fragments arrive while CONNECT frag 3/3 is still
+        // un-ACKed and the first WELCOME fragments were
+        // missed. The 0xC is an implicit ACK: retransmit
+        // stops, reassembly reports have/missing, only held
+        // fragments are ACKed (bitmap), and the missing ones
+        // complete the message when the gateway retries them.
+        {
+            final List<byte[]> sentF = new ArrayList<>();
+            final List<String> eventsF = new ArrayList<>();
+            final long[] nowF = {200000};
+            BbsRadio.Transport vF = new BbsRadio.Transport(
+                    "PD1ABC-7", 32,
+                    (frame, type, dst, msgId, fragIndex) ->
+                            sentF.add(frame),
+                    new BbsRadio.Transport.Events() {
+                        @Override public void onMessage(
+                                String from, int type,
+                                String text, int msgId) {
+                            eventsF.add("msg:" + text);
+                        }
+                        @Override public void onDelivery(
+                                int msgId, boolean ok) {
+                            eventsF.add("delivery:" + ok);
+                        }
+                        @Override public void onImplicitAck(
+                                int msgId, int fragIndex,
+                                int fragCount, String from) {
+                            eventsF.add("implicit:"
+                                    + (fragIndex + 1) + "/"
+                                    + fragCount + " from "
+                                    + from);
+                        }
+                        @Override public void onRxProgress(
+                                String from, int type,
+                                int msgId, int have,
+                                int fragCount,
+                                String missing) {
+                            eventsF.add("progress:" + have
+                                    + "/" + fragCount
+                                    + " missing=" + missing);
+                        }
+                    });
+            vF.setClock(() -> nowF[0]);
+            String connectF = "{\"v\":2,\"op\":\"connect\","
+                    + "\"id\":\"PD1ABC-7\",\"gw\":\"PD1XYZ-1\","
+                    + "\"caps\":[\"public1\"],\"frag\":32}";
+            int msgF = vF.send("PD1XYZ-1", connectF,
+                    BbsRadio.TYPE_REQUEST);
+            // ACK frag 1 and 2 (bitmap cumulative), pace each.
+            for (int frag = 0; frag < 2; frag++) {
+                vF.noteTransmitted(msgF, frag);
+                Jl1Protocol.Frame ackF = new Jl1Protocol.Frame(
+                        BbsRadio.TYPE_ACK, "PD1XYZ-1",
+                        "PD1ABC-7",
+                        Jl1Protocol.encodeAckPayload(msgF,
+                                (1 << (frag + 1)) - 1, null, 255));
+                ackF.msgId = 0;
+                vF.receive(Jl1Protocol.encodeFrame(ackF));
+                nowF[0] += 1300;
+                vF.tick();
+            }
+            vF.noteTransmitted(msgF, 2);
+            int sentBeforeWelcome = sentF.size();
+            // WELCOME JSON in 6 fragments of 32; frag 3/6
+            // (index 2) arrives first, 1/6 and 2/6 missed.
+            String welcomeF = "{\"v\":2,\"op\":\"welcome\","
+                    + "\"sid\":\"0123456789abcdef\","
+                    + "\"gw\":\"PD1XYZ-1\","
+                    + "\"station\":\"PD1XYZ-1 BBS\","
+                    + "\"text\":\"Welcome! LIST READ <id> "
+                    + "POST <text> MORE BYE. Max 240.\","
+                    + "\"more\":false,\"caps\":[\"public1\"]}";
+            byte[] welcomeBytes = welcomeF.getBytes(UTF8);
+            int wFrags = (welcomeBytes.length + 31) / 32;
+            java.util.function.IntConsumer sendWelcomeFrag =
+                    idx -> {
+                        int off = idx * 32;
+                        int len = Math.min(32,
+                                welcomeBytes.length - off);
+                        byte[] chunk = new byte[len];
+                        System.arraycopy(welcomeBytes, off,
+                                chunk, 0, len);
+                        Jl1Protocol.Frame wf =
+                                new Jl1Protocol.Frame(
+                                        BbsRadio.TYPE_RESPONSE,
+                                        "PD1XYZ-1", "PD1ABC-7",
+                                        chunk);
+                        wf.msgId = 42;
+                        wf.fragIndex = idx;
+                        wf.fragCount = wFrags;
+                        wf.flags = Jl1Protocol
+                                .FLAG_ACK_REQUESTED;
+                        vF.receive(Jl1Protocol
+                                .encodeFrame(wf));
+                    };
+            sendWelcomeFrag.accept(2);
+            check("bbs welcome 0xC is implicit ACK of "
+                            + "CONNECT frag 3/3",
+                    eventsF.contains(
+                            "implicit:3/3 from PD1XYZ-1")
+                            && eventsF.contains(
+                                    "delivery:true")
+                            && !vF.busy(),
+                    "events=" + eventsF);
+            check("bbs reassembly reports have/missing",
+                    eventsF.stream().anyMatch(e -> e.startsWith(
+                            "progress:1/" + wFrags
+                                    + " missing=1,2,")),
+                    "events=" + eventsF);
+            // Our ACK for that fragment covers only bit 2.
+            Jl1Protocol.Frame ourAck = Jl1Protocol.decodeFrame(
+                    sentF.get(sentF.size() - 1));
+            Jl1Protocol.AckPayload ourAckPayload =
+                    Jl1Protocol.decodeAckPayload(
+                            ourAck.corePayload());
+            check("bbs ACK bitmap only held fragments",
+                    ourAck.type == BbsRadio.TYPE_ACK
+                            && ourAckPayload != null
+                            && ourAckPayload.msgId == 42
+                            && ourAckPayload.bitmap == (1 << 2),
+                    "bitmap=" + (ourAckPayload == null ? -1
+                            : ourAckPayload.bitmap));
+            // No retransmit of CONNECT frag 3, ever.
+            nowF[0] += BbsRadio.ACK_TIMEOUT_MS * 2;
+            vF.tick();
+            check("bbs no CONNECT retransmit after implicit ACK",
+                    sentF.size() == sentBeforeWelcome + 1,
+                    "sent=" + sentF.size());
+            // Gateway retries the missing fragments; message
+            // completes and is delivered once.
+            for (int idx = 0; idx < wFrags; idx++) {
+                if (idx != 2) sendWelcomeFrag.accept(idx);
+            }
+            check("bbs welcome reassembled after missing "
+                            + "fragments retried",
+                    eventsF.contains("msg:" + welcomeF),
+                    "events=" + eventsF);
+            Jl1Protocol.Frame finalAck =
+                    Jl1Protocol.decodeFrame(
+                            sentF.get(sentF.size() - 1));
+            Jl1Protocol.AckPayload finalPayload =
+                    Jl1Protocol.decodeAckPayload(
+                            finalAck.corePayload());
+            check("bbs final ACK bitmap complete",
+                    finalPayload != null
+                            && finalPayload.bitmap
+                                    == (1 << wFrags) - 1,
+                    "bitmap=" + (finalPayload == null ? -1
+                            : finalPayload.bitmap));
+        }
+
+        // Gateway activity resets the ACK timer: an older
+        // 0xC while we are NOT on the final fragment is not
+        // an implicit ACK, but we must not retransmit into
+        // the gateway's transmission either.
+        {
+            final List<byte[]> sentG = new ArrayList<>();
+            final List<String> eventsG = new ArrayList<>();
+            final long[] nowG = {300000};
+            BbsRadio.Transport vG = new BbsRadio.Transport(
+                    "PD1ABC-7", 32,
+                    (frame, type, dst, msgId, fragIndex) ->
+                            sentG.add(frame),
+                    new BbsRadio.Transport.Events() {
+                        @Override public void onMessage(
+                                String from, int type,
+                                String text, int msgId) {
+                        }
+                        @Override public void onDelivery(
+                                int msgId, boolean ok) {
+                            eventsG.add("delivery:" + ok);
+                        }
+                        @Override public void onImplicitAck(
+                                int msgId, int fragIndex,
+                                int fragCount, String from) {
+                            eventsG.add("implicit");
+                        }
+                        @Override public void onGatewayActivity(
+                                String from, int type) {
+                            eventsG.add("activity");
+                        }
+                    });
+            vG.setClock(() -> nowG[0]);
+            int msgG = vG.send("PD1XYZ-1",
+                    "{\"v\":2,\"op\":\"cmd\",\"sid\":\"x\","
+                            + "\"ctr\":1,\"cmd\":\"LIST\"}",
+                    BbsRadio.TYPE_REQUEST);
+            vG.noteTransmitted(msgG, 0);
+            nowG[0] += 15000;
+            Jl1Protocol.Frame oldResp = new Jl1Protocol.Frame(
+                    BbsRadio.TYPE_RESPONSE, "PD1XYZ-1",
+                    "PD1ABC-7", "{}".getBytes(UTF8));
+            oldResp.msgId = 9;
+            vG.receive(Jl1Protocol.encodeFrame(oldResp));
+            int sentAfterActivity = sentG.size();
+            nowG[0] += 15000;
+            vG.tick();
+            boolean noCollision = sentG.size()
+                    == sentAfterActivity;
+            nowG[0] += 6000;
+            vG.tick();
+            check("bbs gateway activity resets ACK timer, "
+                            + "no implicit ACK mid-message",
+                    eventsG.contains("activity")
+                            && !eventsG.contains("implicit")
+                            && noCollision
+                            && sentG.size()
+                                    == sentAfterActivity + 1,
+                    "events=" + eventsG + " sent="
+                            + sentG.size());
+        }
+
+
+        // Field 2027-01-01 (v0.2.53-test): firmware replayed
+        // a WELCOME fragment while LIST fragment 2/2 awaited
+        // its ACK. The replay must NOT implicit-ACK the LIST
+        // (that deadlocked both sides); retransmission
+        // continues, and a genuinely new response still
+        // implicit-ACKs.
+        {
+            final List<byte[]> sentR = new ArrayList<>();
+            final List<String> eventsR = new ArrayList<>();
+            final long[] nowR = {400000};
+            BbsRadio.Transport vR = new BbsRadio.Transport(
+                    "PD1ABC-7", 32,
+                    (frame, type, dst, msgId, fragIndex) ->
+                            sentR.add(frame),
+                    new BbsRadio.Transport.Events() {
+                        @Override public void onMessage(
+                                String from, int type,
+                                String text, int msgId) {
+                            eventsR.add("msg:" + msgId);
+                        }
+                        @Override public void onDelivery(
+                                int msgId, boolean ok) {
+                            eventsR.add("delivery:" + ok);
+                        }
+                        @Override public void onImplicitAck(
+                                int msgId, int fragIndex,
+                                int fragCount, String from) {
+                            eventsR.add("implicit");
+                        }
+                        @Override public void onIgnored(
+                                String reason) {
+                            eventsR.add("ignored:" + reason);
+                        }
+                    });
+            vR.setClock(() -> nowR[0]);
+            java.util.function.BiConsumer<Integer, Integer>
+                    respFrag = (msgId, idx) -> {
+                        Jl1Protocol.Frame rf =
+                                new Jl1Protocol.Frame(
+                                        BbsRadio.TYPE_RESPONSE,
+                                        "PD1XYZ-1", "PD1ABC-7",
+                                        ("part" + idx + "-0123456789")
+                                                .getBytes(UTF8));
+                        rf.msgId = msgId;
+                        rf.fragIndex = idx;
+                        rf.fragCount = 2;
+                        rf.flags = Jl1Protocol
+                                .FLAG_ACK_REQUESTED;
+                        vR.receive(Jl1Protocol
+                                .encodeFrame(rf));
+                    };
+            // WELCOME (msgId 42) completes first.
+            respFrag.accept(42, 0);
+            respFrag.accept(42, 1);
+            // LIST in 2 fragments; frag 1 ACKed, frag 2 sent.
+            String listR = "{\"v\":2,\"op\":\"cmd\","
+                    + "\"sid\":\"0123456789abcdef\","
+                    + "\"ctr\":1,\"cmd\":\"LIST\"}";
+            int msgR = vR.send("PD1XYZ-1", listR,
+                    BbsRadio.TYPE_REQUEST);
+            vR.noteTransmitted(msgR, 0);
+            Jl1Protocol.Frame ackR = new Jl1Protocol.Frame(
+                    BbsRadio.TYPE_ACK, "PD1XYZ-1", "PD1ABC-7",
+                    Jl1Protocol.encodeAckPayload(msgR, 0x1,
+                            null, 255));
+            ackR.msgId = 0;
+            vR.receive(Jl1Protocol.encodeFrame(ackR));
+            nowR[0] += 1300;
+            vR.tick();
+            vR.noteTransmitted(msgR, 1);
+            int sentBeforeReplay = sentR.size();
+            // Firmware replays WELCOME fragment 1/2.
+            respFrag.accept(42, 0);
+            check("bbs replayed welcome is no implicit ACK",
+                    !eventsR.contains("implicit")
+                            && vR.busy()
+                            && eventsR.stream().anyMatch(e ->
+                                    e.contains("replay/duplicate")),
+                    "events=" + eventsR);
+            // Retransmission of LIST frag 2 still happens.
+            nowR[0] += BbsRadio.ACK_TIMEOUT_MS + 1000;
+            vR.tick();
+            check("bbs retransmit continues after replay",
+                    sentR.size() > sentBeforeReplay
+                            && vR.busy(),
+                    "sent=" + sentR.size());
+            vR.noteTransmitted(msgR, 1);
+            // Genuinely new response (msgId 43): implicit ACK.
+            respFrag.accept(43, 0);
+            check("bbs new response still implicit ACKs",
+                    eventsR.contains("implicit")
+                            && eventsR.contains("delivery:true")
+                            && !vR.busy(),
+                    "events=" + eventsR);
         }
 
         // Fragmentation: long command at 180 and BT 64,
@@ -8097,6 +8428,358 @@ public class Jl1Test {
 
     // Public offgrid room (v0.2.26): CONNECT/WELCOME/CMD/
     // RESP/ERROR, no login/grant/pairing anywhere.
+
+    private static void bbsConnectionlessTests() {
+        // v0.2.54-test: connectionless public BBS default,
+        // connected public1 kept as option (regression:
+        // bbsPublicTests above still cover that flow).
+        check("cl default mode connectionless",
+                nl.dxjungle.jl1.BbsConnectionless
+                        .isConnectionless(null)
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .isConnectionless("connectionless")
+                && !nl.dxjungle.jl1.BbsConnectionless
+                        .isConnectionless("connected"));
+        check("cl gateway from login@ and bare, SSID kept",
+                "19XX01-1".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.gatewayFromInput(
+                                "login@19xx01-1"))
+                && "PD1ABC-7".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.gatewayFromInput(
+                                " pd1abc-7 "))
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .gatewayFromInput("").isEmpty());
+        check("cl command build verbs",
+                "BBS LIST".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.buildCommand(
+                                "list"))
+                && "BBS HELP".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.buildCommand(
+                                "BBS"))
+                && "BBS USERS".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.buildCommand(
+                                "who"))
+                && "BBS NEXT".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.buildCommand(
+                                "MORE"))
+                && "BBS READ 3".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.buildCommand(
+                                "read 3")));
+        check("cl free text posts, case kept",
+                "BBS POST Hoi Jungle".equals(
+                        nl.dxjungle.jl1.BbsConnectionless
+                                .buildCommand("Hoi Jungle"))
+                && "BBS POST Hoi".equals(
+                        nl.dxjungle.jl1.BbsConnectionless
+                                .buildCommand("post Hoi")));
+        check("cl invalid/local never on air",
+                nl.dxjungle.jl1.BbsConnectionless
+                        .buildCommand("READ").isEmpty()
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .buildCommand("POST").isEmpty()
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .buildCommand("BYE").isEmpty()
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .isLocalOnly("connect"));
+        check("cl answer match exact gateway only",
+                nl.dxjungle.jl1.BbsConnectionless.isAnswer(
+                        "19XX01-1", "19XX01-1", false,
+                        "BBS posted #4")
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .isAnswer("19XX01-1", "19XX01-1",
+                                false,
+                                "#4 PD1ABC-7: hoi")
+                && !nl.dxjungle.jl1.BbsConnectionless
+                        .isAnswer("19XX01", "19XX01-1",
+                                false, "BBS posted #4")
+                && !nl.dxjungle.jl1.BbsConnectionless
+                        .isAnswer("19XX01-1", "19XX01-1",
+                                true, "BBS posted #4")
+                && !nl.dxjungle.jl1.BbsConnectionless
+                        .isAnswer("19XX01-1", "19XX01-1",
+                                false, "gewoon chat"));
+        check("cl format answers",
+                "✓ posted #4".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.formatAnswer(
+                                "BBS posted #4"))
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .formatAnswer("BBS error slow down")
+                        .startsWith("✗")
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .formatAnswer(
+                                "#4 PD1ABC-7: hoi\n"
+                                + "BBS page 1/2 NEXT/PREV")
+                        .contains("#4 PD1ABC-7: hoi")
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .formatAnswer("BBS empty")
+                        .contains("empty"));
+        nl.dxjungle.jl1.BbsConnectionless.Cache cache =
+                new nl.dxjungle.jl1.BbsConnectionless
+                        .Cache();
+        cache.addAll(nl.dxjungle.jl1.BbsConnectionless
+                .parsePosts("#1 PD1ABC-7: een\n"
+                        + "#2 PD1XYZ-7: twee\n"
+                        + "BBS page 1/1 NEXT/PREV"));
+        cache.addAll(nl.dxjungle.jl1.BbsConnectionless
+                .parsePosts("BBS #2 PD1XYZ-7: twee"));
+        check("cl cache dedupe + render",
+                cache.size() == 2
+                && cache.render().contains(
+                        "#1 PD1ABC-7: een"));
+        check("cl cache serialize roundtrip",
+                nl.dxjungle.jl1.BbsConnectionless.Cache
+                        .deserialize(cache.serialize())
+                        .render().equals(cache.render())
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .Cache.deserialize("rommel\nx")
+                        .size() == 0);
+        long t = 1_000_000L;
+        nl.dxjungle.jl1.BbsConnectionless.Leds wait =
+                nl.dxjungle.jl1.BbsConnectionless.leds(
+                        t, 0, t, false, t + 1000);
+        check("cl leds tx+wait, no fake online",
+                wait.tx && wait.wait && !wait.online
+                && !wait.timeout && !wait.rx);
+        nl.dxjungle.jl1.BbsConnectionless.Leds answered =
+                nl.dxjungle.jl1.BbsConnectionless.leds(
+                        t, t + 5000, t, false, t + 6000);
+        check("cl leds rx+online after answer",
+                answered.rx && answered.online
+                && !answered.wait && !answered.timeout);
+        nl.dxjungle.jl1.BbsConnectionless.Leds late =
+                nl.dxjungle.jl1.BbsConnectionless.leds(
+                        t, 0, t, false, t + 61_000);
+        check("cl leds timeout after 60s silence",
+                late.timeout && !late.wait
+                && !late.online);
+        check("cl online expires after 5 min",
+                !nl.dxjungle.jl1.BbsConnectionless.leds(
+                        t, t, 0, false, t + 301_000).online);
+        check("cl refresh never re-posts",
+                "BBS LIST".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.refreshCommand(
+                                "BBS POST hoi"))
+                && "BBS NEXT".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.refreshCommand(
+                                "BBS NEXT"))
+                && "BBS LIST".equals(nl.dxjungle.jl1
+                        .BbsConnectionless.refreshCommand(
+                                "")));
+        nl.dxjungle.jl1.BbsConnectionless.AnswerDedupe dd =
+                new nl.dxjungle.jl1.BbsConnectionless
+                        .AnswerDedupe();
+        check("cl identical answer deduped in window",
+                !dd.isRepeat("19XX01-1", "BBS posted #4", t)
+                && dd.isRepeat("19XX01-1",
+                        "BBS posted #4", t + 1000)
+                && !dd.isRepeat("19XX01-1",
+                        "BBS posted #5", t + 2000));
+        // v0.2.56-test: BBS traffic recognition — hidden
+        // from All messages/chat/unread, full in debug.
+        // me = PD1XYZ-7, gateway input = 19XX01-1.
+        java.util.function.Function<String[],
+                nl.dxjungle.jl1.BbsConnectionless.Recognized>
+                rec = a -> nl.dxjungle.jl1
+                        .BbsConnectionless.recognize(
+                                a[0], a[1],
+                                "1".equals(a[2]), a[3],
+                                "19XX01-1", "PD1XYZ-7");
+        check("bbs hide gateway bare-call alias answer",
+                rec.apply(new String[]{"19XX01",
+                        "PD1XYZ-7", "0",
+                        "BBS posted #4"}) != null
+                && rec.apply(new String[]{"19XX01-9",
+                        "PD1XYZ", "0",
+                        "#4 PD1ABC-7: hoi"}) != null);
+        check("bbs hide strict pattern unknown sender",
+                rec.apply(new String[]{"PD1ABC-1",
+                        "PD1XYZ-7", "0",
+                        "BBS page 1/2 NEXT/PREV"}) != null
+                && rec.apply(new String[]{"PD1ABC-1",
+                        "PD1XYZ-7", "0",
+                        "BBS users: PD1ABC-7"}) != null
+                && rec.apply(new String[]{"PD1ABC-1",
+                        "PD1XYZ-7", "0",
+                        "BBS 19XX01-1 posts=3 users=1 "
+                                + "connectionless"}) != null);
+        check("bbs hide relay and RP copies",
+                rec.apply(new String[]{"19XX01-1",
+                        "PD1XYZ-7", "0",
+                        "BBS posted #4 [via PD1ABC-1 h1]"})
+                        != null
+                && rec.apply(new String[]{"PD1ABC-1",
+                        "PD1XYZ-7", "0",
+                        "RP -- 19XX01-1 > PD1XYZ-7: "
+                                + "BBS posted #4"}) != null);
+        check("bbs hide own command echo variants",
+                rec.apply(new String[]{"PD1XYZ-7",
+                        "19XX01-1", "0", "BBS LIST"})
+                        .kind == nl.dxjungle.jl1
+                                .BbsConnectionless
+                                .Traffic.OWN_COMMAND
+                && rec.apply(new String[]{"PD1XYZ",
+                        "19XX01", "0",
+                        "BBS POST hoi jungle"}) != null);
+        check("bbs chat boundaries stay chat",
+                rec.apply(new String[]{"PD1ABC-7", "*",
+                        "1", "BBS posted #4"}) == null
+                && rec.apply(new String[]{"PD1ABC-7",
+                        "PD1XYZ-7", "0",
+                        "BBS is leuk hoor"}) == null
+                && rec.apply(new String[]{"19XX01-1",
+                        "PD1ABC-7", "0",
+                        "BBS posted #4"}) == null
+                && rec.apply(new String[]{"PD1ABC-7",
+                        "PD1XYZ-7", "0",
+                        "gewoon een bericht"}) == null
+                && rec.apply(new String[]{"PD1XYZ-7",
+                        "PD1ABC-7", "0",
+                        "BBS is leuk"}) == null);
+        check("bbs recognition reason for debug log",
+                rec.apply(new String[]{"19XX01",
+                        "PD1XYZ-7", "0", "BBS posted #4"})
+                        .reason.contains("gateway")
+                && rec.apply(new String[]{"PD1ABC-1",
+                        "PD1XYZ-7", "0",
+                        "BBS error slow down"})
+                        .reason.contains("strict"));
+        check("cl welcome is local menu with cache",
+                nl.dxjungle.jl1.BbsConnectionless
+                        .welcomeText("19XX01-1",
+                                cache.render())
+                        .contains("Connectionless")
+                && nl.dxjungle.jl1.BbsConnectionless
+                        .welcomeText("19XX01-1",
+                                cache.render())
+                        .contains("#1 PD1ABC-7: een"));
+    }
+
+
+    private static void bbsScreenTests() {
+        // v0.2.55-test: connectionless redraw terminal —
+        // every answer rebuilds one fixed screen.
+        nl.dxjungle.jl1.BbsConnectionless.Cache cache =
+                new nl.dxjungle.jl1.BbsConnectionless
+                        .Cache();
+        cache.addAll(nl.dxjungle.jl1.BbsConnectionless
+                .parsePosts("#1 PD1ABC-7: een"));
+        nl.dxjungle.jl1.BbsScreen welcome =
+                nl.dxjungle.jl1.BbsScreen.welcome(
+                        "19XX01-1", cache.posts());
+        check("screen welcome menu + cache + banner",
+                welcome.kind
+                        == nl.dxjungle.jl1.BbsScreen
+                                .Kind.WELCOME
+                && welcome.render().contains(
+                        "DX JUNGLE PUBLIC BBS")
+                && welcome.render().contains("MAIN MENU")
+                && welcome.render().contains("[L] LIST")
+                && welcome.render().contains(
+                        "#1 PD1ABC-7: een"));
+        java.util.List<nl.dxjungle.jl1.BbsConnectionless
+                .Post> page = nl.dxjungle.jl1
+                .BbsConnectionless.parsePosts(
+                        "#2 PD1XYZ-7: twee\n"
+                        + "#1 PD1ABC-7: een");
+        nl.dxjungle.jl1.BbsScreen list =
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS LIST",
+                        "#2 PD1XYZ-7: twee",
+                        page, "page 1/2 NEXT/PREV");
+        check("screen list aligned + page + footer",
+                list.kind == nl.dxjungle.jl1.BbsScreen
+                        .Kind.LIST
+                && list.render().contains(
+                        "MESSAGE LIST")
+                && list.render().contains(
+                        "#2 PD1XYZ-7: twee")
+                && list.render().contains(
+                        "#1 PD1ABC-7: een")
+                && list.render().contains(
+                        "page 1/2 NEXT/PREV")
+                && list.footer.contains("NEXT"));
+        check("screen list empty invites post",
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS LIST",
+                        "BBS empty", null, null)
+                        .render().contains("empty"));
+        check("screen help own screen",
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS HELP",
+                        "BBS HELP LIST READ <id> POST "
+                                + "<txt> USERS INFO "
+                                + "NEXT PREV",
+                        null, null).kind
+                        == nl.dxjungle.jl1.BbsScreen
+                                .Kind.HELP);
+        nl.dxjungle.jl1.BbsScreen users =
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS USERS",
+                        "BBS users: PD1ABC-7, PD1XYZ-7",
+                        null, null);
+        check("screen users listed",
+                users.kind == nl.dxjungle.jl1.BbsScreen
+                        .Kind.USERS
+                && users.render().contains("PD1ABC-7")
+                && users.render().contains("PD1XYZ-7"));
+        check("screen info own screen",
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS INFO",
+                        "BBS 19XX01-1 posts=2 users=1 "
+                                + "connectionless",
+                        null, null).kind
+                        == nl.dxjungle.jl1.BbsScreen
+                                .Kind.INFO);
+        nl.dxjungle.jl1.BbsScreen read =
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS READ 2",
+                        "BBS #2 PD1XYZ-7: een langer "
+                                + "bericht dat netjes "
+                                + "wordt afgebroken",
+                        null, null);
+        check("screen read title + from + body",
+                read.kind == nl.dxjungle.jl1.BbsScreen
+                        .Kind.READ
+                && read.title.equals("MESSAGE #2")
+                && read.render().contains(
+                        "From: PD1XYZ-7"));
+        check("screen posted confirmation",
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS POST hoi",
+                        "BBS posted #3", null, null)
+                        .kind
+                        == nl.dxjungle.jl1.BbsScreen
+                                .Kind.POSTED);
+        check("screen error with retry hint",
+                nl.dxjungle.jl1.BbsScreen.fromAnswer(
+                        "19XX01-1", "BBS LIST",
+                        "BBS error slow down",
+                        null, null).render()
+                        .contains("Refresh"));
+        check("screen timeout with retry hint",
+                nl.dxjungle.jl1.BbsScreen.timeout(
+                        "19XX01-1", "BBS LIST")
+                        .render().contains("Refresh"));
+        check("screen waiting shows command",
+                nl.dxjungle.jl1.BbsScreen.waiting(
+                        "19XX01-1", "BBS LIST")
+                        .render().contains("BBS LIST"));
+        check("screen page line parsed",
+                "page 1/2 NEXT/PREV".equals(
+                        nl.dxjungle.jl1.BbsScreen
+                                .pageLineOf("#1 PD1ABC-7: "
+                                        + "een\nBBS page "
+                                        + "1/2 NEXT/PREV")));
+        boolean boxOk = true;
+        for (String line : list.render().split("\n")) {
+            if (line.codePointCount(0, line.length())
+                    > 34) {
+                boxOk = false;
+            }
+        }
+        check("screen box lines bounded", boxOk);
+    }
+
     private static void bbsPublicTests() {
         // Block reason has no login parameter at all: with
         // BT + caps + ENC off + identity it is empty.
@@ -8212,6 +8895,31 @@ public class Jl1Test {
                                 + "\"ctr\":1,\"more\":true,"
                                 + "\"text\":\"bulletins page one\"}",
                         6500).kind == BbsPublic.Kind.IGNORED);
+
+
+        // Cancel a wedged pending command: session stays
+        // connected, ctr consumed, BYE possible again.
+        BbsPublic.Session pubC = new BbsPublic.Session();
+        pubC.beginConnect("PD1XYZ-7", "PD1XYZ-1", 1000);
+        pubC.onMessage("PD1XYZ-1",
+                "{\"v\":2,\"op\":\"welcome\","
+                        + "\"sid\":\"0123456789abcdef\","
+                        + "\"gw\":\"PD1XYZ-1\","
+                        + "\"text\":\"hi\",\"more\":false}",
+                2000);
+        String wedged = pubC.buildCommand("LIST", 6600);
+        check("bbs public cancel pending command",
+                wedged != null
+                        && "LIST".equals(
+                                pubC.cancelPendingCommand())
+                        && pubC.pendingCtr() == 0
+                        && pubC.connected()
+                        && pubC.nextCtr() == 2
+                        && pubC.buildCommand("BYE", 6700) != null
+                        && pubC.pendingCtr() == 2);
+        check("bbs public cancel nothing pending",
+                "".equals(new BbsPublic.Session()
+                        .cancelPendingCommand()));
 
         // POST is allowed in the public room (leave a
         // message), MORE/BYE are plain commands.
@@ -11563,6 +12271,49 @@ public class Jl1Test {
                 FerriteLink.parseEventBbsEx(evLong) == null
                         && FerriteLink.parseEventBbs(evLong)
                                 == null);
+        // Drop reasons (v0.2.52-test): kind-9 garbage must
+        // say why, other kinds stay silent (normal traffic).
+        String[] dropReason = new String[1];
+        FerriteLink.parseEventBbsEx(evLong, dropReason);
+        check("bbs event drop reason length mismatch",
+                dropReason[0] != null
+                        && dropReason[0].contains(
+                                "length mismatch"),
+                String.valueOf(dropReason[0]));
+        byte[] evCrc = evPlain.clone();
+        evCrc[evCrc.length - 1] ^= 0x5A;
+        dropReason[0] = null;
+        FerriteLink.parseEventBbsEx(evCrc, dropReason);
+        check("bbs event drop reason crc/decode",
+                dropReason[0] != null
+                        && dropReason[0].contains(
+                                "decode failed"),
+                String.valueOf(dropReason[0]));
+        dropReason[0] = null;
+        FerriteLink.parseEventBbsEx(
+                new byte[] {9, 1, 2, 3}, dropReason);
+        check("bbs event drop reason too short",
+                dropReason[0] != null
+                        && dropReason[0].contains("too short"),
+                String.valueOf(dropReason[0]));
+        dropReason[0] = null;
+        check("non-bbs event has no drop reason",
+                FerriteLink.parseEventBbsEx(
+                        new byte[] {3, 1, 2, 3},
+                        dropReason) == null
+                        && dropReason[0] == null);
+        FerriteLink.Parser dropParser =
+                new FerriteLink.Parser();
+        dropParser.feed(new byte[] {1, 2, 3, 0});
+        java.util.List<String> reasons =
+                dropParser.pollDropReasons();
+        check("link parser drop reason recorded",
+                reasons.size() == 1
+                        && reasons.get(0).contains(
+                                "link parser drop"),
+                reasons.toString());
+        check("link parser drop reasons drain",
+                dropParser.pollDropReasons().isEmpty());
         // BBS ACK (0xD) payload byte 6 = gateway SNR (TX).
         Jl1Protocol.AckPayload bbsAck =
                 Jl1Protocol.decodeAckPayload(
@@ -11719,6 +12470,8 @@ public static void main(String[] args) {
         relayExtTests();
         rpRepeatTests();
         bbsLinkTests();
+        bbsConnectionlessTests();
+        bbsScreenTests();
         bbsPublicTests();
         bbsTxHonestyTests();
         ssidTests();

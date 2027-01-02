@@ -448,8 +448,29 @@ public final class FerriteLink {
     public static final class Parser {
         private final ByteArrayOutputStream pending = new ByteArrayOutputStream();
         private int dropped;
+        private final List<String> dropReasons =
+                new ArrayList<>();
 
         public int droppedFrames() { return dropped; }
+
+        /**
+         * Why frames were dropped since the last poll
+         * (v0.2.52-test): COBS failure, bad length, CRC16
+         * mismatch or runaway resync, each with byte counts.
+         * Field 2027-01-01: WELCOME fragments the radio
+         * ACKed never reached the app and nothing logged
+         * why -- a drop must always carry its reason.
+         */
+        public List<String> pollDropReasons() {
+            List<String> out = new ArrayList<>(dropReasons);
+            dropReasons.clear();
+            return out;
+        }
+
+        private void drop(String reason) {
+            dropped++;
+            dropReasons.add(reason);
+        }
 
         /**
          * Drop any partial frame: bytes from a dead session must
@@ -464,29 +485,50 @@ public final class FerriteLink {
                     pending.write(b);
                     if (pending.size() > MAX_PAYLOAD + 16) {
                         // Runaway without a delimiter: resync.
+                        drop("link parser drop: runaway "
+                                + pending.size()
+                                + " bytes without delimiter,"
+                                + " resync");
                         pending.reset();
-                        dropped++;
                     }
                     continue;
                 }
                 if (pending.size() == 0) continue;
                 byte[] raw = pending.toByteArray();
                 pending.reset();
-                Frame frame = parseOne(raw);
+                String[] reason = new String[1];
+                Frame frame = parseOne(raw, reason);
                 if (frame != null) frames.add(frame);
-                else dropped++;
+                else drop(reason[0]);
             }
             return frames;
         }
 
-        private static Frame parseOne(byte[] raw) {
+        private static Frame parseOne(byte[] raw,
+                                      String[] reason) {
             byte[] body = cobsDecode(raw, 0, raw.length);
-            if (body == null || body.length < 4 || body.length > MAX_PAYLOAD + 4) {
+            if (body == null) {
+                reason[0] = "link parser drop: COBS decode"
+                        + " failed, " + raw.length
+                        + " raw bytes";
+                return null;
+            }
+            if (body.length < 4
+                    || body.length > MAX_PAYLOAD + 4) {
+                reason[0] = "link parser drop: bad length "
+                        + body.length + " bytes (raw "
+                        + raw.length + ")";
                 return null;
             }
             int n = body.length;
             int crc = (body[n - 2] & 0xFF) | ((body[n - 1] & 0xFF) << 8);
-            if (crc16(body, 0, n - 2) != crc) return null;
+            if (crc16(body, 0, n - 2) != crc) {
+                reason[0] = "link parser drop: CRC16"
+                        + " mismatch, " + n
+                        + " bytes, type 0x"
+                        + Integer.toHexString(body[0] & 0xFF);
+                return null;
+            }
             byte[] payload = new byte[n - 4];
             System.arraycopy(body, 2, payload, 0, payload.length);
             return new Frame(body[0] & 0xFF, body[1] & 0xFF, payload);
@@ -1108,25 +1150,75 @@ public final class FerriteLink {
      * not. Anything else is not a BBS event.
      */
     public static BbsEvent parseEventBbsEx(byte[] payload) {
-        if (payload == null || payload.length < 21
+        return parseEventBbsEx(payload, null);
+    }
+
+    /**
+     * Same, with the drop reason in {@code reason[0]} when
+     * the payload claims EVENT kind 9 (BBS) but does not
+     * decode (v0.2.52-test). Null reason = not a BBS event
+     * at all (other kind / empty), which is normal radio
+     * traffic. A kind-9 payload must never vanish quietly:
+     * field 2027-01-01, gateway WELCOME fragments ACKed by
+     * the radio never showed in the app, no log line.
+     */
+    public static BbsEvent parseEventBbsEx(byte[] payload,
+                                           String[] reason) {
+        if (payload == null || payload.length == 0
                 || payload[0] != EVENT_BBS) {
             return null;
         }
+        if (payload.length < 21) {
+            if (reason != null) {
+                reason[0] = "BBS event drop: too short, "
+                        + payload.length
+                        + " payload bytes (min 21)";
+            }
+            return null;
+        }
         int frameLen = jl1FrameLength(payload, 1);
-        if (frameLen <= 0) return null;
+        if (frameLen <= 0) {
+            if (reason != null) {
+                reason[0] = "BBS event drop: bad JL1 header"
+                        + " (magic/identity lengths), "
+                        + payload.length + " payload bytes";
+            }
+            return null;
+        }
         int carried = payload.length - 1;
         Double snrDb = null;
         if (carried == frameLen + 1) {
             snrDb = decodeSnrByte(payload[payload.length - 1]);
         } else if (carried != frameLen) {
+            if (reason != null) {
+                reason[0] = "BBS event drop: length mismatch,"
+                        + " header says frame " + frameLen
+                        + " bytes, payload carries "
+                        + carried;
+            }
             return null;
         }
         byte[] frame = new byte[frameLen];
         System.arraycopy(payload, 1, frame, 0, frameLen);
         Jl1Protocol.Frame decoded =
                 Jl1Protocol.decodeFrame(frame);
-        if (decoded == null
-                || !BbsRadio.isBbsType(decoded.type)) {
+        if (decoded == null) {
+            if (reason != null) {
+                reason[0] = "BBS event drop: JL1 frame"
+                        + " decode failed (CRC/format), "
+                        + frameLen + " frame bytes, type 0x"
+                        + Integer.toHexString(
+                                frame[2] & 0x0F);
+            }
+            return null;
+        }
+        if (!BbsRadio.isBbsType(decoded.type)) {
+            if (reason != null) {
+                reason[0] = "BBS event drop: non-BBS JL1"
+                        + " type 0x"
+                        + Integer.toHexString(decoded.type)
+                        + " from " + decoded.src;
+            }
             return null;
         }
         BbsEvent event = new BbsEvent();

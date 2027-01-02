@@ -169,6 +169,15 @@ public class FerriteClient {
             onBbsFrame(frame);
         }
         /**
+         * A frame that may have carried BBS data died on
+         * the Bluetooth link (v0.2.52-test): link-parser
+         * COBS/CRC/length drop, or a garbled EVENT kind 9
+         * payload, always with the reason. The UI routes
+         * this to the BBS terminal log during a session so
+         * a lost WELCOME fragment is visible, not silent.
+         */
+        default void onBbsDrop(String reason) { }
+        /**
          * A JL1 log record that was NOT delivered as a new
          * message (already shown, seed history, poll overlap):
          * its LOG_UNREAD flag is the reverse read-sync source
@@ -777,6 +786,9 @@ public class FerriteClient {
             List<FerriteLink.Frame> frames = parser.feed(data);
             int dropped = parser.droppedFrames()
                     - droppedBefore;
+            for (String reason : parser.pollDropReasons()) {
+                listener.onBbsDrop(reason);
+            }
             if (dropped > 0) {
                 // Field 2026-12-31: a 180-byte WELCOME
                 // fragment ACKed by the radio never showed
@@ -1996,11 +2008,21 @@ public class FerriteClient {
                 listener.onScopeEvent(scopeEvent);
                 return;
             }
+            String[] bbsReason = new String[1];
             FerriteLink.BbsEvent bbsEvent =
-                    FerriteLink.parseEventBbsEx(frame.payload);
+                    FerriteLink.parseEventBbsEx(frame.payload,
+                            bbsReason);
             if (bbsEvent != null) {
                 listener.onBbsFrame(bbsEvent.frame,
                         bbsEvent.snrDb);
+                return;
+            }
+            if (bbsReason[0] != null) {
+                // Claimed BBS (kind 9) but garbled: say why
+                // in the BBS log instead of falling through
+                // to "known kind, ignore quietly".
+                listener.onBbsDrop(bbsReason[0]);
+                listener.onConsole("debug: " + bbsReason[0]);
                 return;
             }
             FerriteLink.LogRecord record =

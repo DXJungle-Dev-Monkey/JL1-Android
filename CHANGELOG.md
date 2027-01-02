@@ -3,6 +3,67 @@
 All notable changes to JL1 Chat, the Android client for JungleLink JL1
 by [DX Jungle](https://dxjungle.nl) (Dev-Monkey).
 
+## v0.2.57 (2027-01-02)
+
+Stable release of the tested v0.2.56 feature set: no functional
+changes. The full app source is now on the main branch, and
+citation/archive metadata (CITATION.cff, .zenodo.json, version
+0.2.57) is included so this release can be cited with a DOI.
+Installs as an update over v0.2.56 (versionCode 65).
+Recommended paired setup: Monkey Talkie firmware v1.0.24.
+
+## v0.2.56 (2027-01-01)
+
+Connectionless public BBS is now the default: HELP, LIST,
+READ, POST, USERS, INFO, NEXT and PREV as plain directed
+JL1 text messages to the gateway — no CONNECT/WELCOME
+handshake, no session, LIST answers in seconds. The
+connected public1 session mode stays available as an
+option. The BBS tab is a fixed DX Jungle terminal screen
+that redraws per answer, with real TX/RX/WAIT/ONLINE/
+TIMEOUT LEDs. BBS answers and own BBS commands are
+recognised and kept out of All messages/chat (fully
+visible in the BBS debug log). Implicit ACK only on a
+genuinely new gateway response; a wedged command can be
+cancelled with BYE/CANCEL. Recommended paired setup:
+Monkey Talkie firmware v1.0.24. A BBS gateway on air
+(JL1 Repeater or home station) is required.
+
+## v0.2.53-test (2027-01-01, testbuild, not published)
+
+BBS implicit ACK only on a genuinely new gateway
+response: a replayed/duplicate fragment of an older
+answer (field 2027-01-01: firmware replayed a WELCOME
+fragment while LIST fragment 2 awaited its ACK) no
+longer stops retransmission -- it logs as replay and the
+command keeps retrying. A wedged pending command can now
+be cancelled (BYE or CANCEL), session stays connected.
+
+## v0.2.52-test (2027-01-01, testbuild, not published)
+
+BBS drop logging: frames that may have carried BBS data
+and die on the Bluetooth link now always log why, in the
+BBS terminal during a session. Link-parser drops carry
+their reason (COBS failure, bad length, CRC16 mismatch,
+runaway resync, with byte counts), a garbled EVENT kind 9
+payload logs length/CRC/type instead of being ignored
+quietly, and every raw BBS frame logs type/bytes plus the
+reason when no transport/session takes it. Field
+2027-01-01: gateway WELCOME fragments ACKed by the radio
+never reached the app (have=2/6) with no log line why.
+
+## v0.2.51-test (2027-01-01, testbuild, not published)
+
+BBS field fix round (repeater BBS hardware test): a gateway
+0xC reply arriving while the last CONNECT/CMD fragment is
+still un-ACKed now counts as an implicit ACK -- retransmission
+stops instead of colliding with the WELCOME stream. Gateway
+activity resets the ACK timer, reassembly logs have/missing
+fragments (only held fragments are ACKed, so the gateway
+retries exactly the missing ones), and the next fragment is
+paced 1.2 s after a gateway ACK so the gateway radio can drop
+VOX hang before the next preamble.
+
 ## v0.2.41 (2026-12-30)
 
 Chat scroll fix, radio band-scope waterfall over Bluetooth,
